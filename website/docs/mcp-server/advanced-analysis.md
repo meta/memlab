@@ -185,6 +185,22 @@ without the Blink records attached to them. You can also pass
 `memlab_ladder_probe` and `memlab_ab_compare`, passing your own `metrics` also
 turns the automatic choice off.
 
+To test several hypotheses on one load of each rung, give
+`memlab_ladder_probe` metrics of the form `{code, expect, cap?}`. `expect` is
+`flat`, `bounded` (under `cap`, or slowing down), `grows` (up at every step),
+`absent` (0 at every rung) or `present` (above 0 at the last rung), and a
+`true` / `false` result counts as 1 / 0. The report then opens with a
+Hypotheses table of PASS, FAIL or INCONCLUSIVE per hypothesis. A hypothesis is
+INCONCLUSIVE when a rung gave no reading, the probe never found its holder, or
+its series is all zero while the visibility control saw nothing either.
+
+```js
+memlab_ladder_probe({run_dir, metrics: {
+  dialogs_bounded: {code: "result = helpers.byClass('Dialog').length", expect: 'bounded', cap: 3},
+  no_detached_frames: {code: "result = helpers.byClass('Detached HTMLIFrameElement').length", expect: 'absent'},
+}})
+```
+
 ## Findings Index
 
 `memlab_finding_index` remembers what earlier investigations found, so a new

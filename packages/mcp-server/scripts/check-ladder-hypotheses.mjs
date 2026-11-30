@@ -1,0 +1,232 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+/**
+ * Unit tests for hypotheses in `memlab_ladder_probe`: `metrics` values of
+ * the form `{code, expect, cap?}`, the `grows` / `absent` / `present`
+ * expectations, boolean results as 1 / 0, and the PASS / FAIL /
+ * INCONCLUSIVE table, end to end over three heap snapshots of this process.
+ *
+ *   npm run build-pkg && npm run test-units
+ *
+ * Runs against the BUILT dist/.
+ */
+import assert from 'assert/strict';
+import fs from 'fs';
+import {after, test} from 'node:test';
+import os from 'os';
+import path from 'path';
+import v8 from 'v8';
+import {fileURLToPath, pathToFileURL} from 'url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const dist = path.join(here, '..', 'dist');
+const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
+const probe = await load('tools/ladder-probe.js');
+if (probe.hypothesisVerdict == null) {
+  console.error(
+    'check-ladder-hypotheses: dist/tools/ladder-probe.js has no hypothesisVerdict; build first.',
+  );
+  process.exit(1);
+}
+const {extractNumber, hypothesisVerdict, registerLadderProbe} = probe;
+const {judgeExpectation} = await load('probe-sets.js');
+const {z} = await import('zod');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'memlab-hypo-'));
+after(() => fs.rmSync(tmp, {recursive: true, force: true}));
+
+test('grows / absent / present expectations', () => {
+  assert.match(judgeExpectation([1, 3, 7], 'grows'), /^OK \(grows: \+6/);
+  assert.match(
+    judgeExpectation([1, 3, 3], 'grows'),
+    /^VIOLATED \(expected grows, step 2 went 3 → 3\)$/,
+  );
+  assert.equal(
+    judgeExpectation([0, 0, 0], 'absent'),
+    'OK (absent: 0 at every rung)',
+  );
+  assert.match(
+    judgeExpectation([0, 2, 0], 'absent'),
+    /^VIOLATED \(expected absent, peaked at 2\)$/,
+  );
+  assert.equal(
+    judgeExpectation([0, 0, 4], 'present'),
+    'OK (present: 4 at the last rung)',
+  );
+  assert.match(judgeExpectation([3, 0], 'present'), /^VIOLATED/);
+  // One readable rung is enough to say absent / present, not grows.
+  assert.match(judgeExpectation([null, 0], 'absent'), /^OK/);
+  // -1 (holder not found) at some rung is no verdict either way.
+  assert.match(judgeExpectation([0, -1, 0], 'absent'), /^CANNOT JUDGE/);
+  assert.match(judgeExpectation([3, 5, -1], 'present'), /^CANNOT JUDGE/);
+  assert.match(judgeExpectation([-1, 5, 9], 'grows'), /^CANNOT JUDGE/);
+  assert.match(judgeExpectation([5, -1, 9], 'grows'), /^CANNOT JUDGE/);
+  assert.match(judgeExpectation([5, -1, 5], 'flat'), /^CANNOT JUDGE/);
+  assert.match(judgeExpectation([5], 'grows'), /^CANNOT JUDGE/);
+  assert.match(judgeExpectation([], 'present'), /^CANNOT JUDGE/);
+  // Unchanged: flat and bounded.
+  assert.equal(judgeExpectation([10, 10], 'flat'), 'OK (flat)');
+  assert.match(judgeExpectation([1, 2, 3], 'bounded', 2), /^VIOLATED/);
+});
+
+test('a boolean result counts as 1 / 0', () => {
+  assert.equal(extractNumber('true'), 1);
+  assert.equal(extractNumber('false\n\n--- nodes_visited: 3'), 0);
+  assert.equal(extractNumber('{"a": true}'), null);
+});
+
+test('PASS / FAIL / INCONCLUSIVE', () => {
+  const ok = {rungErrors: 0, blind: false, notFound: false, allZero: false};
+  assert.deepEqual(
+    hypothesisVerdict('OK (grows: +4 over 1 step(s))', {...ok, lost: 1}),
+    {verdict: 'INCONCLUSIVE', why: 'holder not found (-1) at 1 rung(s)'},
+  );
+  assert.deepEqual(hypothesisVerdict('OK (flat)', ok), {
+    verdict: 'PASS',
+    why: 'flat',
+  });
+  assert.equal(
+    hypothesisVerdict('VIOLATED (expected flat, grew +3)', ok).verdict,
+    'FAIL',
+  );
+  assert.equal(
+    hypothesisVerdict('CANNOT JUDGE (fewer than 2 readable rungs)', ok).verdict,
+    'INCONCLUSIVE',
+  );
+  assert.match(
+    hypothesisVerdict('OK (flat)', {...ok, rungErrors: 1}).why,
+    /1 rung\(s\) gave no reading/,
+  );
+  assert.equal(
+    hypothesisVerdict('OK (absent: 0 at every rung)', {
+      ...ok,
+      allZero: true,
+      blind: true,
+    }).verdict,
+    'INCONCLUSIVE',
+  );
+  assert.equal(
+    hypothesisVerdict('OK (absent: 0 at every rung)', {...ok, allZero: true})
+      .verdict,
+    'PASS',
+  );
+  assert.equal(
+    hypothesisVerdict('OK (flat)', {...ok, notFound: true}).verdict,
+    'INCONCLUSIVE',
+  );
+});
+
+function ladderProbe() {
+  let shape = null;
+  let handler = null;
+  registerLadderProbe({
+    tool: (...a) => {
+      if (a[0] !== 'memlab_ladder_probe') return;
+      shape = a.find((x, i) => i > 0 && x != null && typeof x === 'object');
+      handler = a.at(-1);
+    },
+  });
+  return {shape, handler};
+}
+
+test('metrics take {code, expect, cap}; an unknown expect is refused', () => {
+  const {shape} = ladderProbe();
+  const schema = z.object(shape);
+  const parsed = schema.parse({
+    paths: ['a', 'b'],
+    metrics: {a: 'result = 1', b: {code: 'result = 2', expect: 'grows'}},
+  });
+  assert.deepEqual(parsed.metrics.b, {code: 'result = 2', expect: 'grows'});
+  assert.throws(() =>
+    schema.parse({
+      paths: ['a'],
+      metrics: {b: {code: 'x', expect: 'sometimes'}},
+    }),
+  );
+});
+
+class HypoItem {
+  constructor(k) {
+    this.k = k;
+  }
+}
+
+test('end to end: one table over three rungs', async () => {
+  const {shape, handler} = ladderProbe();
+  globalThis.__hypoItems = [];
+  const paths = [0, 1, 2].map(i => {
+    for (let k = 0; k < 50; k++) globalThis.__hypoItems.push(new HypoItem(k));
+    return v8.writeHeapSnapshot(
+      path.join(tmp, `rung_0${i}_c${i * 10}.heapsnapshot`),
+    );
+  });
+  const count = "result = helpers.byClass('HypoItem', {type: 'object'}).length";
+  const res = await handler(
+    z.object(shape).parse({
+      paths,
+      cycles_per_rung: [0, 10, 20],
+      metrics: {
+        items_grow: {code: count, expect: 'grows'},
+        // `cap` is read only by `bounded`, so the table does not show it here.
+        items_flat: {code: count, expect: 'flat', cap: 5},
+        no_ghosts: {
+          code: "result = helpers.byClass('NoSuchGhost').length",
+          expect: 'absent',
+        },
+        items_present: {
+          code: `${count.replace('result =', 'result = (')}) > 0`,
+          expect: 'present',
+        },
+        broken: {code: 'result = notDefined.x', expect: 'flat'},
+        plain: count,
+      },
+    }),
+    {},
+  );
+  const text = res.content.map(c => c.text).join('\n');
+  assert.ok(!res.isError, text);
+  const table = text.slice(text.indexOf('### Hypotheses'));
+  assert.ok(text.indexOf('### Hypotheses') < text.indexOf('### `items_grow`'));
+  assert.match(
+    table,
+    /\| items_grow +\| grows +\| 50 → 100 → 150 +\| \*\*PASS\*\* grows/,
+  );
+  assert.match(
+    table,
+    /\| items_flat +\| flat +\| .* \| \*\*FAIL\*\* expected flat, grew \+100/,
+  );
+  // Its own section finds no holder (UNRESOLVABLE), so the 0 is no PASS.
+  assert.match(
+    table,
+    /\| no_ghosts +\| absent +\| 0 → 0 → 0 +\| \*\*INCONCLUSIVE\*\* UNRESOLVABLE: the probe found no holder/,
+  );
+  assert.match(
+    table,
+    /\| items_present +\| present +\| 1 → 1 → 1 +\| \*\*PASS\*\*/,
+  );
+  assert.match(
+    table,
+    /\| broken +\| flat +\| \? → \? → \? +\| \*\*INCONCLUSIVE\*\* unmeasured/,
+  );
+  assert.doesNotMatch(table.split('\n\n**')[0], /\| plain /);
+  // The UNRESOLVABLE rewrite lands in the all-zero metric's own section,
+  // below the table spliced in above it.
+  const section = name => {
+    const at = text.indexOf(`### \`${name}\``);
+    const next = text.indexOf('\n### ', at + 1);
+    return text.slice(at, next < 0 ? undefined : next);
+  };
+  assert.match(section('no_ghosts'), /\*\*Verdict:\*\* UNRESOLVABLE/);
+  assert.doesNotMatch(section('items_present'), /UNRESOLVABLE/);
+  assert.match(
+    text,
+    /\*\*2 PASS \/ 1 FAIL \/ 2 INCONCLUSIVE\*\* of 5 hypothesis\(es\)/,
+  );
+});

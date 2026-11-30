@@ -34,6 +34,7 @@ import path from 'path';
 import {
   expandMetricRefs,
   judgeExpectation,
+  PROBE_EXPECTATIONS,
   resolveMetricRef,
   resolveProbeSet,
 } from '../probe-sets.js';
@@ -95,11 +96,15 @@ export function extractNumber(text: string): number | null {
     .join('\n')
     .trim();
   if (trimmed === '') return null;
+  // A hypothesis written as a predicate: true / false count as 1 / 0.
+  if (trimmed === 'true') return 1;
+  if (trimmed === 'false') return 0;
   const direct = Number(trimmed);
   if (Number.isFinite(direct)) return direct;
   try {
     const parsed = JSON.parse(trimmed);
     if (typeof parsed === 'number' && Number.isFinite(parsed)) return parsed;
+    if (typeof parsed === 'boolean') return parsed ? 1 : 0;
     if (
       parsed != null &&
       typeof parsed === 'object' &&
@@ -118,6 +123,62 @@ export function extractNumber(text: string): number | null {
     // Not JSON, and not a bare number: refuse.
   }
   return null;
+}
+
+export type HypothesisVerdict = 'PASS' | 'FAIL' | 'INCONCLUSIVE';
+
+/**
+ * A hypothesis row's verdict from its expectation line. INCONCLUSIVE when
+ * the expectation could not be judged, a rung gave no reading, the probe
+ * did not find its holder (-1) at any rung, or the series is all zero while
+ * the visibility control saw nothing either.
+ */
+export function hypothesisVerdict(
+  judged: string | null,
+  opts: {
+    rungErrors: number;
+    blind: boolean;
+    notFound: boolean;
+    allZero: boolean;
+    /** Rungs where the probe returned -1, left out of the series. */
+    lost?: number;
+  },
+): {verdict: HypothesisVerdict; why: string} {
+  if (judged == null) return {verdict: 'INCONCLUSIVE', why: 'no expectation'};
+  if (opts.notFound) {
+    return {
+      verdict: 'INCONCLUSIVE',
+      why: 'holder not found (-1 at every rung)',
+    };
+  }
+  if ((opts.lost ?? 0) > 0) {
+    return {
+      verdict: 'INCONCLUSIVE',
+      why: `holder not found (-1) at ${opts.lost} rung(s)`,
+    };
+  }
+  if (opts.rungErrors > 0) {
+    return {
+      verdict: 'INCONCLUSIVE',
+      why: `${opts.rungErrors} rung(s) gave no reading`,
+    };
+  }
+  if (opts.allZero && opts.blind) {
+    return {
+      verdict: 'INCONCLUSIVE',
+      why: 'all zero, and the visibility control saw nothing either',
+    };
+  }
+  if (judged.startsWith('OK')) {
+    return {verdict: 'PASS', why: judged.replace(/^OK \((.*)\)$/, '$1')};
+  }
+  if (judged.startsWith('VIOLATED')) {
+    return {verdict: 'FAIL', why: judged.replace(/^VIOLATED \((.*)\)$/, '$1')};
+  }
+  return {
+    verdict: 'INCONCLUSIVE',
+    why: judged.replace(/^CANNOT JUDGE \((.*)\)$/, '$1'),
+  };
 }
 
 export interface LinearFit {
@@ -810,10 +871,20 @@ export function registerLadderProbe(server: McpServer): void {
           'JavaScript run against each rung, exactly as in memlab_eval, which must assign a NUMBER to `result` — e.g. `result = helpers.byClass("OpusRecorder").length`. A one-key object such as {count: n} is also accepted. Provide this OR `metrics`.',
         ),
       metrics: z
-        .record(z.string())
+        .record(
+          z.union([
+            z.string(),
+            z.object({
+              code: z.string(),
+              expect: z.enum(PROBE_EXPECTATIONS).optional(),
+              cap: z.number().optional(),
+            }),
+          ]),
+        )
         .optional()
         .describe(
-          'SEVERAL named probes measured in ONE pass over the ladder: {"detached_rows": "result = …", "listener_records": "result = …"}. Strongly preferred over calling this tool once per question — the snapshot LOAD dominates the cost, so N metrics in one call costs roughly the same as one, where N separate calls costs N times as much. Each value follows the same rules as `code`; one metric failing does not cost the others their rung.',
+          'SEVERAL named probes measured in ONE pass over the ladder: {"detached_rows": "result = …", "listener_records": "result = …"}. Strongly preferred over calling this tool once per question — the snapshot LOAD dominates the cost, so N metrics in one call costs roughly the same as one, where N separate calls costs N times as much. Each value follows the same rules as `code` (a boolean `result` counts as 1 / 0); one metric failing does not cost the others their rung. ' +
+            'A value may instead be a HYPOTHESIS, `{code, expect, cap?}` with `expect` one of `flat`, `bounded` (under `cap`, or slowing), `grows` (up at every step), `absent` (0 at every rung) or `present` (above 0 at the last rung): the report then opens with a Hypotheses table, PASS / FAIL / INCONCLUSIVE per hypothesis, so many theories cost one ladder load.',
         ),
       // Accepts an ARRAY too, and treats it as `cycles_per_rung`. The two
       // ladder tools disagreed on this one parameter's type — memlab_leak_report
@@ -1068,8 +1139,12 @@ export function registerLadderProbe(server: McpServer): void {
         if (code != null && code.trim() !== '') {
           metricList.push({name: label ?? 'probe', code});
         }
-        for (const [name, mCode] of Object.entries(metrics ?? {})) {
-          metricList.push({name, code: mCode});
+        for (const [name, m] of Object.entries(metrics ?? {})) {
+          metricList.push(
+            typeof m === 'string'
+              ? {name, code: m}
+              : {name, code: m.code, expect: m.expect, cap: m.cap},
+          );
         }
         const picked =
           probes != null
@@ -1364,9 +1439,50 @@ export function registerLadderProbe(server: McpServer): void {
           said.add(key);
           return full;
         };
+        // A metric with an `expect` is a hypothesis: one table row each,
+        // spliced in above the per-metric sections once they are judged.
+        const hypothesesAt = lines.length;
+        const hypotheses: string[][] = [];
+        const tally: Record<HypothesisVerdict, number> = {
+          PASS: 0,
+          FAIL: 0,
+          INCONCLUSIVE: 0,
+        };
+        const cell = (r: Rung) =>
+          r.value != null ? formatNumber(r.value) : '?';
+        // The settle rung drives no cycles and is judged apart from the
+        // series, so it is shown apart too.
+        const seriesText = (rungs: Rung[]) => {
+          const settle = rungs.filter(r => isSettleRungFilename(r.label));
+          return (
+            rungs
+              .filter(r => !isSettleRungFilename(r.label))
+              .map(cell)
+              .join(' → ') + settle.map(r => ` (settle ${cell(r)})`).join('')
+          );
+        };
+        // Each hypothesis row's metric name and verdict, so a later finding
+        // (an UNRESOLVABLE zero) can overturn the row.
+        const hypothesisOf: Array<{name: string; verdict: HypothesisVerdict}> =
+          [];
+        const addHypothesis = (
+          m: (typeof metricList)[number],
+          rungs: Rung[],
+          result: {verdict: HypothesisVerdict; why: string},
+        ) => {
+          tally[result.verdict]++;
+          hypothesisOf.push({name: m.name, verdict: result.verdict});
+          hypotheses.push([
+            m.name,
+            `${m.expect}${m.expect === 'bounded' && m.cap != null ? ` ≤ ${formatNumber(m.cap)}` : ''}`,
+            seriesText(rungs),
+            `**${result.verdict}** ${result.why}`,
+          ]);
+        };
         for (let mi = 0; mi < reportedCount; mi++) {
           const m = metricList[mi];
           const rungs = perMetric[mi];
+          const isHypothesis = m.expect != null && m.expect !== 'any';
           const xs = xsFor(rungs.length);
           const usable = rungs.filter(
             (r): r is Rung & {value: number} => r.value != null,
@@ -1381,6 +1497,12 @@ export function registerLadderProbe(server: McpServer): void {
               .filter(r => r.error != null)
               .map(r => `- ${r.label}: ${r.error}`)
               .join('\n');
+            if (isHypothesis) {
+              addHypothesis(m, rungs, {
+                verdict: 'INCONCLUSIVE',
+                why: `unmeasured: ${usable.length} rung(s) produced a number`,
+              });
+            }
             lines.push(
               `**UNMEASURED** — only ${usable.length} rung(s) produced a number, so no rate can be computed. The probe must assign a NUMBER to \`result\`.`,
             );
@@ -1496,6 +1618,19 @@ export function registerLadderProbe(server: McpServer): void {
           const expectation = judgeExpectation(headerYs, m.expect, m.cap);
           if (expectation != null) {
             lines.push(`**Expectation:** ${expectation}`);
+          }
+          if (isHypothesis) {
+            addHypothesis(
+              m,
+              rungs,
+              hypothesisVerdict(expectation, {
+                rungErrors: rungs.filter(r => r.value == null).length,
+                blind: visibilityFor(m.code) === 'blind',
+                notFound,
+                allZero: headerYs.every(y => y === 0),
+                lost: lostAt.length,
+              }),
+            );
           }
           // `singleX` is tested FIRST: when both apply, the assumed-axis text
           // tells the reader to pass `run_dir`/`cycles_per_rung`, which fixes
@@ -1751,6 +1886,25 @@ export function registerLadderProbe(server: McpServer): void {
           }
           lines.push('');
         }
+        const hypothesesTable = () => [
+          '### Hypotheses',
+          '',
+          markdownTable(
+            ['Hypothesis', 'Expect', 'Series', 'Verdict'],
+            hypotheses,
+          ),
+          '',
+          `**${tally.PASS} PASS / ${tally.FAIL} FAIL / ${tally.INCONCLUSIVE} INCONCLUSIVE** of ${hypotheses.length} hypothesis(es), all from one load of each rung. The per-metric sections below give each series, its rate and verdict.`,
+          '',
+        ];
+        if (hypotheses.length > 0) {
+          const table = hypothesesTable();
+          lines.splice(hypothesesAt, 0, ...table);
+          // The saved section starts below the table moved down with it.
+          for (const z of zeroSeriesMetrics.values()) {
+            if (z.body >= hypothesesAt) z.body += table.length;
+          }
+        }
 
         if (!anyUsable) {
           return errorResult(
@@ -1830,6 +1984,17 @@ export function registerLadderProbe(server: McpServer): void {
                 }
               }
               if (!rewritten) notRewritten.push(metric);
+              // A PASS or FAIL read off that zero is not a result either.
+              const row = hypothesisOf.findIndex(h => h.name === metric);
+              if (row >= 0 && hypothesisOf[row].verdict !== 'INCONCLUSIVE') {
+                tally[hypothesisOf[row].verdict]--;
+                tally.INCONCLUSIVE++;
+                hypothesisOf[row].verdict = 'INCONCLUSIVE';
+                hypotheses[row][3] =
+                  '**INCONCLUSIVE** UNRESOLVABLE: the probe found no holder, so its 0 is not a measurement';
+                const table = hypothesesTable();
+                lines.splice(hypothesesAt, table.length, ...table);
+              }
             }
             if (unresolvable.length > 0) {
               lines.push(

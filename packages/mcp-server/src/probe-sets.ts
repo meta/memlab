@@ -22,7 +22,18 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-export type ProbeExpectation = 'flat' | 'bounded' | 'any';
+export type ProbeExpectation =
+  'flat' | 'bounded' | 'grows' | 'absent' | 'present' | 'any';
+
+/** Every {@link ProbeExpectation}, for the tool schemas. */
+export const PROBE_EXPECTATIONS = [
+  'flat',
+  'bounded',
+  'grows',
+  'absent',
+  'present',
+  'any',
+] as const;
 
 export interface SavedProbe {
   code: string;
@@ -138,7 +149,8 @@ export function resolveProbeSet(
  * within max(1, 5%) of the first, either way (a population that collapsed is
  * as suspect as one that grew: often the probe stopped finding it). `bounded`: under `cap` when one is given,
  * else the second half of the ladder grew at most a quarter as fast as the
- * first.
+ * first. `grows`: up at every step. `absent`: 0 at every rung. `present`:
+ * above 0 at the last rung.
  */
 export function judgeExpectation(
   series: Array<number | null>,
@@ -147,9 +159,35 @@ export function judgeExpectation(
 ): string | null {
   if (expect == null || expect === 'any') return null;
   const vals = series.filter((v): v is number => v != null);
+  if (expect === 'absent' || expect === 'present') {
+    if (vals.length === 0) return 'CANNOT JUDGE (no readable rung)';
+    // -1 is "holder not found", not a count: no verdict from it.
+    if (vals.some(v => v < 0)) {
+      return 'CANNOT JUDGE (holder not found at some rung, -1)';
+    }
+    const peak = Math.max(...vals);
+    const end = vals[vals.length - 1];
+    if (expect === 'absent') {
+      return vals.every(v => v === 0)
+        ? 'OK (absent: 0 at every rung)'
+        : `VIOLATED (expected absent, peaked at ${peak})`;
+    }
+    return end > 0
+      ? `OK (present: ${end} at the last rung)`
+      : 'VIOLATED (expected present, 0 at the last rung)';
+  }
   if (vals.length < 2) return 'CANNOT JUDGE (fewer than 2 readable rungs)';
+  if (vals.some(v => v === -1)) {
+    return 'CANNOT JUDGE (holder not found at some rung, -1)';
+  }
   const first = vals[0];
   const last = vals[vals.length - 1];
+  if (expect === 'grows') {
+    const stall = vals.findIndex((v, i) => i > 0 && v <= vals[i - 1]);
+    return stall < 0
+      ? `OK (grows: +${last - first} over ${vals.length - 1} step(s))`
+      : `VIOLATED (expected grows, step ${stall} went ${vals[stall - 1]} → ${vals[stall]})`;
+  }
   if (expect === 'flat') {
     const slack = Math.max(1, Math.abs(first) * 0.05);
     const moved = last - first;
