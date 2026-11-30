@@ -25,10 +25,13 @@ import {
 } from '../utils.js';
 import {
   EVAL_RESULT_BYTES,
+  jsonSafeResult,
   LINT_REFUSED,
   resolveEvalSource,
   runEval,
 } from './eval.js';
+import {loadRunManifest} from '../run-manifest.js';
+import path from 'path';
 import {startJob} from './jobs.js';
 import {runWithReadScope} from '../read-scope.js';
 import {
@@ -138,6 +141,156 @@ function pivotTable(
   );
 }
 
+/**
+ * The cycles driven at each rung: from run.json when `runDir` lists the rung
+ * (matched by file name), else a `_c<N>` in the file name, else null (a
+ * settle rung, or a file with no cycle count).
+ */
+export function rungCycles(
+  files: readonly string[],
+  runDir?: string,
+): Array<number | null> {
+  const byName = new Map<string, number>();
+  if (runDir != null && runDir !== '') {
+    try {
+      const m = loadRunManifest(runDir);
+      m.paths.forEach((p, i) =>
+        byName.set(path.basename(p), m.cyclesPerRung[i]),
+      );
+    } catch {
+      // No usable run.json: fall back to the file names.
+    }
+  }
+  return files.map(f => {
+    const name = path.basename(f);
+    const known = byName.get(name);
+    if (known != null && Number.isFinite(known)) return known;
+    const m = /_c(\d+)(?:\D|$)/.exec(name);
+    return m != null ? Number(m[1]) : null;
+  });
+}
+
+/**
+ * A rung's result as `{key: number}`, or why it is not one. `skipped` names
+ * the keys whose value was not a finite number: the report leaves them out
+ * of the ranking rather than counting them as 0.
+ */
+export function growthInput(
+  v: unknown,
+): {values: Record<string, number>; skipped: string[]} | {error: string} {
+  const safe = jsonSafeResult(v);
+  if (typeof safe === 'number') return {values: {result: safe}, skipped: []};
+  if (safe == null || typeof safe !== 'object' || Array.isArray(safe)) {
+    return {
+      error: `\`compare: "growth"\` needs \`result\` to be \`{key: number}\` or a number; got ${Array.isArray(safe) ? 'an array' : safe === null ? 'null' : typeof safe}`,
+    };
+  }
+  const values: Record<string, number> = {};
+  const skipped: string[] = [];
+  for (const [k, x] of Object.entries(safe as Record<string, unknown>)) {
+    if (typeof x === 'number' && Number.isFinite(x)) values[k] = x;
+    else skipped.push(k);
+  }
+  if (Object.keys(values).length === 0 && skipped.length > 0) {
+    return {
+      error: `\`compare: "growth"\` needs numeric values; \`${skipped[0]}\` is not a number`,
+    };
+  }
+  return {values, skipped};
+}
+
+export interface GrowthRow {
+  key: string;
+  /** Per rung (null where the key is absent), for the rungs that ran. */
+  values: Array<number | null>;
+  first: number;
+  last: number;
+  delta: number;
+  perCycle: number | null;
+  /** True/false with 3+ rungs: every step moved the same way as `delta`. */
+  monotonic: boolean | null;
+}
+
+/**
+ * Per-key growth across rungs, largest |Δ| first. A key absent from a rung
+ * counts as 0 there, so a key that appears later grows from 0. `cycles`
+ * gives Δ/cycle between the first and last rung when both are known.
+ */
+export function growthRows(
+  rungs: ReadonlyArray<Record<string, number>>,
+  cycles: ReadonlyArray<number | null>,
+  limit: number,
+): {rows: GrowthRow[]; total: number; grew: number; shrank: number} {
+  const keys = new Set(rungs.flatMap(r => Object.keys(r)));
+  const span =
+    rungs.length > 1 &&
+    cycles[0] != null &&
+    cycles[rungs.length - 1] != null &&
+    (cycles[rungs.length - 1] as number) > (cycles[0] as number)
+      ? (cycles[rungs.length - 1] as number) - (cycles[0] as number)
+      : null;
+  const all: GrowthRow[] = [...keys].map(key => {
+    // Own keys only: `constructor` or `toString` absent at a rung reads null.
+    const values = rungs.map(r =>
+      Object.prototype.hasOwnProperty.call(r, key) ? r[key] : null,
+    );
+    const ys = values.map(v => v ?? 0);
+    const first = ys[0];
+    const last = ys[ys.length - 1];
+    const delta = last - first;
+    const steps = ys.slice(1).map((y, i) => y - ys[i]);
+    return {
+      key,
+      values,
+      first,
+      last,
+      delta,
+      perCycle: span != null ? delta / span : null,
+      monotonic:
+        ys.length < 3
+          ? null
+          : delta > 0
+            ? steps.every(s => s >= 0)
+            : delta < 0
+              ? steps.every(s => s <= 0)
+              : steps.every(s => s === 0),
+    };
+  });
+  return {
+    rows: all
+      .sort(
+        (a, b) =>
+          Math.abs(b.delta) - Math.abs(a.delta) || a.key.localeCompare(b.key),
+      )
+      .slice(0, limit),
+    total: all.length,
+    grew: all.filter(r => r.delta > 0).length,
+    shrank: all.filter(r => r.delta < 0).length,
+  };
+}
+
+/** Two decimals, or two significant digits below 0.01 (a slow leak). */
+export function perCycleText(n: number): string {
+  const a = Math.abs(n);
+  return `${n >= 0 ? '+' : '−'}${a === 0 || a >= 0.01 ? a.toFixed(2) : a.toPrecision(2)}`;
+}
+
+function growthTable(rows: GrowthRow[], labels: string[]): string {
+  const signed = (n: number) =>
+    `${n >= 0 ? '+' : '−'}${formatNumber(Math.abs(n))}`;
+  return markdownTable(
+    ['Key', `Per rung (${labels.join(' → ')})`, 'Δ', 'Δ/cycle', 'Monotonic'],
+    rows.map(r => [
+      `\`${r.key.replace(/\|/g, '\\|').replace(/`/g, "'")}\``,
+      r.values.map(v => (v == null ? '—' : formatNumber(v))).join(' → '),
+      signed(r.delta),
+      r.perCycle == null ? '—' : perCycleText(r.perCycle),
+      r.monotonic == null ? '—' : r.monotonic ? 'yes' : 'no',
+    ]),
+    new Set([2, 3]),
+  );
+}
+
 export function registerEvalAcross(server: McpServer): void {
   server.tool(
     'memlab_eval_across',
@@ -243,6 +396,18 @@ export function registerEvalAcross(server: McpServer): void {
         .describe(
           'Run as a background job and return a job id at once; collect the result with `memlab_job_status({job_id, wait_ms})`. A full-heap walk over four multi-million-node rungs takes longer than the client tool timeout (~120 s), and a call that runs past it is backgrounded with no handle.',
         ),
+      compare: z
+        .enum(['growth'])
+        .optional()
+        .describe(
+          '"growth": each rung\'s `result` is `{key: number}` (or a number), and the call returns ONE table of per-key growth across the rungs: the value per rung, Δ first → last, Δ/cycle (cycles from run.json or a `_c<N>` rung name) and whether every step moved the same way, largest |Δ| first, up to `limit` rows (no cap on keys). A key missing from a rung counts as 0. With `helpers.stableKey(node)` keys this is per-object growth in one call. Replaces the per-rung sections and `format`.',
+        ),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .optional()
+        .describe('With `compare`: the most rows to print (default 30).'),
       format: z
         .enum(['sections', 'table'])
         .optional()
@@ -296,10 +461,14 @@ async function runEvalAcross({
   stop_on_error,
   skip_lint,
   max_result_bytes,
+  compare,
+  limit = 30,
   format = 'sections',
 }: {
   format?: 'sections' | 'table';
   max_result_bytes?: number;
+  compare?: 'growth';
+  limit?: number;
   code?: string;
   prelude?: string;
   handles?: string[];
@@ -396,6 +565,10 @@ async function runEvalAcross({
     const sectionsAt: string[][] = targets.map(() => []);
     const valuesAt: Array<{label: string; value: unknown; ok: boolean} | null> =
       targets.map(() => null);
+    // `compare`: each rung's result as `{key: number}`, or why it is not.
+    const growthAt: Array<ReturnType<typeof growthInput> | null> = targets.map(
+      () => null,
+    );
     // What a table would hide: a failed rung's error, a rung's warnings.
     const notesAt: string[][] = targets.map(() => []);
     let failures = 0;
@@ -414,6 +587,7 @@ async function runEvalAcross({
       const notes = notesAt[ti];
       const header = `### ${target.label}`;
       let value: unknown;
+      let growth: ReturnType<typeof growthInput> | null = null;
       try {
         const ran = await target.run(() =>
           runEval({
@@ -423,9 +597,11 @@ async function runEvalAcross({
             max_nodes,
             skip_lint,
             max_result_bytes: perRungBytes,
-            spill: 'eval_across',
+            // The growth table is the answer; a file per rung is not needed.
+            spill: compare != null ? undefined : 'eval_across',
             onResult: v => {
               value = tableCells(v);
+              if (compare != null) growth = growthInput(v);
             },
           }),
         );
@@ -444,9 +620,12 @@ async function runEvalAcross({
           value,
           ok: !failed,
         };
-        const warnings = body
-          .split('\n')
-          .filter(l => (failed ? /^Error:/.test(l) : /^[_>*\s]*⚠/.test(l)));
+        if (!failed) growthAt[ti] = growth;
+        const warnings = rungWarnings(
+          body,
+          failed,
+          compare != null && growth != null,
+        );
         if (warnings.length > 0) {
           notes.push(
             `- \`${target.label.replace(/ — .*$/, '')}\`: ${warnings.join(' ')}`,
@@ -488,6 +667,16 @@ async function runEvalAcross({
     const values = valuesAt.filter(
       (v): v is {label: string; value: unknown; ok: boolean} => v != null,
     );
+    if (compare === 'growth') {
+      return toolResult(
+        growthReport(targets, valuesAt, growthAt, notesAt.flat(), {
+          files,
+          runDir: run_dir,
+          limit,
+          failures,
+        }),
+      );
+    }
     const table = format === 'table' ? pivotTable(values) : null;
     const lines = [
       `## eval across ${targets.length} snapshot(s)`,
@@ -518,4 +707,102 @@ async function runEvalAcross({
   } catch (err) {
     return errorResult(err);
   }
+}
+
+/** The `compare: "growth"` report: one table instead of per-rung sections. */
+/**
+ * The lines of one rung's output worth repeating under the comparison: its
+ * error, else its warnings. A growth table reads each rung's whole value, so
+ * the note that the printed copy was cut is left out of it.
+ */
+export function rungWarnings(
+  body: string,
+  failed: boolean,
+  fullGrowth: boolean,
+): string[] {
+  return body
+    .split('\n')
+    .filter(l => (failed ? /^Error:/.test(l) : /^[_>*\s]*⚠/.test(l)))
+    .filter(l => !(fullGrowth && /⚠️ truncated: true/.test(l)));
+}
+
+function growthReport(
+  targets: Target[],
+  valuesAt: Array<{label: string; value: unknown; ok: boolean} | null>,
+  growthAt: Array<ReturnType<typeof growthInput> | null>,
+  notes: string[],
+  opts: {files: string[]; runDir?: string; limit: number; failures: number},
+): string {
+  const labelOf = (t: Target) => t.label.replace(/ — .*$/, '');
+  const cyclesAll =
+    opts.files.length === targets.length
+      ? rungCycles(opts.files, opts.runDir)
+      : rungCycles(targets.map(t => t.label.replace(/^.* — /, '')));
+  const used: number[] = [];
+  const problems: string[] = [];
+  targets.forEach((t, i) => {
+    const g = growthAt[i];
+    if (g != null && 'values' in g) used.push(i);
+    else if (g != null) problems.push(`- \`${labelOf(t)}\`: ${g.error}`);
+    else if (valuesAt[i] != null && valuesAt[i]?.ok === true) {
+      problems.push(`- \`${labelOf(t)}\`: no \`result\``);
+    }
+  });
+  const head = [
+    `## eval across ${targets.length} snapshot(s): growth`,
+    '',
+    `Order: ${targets.map(labelOf).join(' → ')}${opts.failures > 0 ? ` · ${opts.failures} rung(s) reported an error` : ''}`,
+    '',
+  ];
+  const tail = [
+    ...(notes.length > 0 || problems.length > 0
+      ? ['', ...new Set([...notes, ...problems])]
+      : []),
+  ];
+  if (used.length < 2) {
+    return [
+      ...head,
+      `_\`compare: "growth"\` needs two or more rungs with a \`{key: number}\` result; ${used.length} had one._`,
+      ...tail,
+    ].join('\n');
+  }
+  // A key that is not a number at some rung is not ranked at all: as 0 it
+  // would read as growth or shrinkage that never happened.
+  const nonNumeric = new Map<string, string>();
+  for (const i of used) {
+    for (const k of (growthAt[i] as {skipped: string[]}).skipped) {
+      if (!nonNumeric.has(k)) nonNumeric.set(k, labelOf(targets[i]));
+    }
+  }
+  if (nonNumeric.size > 0) {
+    const listed = [...nonNumeric].slice(0, 5);
+    tail.push(
+      `- Not ranked, not a number at a rung: ${listed.map(([k, at]) => `\`${k}\` (${at})`).join(', ')}${nonNumeric.size > listed.length ? `, and ${nonNumeric.size - listed.length} more` : ''}.`,
+    );
+  }
+  const {rows, total, grew, shrank} = growthRows(
+    used.map(i => {
+      const values = {
+        ...(growthAt[i] as {values: Record<string, number>}).values,
+      };
+      for (const k of nonNumeric.keys()) delete values[k];
+      return values;
+    }),
+    used.map(i => cyclesAll[i] ?? null),
+    opts.limit,
+  );
+  return [
+    ...head,
+    `${formatNumber(total)} key(s): ${formatNumber(grew)} grew, ${formatNumber(shrank)} shrank, ${formatNumber(total - grew - shrank)} unchanged between ${labelOf(targets[used[0]])} and ${labelOf(targets[used[used.length - 1]])}` +
+      (rows.length < total
+        ? `; the ${formatNumber(rows.length)} largest |Δ| below (\`limit\` for more).`
+        : '.') +
+      ' A key missing from a rung counts as 0.',
+    '',
+    growthTable(
+      rows,
+      used.map(i => labelOf(targets[i]).replace(/\.heapsnapshot$/, '')),
+    ),
+    ...tail,
+  ].join('\n');
 }

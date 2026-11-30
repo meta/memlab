@@ -243,6 +243,25 @@ settle rung(s). With `format: "table"`, when each rung returns a number or
 a flat object of numbers, the answer is one table with a column per rung and
 the change from first to last.
 
+With `compare: "growth"`, each rung returns `{key: number}` and the answer is
+one table of the keys that changed most, with no limit on how many keys the
+rungs return:
+
+```js
+memlab_eval_across({
+  run_dir: '/path/to/round',
+  code: "result = Object.fromEntries(helpers.classCounts({type: 'object'}).map(c => [c.name, c.count]))",
+  compare: 'growth',
+  limit: 20,
+});
+```
+
+Each row shows the value at every rung, the change from first to last, the
+change per cycle (from run.json, or from a `_c<N>` in the rung file name) and
+whether every step moved the same way. A key that is missing from a rung
+counts as 0 there. Keyed by `helpers.stableKey(node)`, it shows which objects
+grew, in one call.
+
 Both eval tools also take:
 
 - `code_file`, a `.js` file to run instead of inline `code`.

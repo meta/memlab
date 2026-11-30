@@ -14,6 +14,6 @@ in a session. Try them in the order listed.
 | Tool | Use it when |
 | --- | --- |
 | `memlab_eval` | Arbitrary JS over the snapshot, with indexed helpers (`byClass`, `iterByType`, `classCounts`, `entries`, `dominates`, `pathBetween`). Use `mode:"describe_env"` for the calling convention. This is the escape hatch when no fixed-shape tool matches the question. |
-| `memlab_eval_across` | The same eval program run against several snapshots at once — resident ones, or files and round rungs it loads one at a time — comparative questions without the switch-and-diff. `format: "table"` prints scalar results as one key × rung table with a Δ column. |
+| `memlab_eval_across` | The same eval program run against several snapshots at once — resident ones, or files and round rungs it loads one at a time — comparative questions without the switch-and-diff. `format: "table"` prints scalar results as one key × rung table with a Δ column; `compare: "growth"` ranks every key of a `{key: number}` result by its growth across the rungs (Δ, Δ/cycle, monotonic), e.g. per object with `helpers.stableKey`. |
 | `memlab_auto_investigate` | When you do not yet have a question: runs the standard deep-dive and reports what it found. |
 | `memlab_tools` | This index. Filter it with `question` or look a tool up with `tool`. |

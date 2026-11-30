@@ -824,6 +824,31 @@ await shapeCheck(
 );
 
 await check(
+  'eval_across compare growth: one per-key table across the rungs',
+  async () => {
+    const {text} = await call('memlab_eval_across', {
+      paths: [nodeSnapshot, nodeSnapshotLater],
+      code: "result = {msgs: helpers.byClass('FixtureMsg').length, errors: helpers.byClass('Error').length + helpers.byClass('RangeError').length, widgets: helpers.byClass('FixtureWidget').length, label: 'n/a'}",
+      compare: 'growth',
+    });
+    assert(
+      /## eval across 2 snapshot\(s\): growth/.test(text) &&
+        /3 key\(s\): 2 grew, 0 shrank, 1 unchanged/.test(text),
+      `summary: ${text.slice(0, 600)}`,
+    );
+    const row = key => text.split('\n').find(l => l.startsWith(`| \`${key}\``));
+    assert(/\| \+[1-9]/.test(row('msgs') ?? ''), `msgs: ${row('msgs')}`);
+    assert(/\| \+[1-9]/.test(row('errors') ?? ''), `errors: ${row('errors')}`);
+    assert(/\| \+0 /.test(row('widgets') ?? ''), `widgets: ${row('widgets')}`);
+    assert(!/^### /m.test(text), `per-rung sections: ${text.slice(0, 600)}`);
+    assert(
+      /Not ranked, not a number at a rung: `label`/.test(text) && !row('label'),
+      `non-numeric key: ${text.slice(0, 900)}`,
+    );
+  },
+);
+
+await check(
   'model_duplicates: identity escaping preserves character boundaries',
   async () => {
     const {showIdentity} = await import(

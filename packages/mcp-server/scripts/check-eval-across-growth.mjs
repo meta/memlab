@@ -1,0 +1,143 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+/**
+ * Unit tests for `memlab_eval_across({compare: "growth"})`: `growthInput`,
+ * `growthRows` and `rungCycles` (tools/eval-across.ts).
+ *
+ *   npm run build-pkg && node scripts/check-eval-across-growth.mjs
+ *
+ * Runs against the BUILT dist/.
+ */
+import assert from 'assert/strict';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import {test} from 'node:test';
+import {fileURLToPath, pathToFileURL} from 'url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const built = path.join(here, '..', 'dist', 'tools', 'eval-across.js');
+if (!fs.existsSync(built)) {
+  console.error(
+    'check-eval-across-growth: dist/tools/eval-across.js is missing; build first.',
+  );
+  process.exit(1);
+}
+const {growthInput, growthRows, rungCycles, perCycleText, rungWarnings} =
+  await import(pathToFileURL(built).href);
+
+test('growthRows: largest |Δ| first, per cycle, monotonic, no key cap', () => {
+  const rungs = [
+    {a: 10, b: 5, c: 7},
+    {a: 20, b: 4, c: 9, d: 1},
+    {a: 40, b: 3, c: 8, d: 2},
+  ];
+  const {rows, total, grew, shrank} = growthRows(rungs, [0, 50, 100], 30);
+  assert.equal(total, 4);
+  assert.equal(grew, 3);
+  assert.equal(shrank, 1);
+  assert.deepEqual(
+    rows.map(r => [r.key, r.delta]),
+    [
+      ['a', 30],
+      ['b', -2],
+      ['d', 2],
+      ['c', 1],
+    ],
+  );
+  const a = rows[0];
+  assert.equal(a.perCycle, 0.3);
+  assert.equal(a.monotonic, true);
+  assert.equal(rows[1].monotonic, true); // falls every step
+  assert.equal(rows.find(r => r.key === 'c').monotonic, false);
+  // A key missing from a rung counts as 0 there, and is shown as absent.
+  assert.deepEqual(rows.find(r => r.key === 'd').values, [null, 1, 2]);
+  const many = Object.fromEntries(
+    Array.from({length: 500}, (_, i) => [`k${i}`, i]),
+  );
+  const big = growthRows([{}, many], [null, null], 30);
+  assert.equal(big.total, 500);
+  assert.equal(big.rows.length, 30);
+  assert.equal(big.rows[0].key, 'k499');
+  assert.equal(big.rows[0].perCycle, null);
+  assert.equal(big.rows[0].monotonic, null);
+});
+
+test('growthRows: an inherited name absent at a rung counts as 0, not NaN', () => {
+  const {rows} = growthRows(
+    [{constructor: 12, Foo: 3}, {Foo: 5}],
+    [null, null],
+    30,
+  );
+  const c = rows.find(r => r.key === 'constructor');
+  assert.deepEqual(c.values, [12, null]);
+  assert.equal(c.delta, -12);
+  assert.equal(rows[0].key, 'constructor');
+});
+
+test('growthInput: a number or {key: number}; anything else says why', () => {
+  assert.deepEqual(growthInput(7), {values: {result: 7}, skipped: []});
+  assert.deepEqual(growthInput({x: 1, y: 'no'}), {
+    values: {x: 1},
+    skipped: ['y'],
+  });
+  assert.deepEqual(growthInput(new Map([['m', 3]])), {
+    values: {m: 3},
+    skipped: [],
+  });
+  assert.match(growthInput([1, 2]).error, /got an array/);
+  assert.match(growthInput({y: 'no'}).error, /`y` is not a number/);
+});
+
+test('a growth table leaves out the print-truncation note, not other warnings', () => {
+  const body = [
+    '{ "a": 1 }',
+    '⚠️ truncated: true — the result exceeded 2,730 bytes, so the last 683,806 entries were dropped.',
+    '⚠️ IMPLAUSIBLE TOTAL — `bytes` exceeds the whole snapshot.',
+  ].join('\n');
+  assert.deepEqual(rungWarnings(body, false, true), [
+    '⚠️ IMPLAUSIBLE TOTAL — `bytes` exceeds the whole snapshot.',
+  ]);
+  assert.equal(rungWarnings(body, false, false).length, 2);
+  assert.deepEqual(rungWarnings('Error: boom\n⚠️ x', true, true), [
+    'Error: boom',
+  ]);
+});
+
+test('Δ/cycle keeps a slow rate visible', () => {
+  assert.equal(perCycleText(0.3), '+0.30');
+  assert.equal(perCycleText(3 / 1000), '+0.0030');
+  assert.equal(perCycleText(-2), '−2.00');
+  assert.equal(perCycleText(0), '+0.00');
+});
+
+test('rungCycles: run.json by file name, else _c<N>, else null', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'growth-cycles-'));
+  try {
+    const rungs = ['rung_00_c0', 'rung_01_c43'].map((n, i) => ({
+      index: i,
+      path: path.join(dir, 'snapshots', `${n}.heapsnapshot`),
+      cycles: i === 0 ? 0 : 45,
+    }));
+    fs.writeFileSync(
+      path.join(dir, 'run.json'),
+      JSON.stringify({rungs, totals: {cycles: 45}}),
+    );
+    const files = [
+      ...rungs.map(r => r.path),
+      path.join(dir, 'snapshots', 'rung_99_settle.heapsnapshot'),
+    ];
+    assert.deepEqual(rungCycles(files, dir), [0, 45, null]);
+    assert.deepEqual(rungCycles(files), [0, 43, null]);
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
