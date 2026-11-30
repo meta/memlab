@@ -10,6 +10,7 @@
 
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {z} from 'zod';
+import {scriptTimeoutOption} from '../analysis-budget.js';
 import vm from 'node:vm';
 import memlabCore from '@memlab/core';
 const {utils} = memlabCore;
@@ -80,7 +81,9 @@ export function registerForEach(server: McpServer): void {
         .number()
         .optional()
         .default(30000)
-        .describe('Execution timeout in milliseconds (default 30000)'),
+        .describe(
+          'Execution timeout in milliseconds (default 30000; 0 for no limit)',
+        ),
     },
     async ({
       filter_code,
@@ -228,7 +231,7 @@ export function registerForEach(server: McpServer): void {
         const iterScript = new vm.Script(iterationCode, {
           filename: 'memlab_for_each:iterate',
         });
-        iterScript.runInContext(context, {timeout: timeout_ms});
+        iterScript.runInContext(context, scriptTimeoutOption(timeout_ms));
 
         let output: string;
         try {

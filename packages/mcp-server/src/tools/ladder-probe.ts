@@ -873,7 +873,7 @@ export function registerLadderProbe(server: McpServer): void {
         .number()
         .optional()
         .describe(
-          'Per-rung execution timeout. Defaults to a value scaled from the largest rung (a full-heap walk on a multi-million-node graph does not finish in the 60 s eval default).',
+          'Per-rung execution timeout. Defaults to a value scaled from the largest rung (a full-heap walk on a multi-million-node graph does not finish in the 60 s eval default). `0` runs with no time limit.',
         ),
       max_nodes: z
         .number()

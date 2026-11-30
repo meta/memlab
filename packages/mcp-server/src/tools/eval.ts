@@ -84,7 +84,7 @@ import {
   noteAlreadyEmitted,
   shouldEmitNote,
 } from '../heap-state.js';
-import {beginAnalysisBudget} from '../analysis-budget.js';
+import {beginAnalysisBudget, scriptTimeoutOption} from '../analysis-budget.js';
 import {currentProgress} from '../progress.js';
 import {startJob} from './jobs.js';
 import {
@@ -1975,7 +1975,7 @@ export function registerEval(server: McpServer): void {
         .number()
         .optional()
         .describe(
-          'Execution timeout in milliseconds. Defaults to a value SCALED from the loaded snapshot (60s floor, ~1s per 40k nodes), because a full-heap walk on a 6M-node graph takes minutes and a fixed 60s default made the first attempt abort on every large capture.',
+          'Execution timeout in milliseconds. Defaults to a value SCALED from the loaded snapshot (60s floor, ~1s per 40k nodes), because a full-heap walk on a 6M-node graph takes minutes and a fixed 60s default made the first attempt abort on every large capture. `0` runs with no time limit.',
         ),
       max_result_bytes: sizeInput(z.number().int().min(1024))
         .optional()
@@ -6276,7 +6276,7 @@ export async function runEval({
     let wallClockTimedOut = false;
     try {
       try {
-        script.runInContext(context, {timeout: timeout_ms});
+        script.runInContext(context, scriptTimeoutOption(timeout_ms));
       } finally {
         // Released as soon as the script stops, on every path.
         //

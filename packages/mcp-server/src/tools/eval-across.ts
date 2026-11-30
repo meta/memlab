@@ -200,7 +200,7 @@ export function registerEvalAcross(server: McpServer): void {
         .number()
         .optional()
         .describe(
-          "Execution timeout in milliseconds, applied PER snapshot. Default: scaled from each rung's size (60 s floor, about 1 s per 40,000 nodes), as in `memlab_eval`.",
+          "Execution timeout in milliseconds, applied PER snapshot. Default: scaled from each rung's size (60 s floor, about 1 s per 40,000 nodes), as in `memlab_eval`. `0` runs with no time limit.",
         ),
       max_nodes: z
         .number()

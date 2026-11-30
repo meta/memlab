@@ -36,6 +36,7 @@ const {
   endAnalysisBudget,
   getAnalysisTimeoutMs,
   scaleBudgetToHeap,
+  scriptTimeoutOption,
 } = await import(pathToFileURL(built).href);
 const dist = path.dirname(built);
 const hs = await import(pathToFileURL(path.join(dist, 'heap-state.js')).href);
@@ -129,4 +130,22 @@ test('borrowing a larger snapshot widens a default budget to it', async () => {
     endAnalysisBudget();
     hs.clearAllSnapshots();
   }
+});
+
+test('timeout_ms 0 runs a script with no time limit', async () => {
+  const vm = await import('vm');
+  assert.deepEqual(scriptTimeoutOption(0), {});
+  assert.deepEqual(scriptTimeoutOption(undefined), {});
+  assert.deepEqual(scriptTimeoutOption(-5), {});
+  assert.deepEqual(scriptTimeoutOption(1500.7), {timeout: 1500});
+  assert.deepEqual(scriptTimeoutOption(0.5), {timeout: 1});
+  // What `{timeout: 0}` did, and what the option does instead.
+  const script = new vm.Script('result = 1 + 1');
+  assert.throws(
+    () => script.runInContext(vm.createContext({}), {timeout: 0}),
+    /out of range/,
+  );
+  const ctx = vm.createContext({result: 0});
+  script.runInContext(ctx, scriptTimeoutOption(0));
+  assert.equal(ctx.result, 2);
 });

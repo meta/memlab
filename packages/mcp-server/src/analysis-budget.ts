@@ -165,3 +165,17 @@ export function activeElapsedMs(): number {
 export function activeTimeoutMs_(): number {
   return activeTimeoutMs;
 }
+
+/**
+ * `vm` run options for a `timeout_ms`: 0 (or less) means no limit, as it does
+ * for the scan budget. Passed through as `{timeout: 0}`, `vm` threw
+ * "options.timeout out of range" before running anything.
+ */
+export function scriptTimeoutOption(timeoutMs: number | null | undefined): {
+  timeout?: number;
+} {
+  // A positive fraction is the shortest limit, not none.
+  return timeoutMs != null && Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? {timeout: Math.max(1, Math.floor(timeoutMs))}
+    : {};
+}

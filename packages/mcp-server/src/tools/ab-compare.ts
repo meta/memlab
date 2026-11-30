@@ -376,7 +376,7 @@ const AB_COMPARE_SCHEMA = {
     .number()
     .optional()
     .describe(
-      'Per-rung probe timeout; scaled from the largest rung by default.',
+      'Per-rung probe timeout; scaled from the largest rung by default. `0` runs with no time limit.',
     ),
   max_nodes: z
     .number()

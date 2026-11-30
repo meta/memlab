@@ -280,8 +280,8 @@ Ladder analyses can take longer than the assistant waits for a tool call.
   it was written, so a late reply reads as stale.
 - **Time limit.** Every call runs under a 90-second limit by default, longer
   on heaps over 10 million nodes (9 µs per node). Every tool takes `timeout_ms`
-  to change it for one call, and `MEMLAB_ANALYSIS_TIMEOUT_MS` changes it for
-  all calls. A scan that runs past it returns "analysis stopped" instead of
+  to change it for one call (`0` for no limit, the eval scripts included),
+  and `MEMLAB_ANALYSIS_TIMEOUT_MS` changes it for all calls. A scan that runs past it returns "analysis stopped" instead of
   blocking the server. `memlab_sweep` gives each section its own limit and
   lists the sections that ran out. `memlab_collection_diff`,
   `memlab_eval_across`, `memlab_ab_compare` and `memlab_ladder_probe` give
