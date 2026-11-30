@@ -79,6 +79,7 @@ import {
 } from './orientation.js';
 import {ScanTimeoutError} from '../analysis-budget.js';
 import {appPriorsNote} from '../app-priors.js';
+import {missingSnapshotMessage} from '../rung-select.js';
 
 // The bucket the Nest auto-capture + the Manifold links in diffs use, so a
 // bare snapshot filename resolves predictably (Feedback §7).
@@ -1532,10 +1533,10 @@ export function registerLoadSnapshot(server: McpServer): void {
         if (!fs.existsSync(resolved)) {
           return errorResult(
             new Error(
-              `File not found: ${resolved}` +
-                (file_path.includes('/')
-                  ? ''
-                  : ` (also tried fetching "${file_path}" from the ${DEFAULT_MANIFOLD_BUCKET} bucket)`),
+              file_path.includes('/')
+                ? missingSnapshotMessage(resolved)
+                : `File not found: ${resolved}` +
+                    ` (also tried fetching "${file_path}" from the ${DEFAULT_MANIFOLD_BUCKET} bucket)`,
             ),
           );
         }

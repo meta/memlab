@@ -41,6 +41,7 @@ import {
 } from '../noise-ledger.js';
 import type {SlopeFit} from '../slope-stats.js';
 import {noteRecord, recordLabel} from '../session-record.js';
+import {missingSnapshotMessage} from '../rung-select.js';
 
 const {utils: memlabUtils} = memlabCore;
 const {getFullHeapFromFile} = memlabHeapAnalysis;
@@ -175,7 +176,7 @@ async function measureArm(
         `Failed to resolve "${p}": ${e instanceof Error ? e.message : String(e)}`,
       );
     }
-    if (!fs.existsSync(local)) throw new Error(`File not found: ${local}`);
+    if (!fs.existsSync(local)) throw new Error(missingSnapshotMessage(local));
     const sizeMB = fs.statSync(local).size / (1024 * 1024);
     const refusal = fileSizeRefusal(
       p,

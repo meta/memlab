@@ -158,7 +158,7 @@ test('run_dir + rungs read as one snapshot on a single-snapshot tool', () => {
   );
   assert.match(
     translateAliases({run_dir: dir, rungs: [9]}, shape).error,
-    /has 4 rung\(s\); rung 9/,
+    /there is no rung 9 \(4 driven rung\(s\), 0-3\)/,
   );
 });
 
@@ -174,7 +174,10 @@ test('run_dir read as baseline/target, and as paths', () => {
     {paths: z.array(z.string()).optional()},
   );
   assert.deepEqual(p.args, {paths: [paths[1], paths[3]]});
-  assert.match(p.notes[0], /`run_dir` as `paths` \(2 of 4 rung\(s\)\)/);
+  assert.match(
+    p.notes[0],
+    /`run_dir` \+ `rungs` as `paths: \[rung_01_c20.heapsnapshot, rung_03_c60.heapsnapshot\]`/,
+  );
 });
 
 test('background on a tool without a background mode is dropped with a note', () => {

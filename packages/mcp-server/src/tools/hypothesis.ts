@@ -34,6 +34,7 @@ import {
   pathsHeader,
   toolResult,
 } from '../utils.js';
+import {missingSnapshotMessage} from '../rung-select.js';
 
 // Property names used to fingerprint a shape, matching the other shape tools.
 const SHAPE_PROP_CAP = 12;
@@ -546,7 +547,7 @@ export function registerHypothesis(server: McpServer): void {
         for (const p of rungPaths) {
           const {localPath, fetchedFrom} = resolveSnapshotPath(p);
           if (!fs.existsSync(localPath)) {
-            return errorResult(`File not found: ${localPath}`);
+            return errorResult(missingSnapshotMessage(localPath));
           }
           const sizeMB = fs.statSync(localPath).size / (1024 * 1024);
           if (max_file_size_mb != null && sizeMB > max_file_size_mb) {

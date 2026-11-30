@@ -147,6 +147,11 @@ export interface RunManifest {
     path: string;
     afterRung: number | null;
     arm: string | null;
+    /**
+     * For the round's own settle rung (`arm` null) of an A/B round: the arm
+     * whose `ab.<arm>.rungs` hold `afterRung`, i.e. the arm it settled.
+     */
+    inArm?: string | null;
   }>;
   /**
    * How the settle idle ran: its length, whether `auto` stopped early because
@@ -422,6 +427,14 @@ function collectSettleRungs(
   };
   take(raw.settle_rung, null);
   const ab = raw.ab as Record<string, unknown> | undefined;
+  const own = out[0];
+  if (own?.afterRung != null && ab != null) {
+    own.inArm =
+      ['off', 'on', 'off2'].find(arm => {
+        const rungs = (ab[arm] as {rungs?: unknown} | null | undefined)?.rungs;
+        return Array.isArray(rungs) && rungs.includes(own.afterRung);
+      }) ?? null;
+  }
   for (const arm of ['off', 'on', 'off2']) {
     take((ab?.[arm] as Record<string, unknown> | undefined)?.settle_rung, arm);
   }

@@ -30,6 +30,7 @@ import {
   resolveSnapshotPath,
 } from './load-snapshot.js';
 import {findResidentByPath, getSnapshotByHandle} from '../heap-state.js';
+import {missingSnapshotMessage} from '../rung-select.js';
 
 const {utils: memlabUtils} = memlabCore;
 
@@ -223,7 +224,7 @@ export async function measureLadder(
         `Failed to resolve "${p}": ${e instanceof Error ? e.message : String(e)}`,
       );
     }
-    if (!fs.existsSync(local)) throw new Error(`File not found: ${local}`);
+    if (!fs.existsSync(local)) throw new Error(missingSnapshotMessage(local));
     const sizeMB = fs.statSync(local).size / (1024 * 1024);
     const refusal = fileSizeRefusal(
       p,

@@ -19,6 +19,7 @@ import {
 import {scaleBudgetToHeap} from './analysis-budget.js';
 import {noteRungCached, withSnapshotAt} from './snapshot-borrow.js';
 import {resolveSnapshotPath} from './tools/load-snapshot.js';
+import {missingSnapshotMessage} from './rung-select.js';
 
 /**
  * Stateless addressing: every single-snapshot tool takes an optional
@@ -122,7 +123,8 @@ export async function withSnapshotRef<T>(
     throw new Error(
       `\`snapshot: "${ref}"\` is neither a resident handle` +
         (handles.length > 0 ? ` (${handles.join(', ')})` : '') +
-        ' nor a readable .heapsnapshot path.',
+        ' nor a readable .heapsnapshot path.' +
+        (ref.includes('/') ? ` ${missingSnapshotMessage(localPath)}` : ''),
     );
   }
   return withSnapshotAt(localPath, () => fn());

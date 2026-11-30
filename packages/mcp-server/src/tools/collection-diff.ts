@@ -37,6 +37,7 @@ import {
 import {findResidentByPath, getSnapshotByHandle} from '../heap-state.js';
 import memlabHeapAnalysis from '@memlab/heap-analysis';
 import {ObjectGrowthTracker, formatObjectGrowth} from './object-growth.js';
+import {missingSnapshotMessage} from '../rung-select.js';
 
 const {utils: memlabUtils} = memlabCore;
 const {getFullHeapFromFile} = memlabHeapAnalysis;
@@ -576,7 +577,7 @@ export function registerCollectionDiff(server: McpServer): void {
             );
           }
           if (!fs.existsSync(local)) {
-            return errorResult(`File not found: ${local}`);
+            return errorResult(missingSnapshotMessage(local));
           }
           const sizeMB = fs.statSync(local).size / (1024 * 1024);
           const refusal = fileSizeRefusal(

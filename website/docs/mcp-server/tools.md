@@ -89,7 +89,8 @@ These conventions hold across the tools:
   `snapshot_path` as `file_path` or `snapshot`, `snapshots` as `paths`, `id`
   as `node_id`, `before`/`after` as `baseline`/`target`, `node_id` as
   `node_ids: [id]`, `snapshot` as `paths: [snapshot]`, and `run_dir` (with
-  optional `rungs`: indexes, or `"first"` / `"last"`) as the rung paths a tool
+  optional `rungs`: indexes, cycle counts like `"c50"`, or `"first"` /
+  `"last"` / `"settle"`) as the rung paths a tool
   without `run_dir` takes. A call is refused only when the meaning is
   ambiguous, such as an alias and the name it means given different values.
   A budget past its maximum, such as `wait_ms` or `limit`, is read as the

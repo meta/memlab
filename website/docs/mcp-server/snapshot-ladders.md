@@ -24,6 +24,17 @@ A ladder can be given in three ways:
   work that is still in progress.
 - **`ladder:<name>`:** a name registered once with `memlab_ladder`.
 
+With `run_dir`, `rungs` picks rungs without guessing file names (which carry
+cycle counts you cannot predict). Each entry is an index (negative counts from
+the end), a cycle count such as `"c50"`, `"first"`, `"last"`, `"settle"`
+(`"settle_off"` / `"settle_on"` for one arm of an A/B round, where a bare
+`"settle"` is ambiguous), or a rung file name. A tool that reads a run but has
+no `rungs` of its own reads the picked rungs as `paths`; a tool that reads one
+snapshot takes one rung. A selector that names no rung, and a snapshot path
+that does not exist, are answered with the rungs that do exist and the closest
+one, for example `Closest: rung_01_c25.heapsnapshot. Or name it by rung:
+run_dir: "…", rungs: [1 (or "c25")]`.
+
 ## Find What Grows
 
 A typical ladder investigation, in conversation:
@@ -188,7 +199,8 @@ Some leaks are invisible in every heap figure. These tools find them:
 
 `memlab_eval_across` runs one `memlab_eval` program on each rung, without
 loading the rungs first. Give it `paths`, or a `run_dir` with
-`rungs: [0, -1]`. With `format: "table"`, when each rung returns a number or
+`rungs: [0, -1]` (or `["c50", "last"]`); `include_settle: true` adds the
+settle rung(s). With `format: "table"`, when each rung returns a number or
 a flat object of numbers, the answer is one table with a column per rung and
 the change from first to last.
 

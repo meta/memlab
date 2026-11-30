@@ -21,6 +21,7 @@ import {
   DEFAULT_MANIFOLD_BUCKET,
 } from './load-snapshot.js';
 import {formatBytes, formatNumber, errorResult, textResult} from '../utils.js';
+import {missingSnapshotMessage} from '../rung-select.js';
 
 /**
  * memlab_snapshot_header — peek a snapshot's header WITHOUT the dominator pass.
@@ -71,10 +72,10 @@ export function registerSnapshotHeader(server: McpServer): void {
         if (!fs.existsSync(resolved)) {
           return errorResult(
             new Error(
-              `File not found: ${resolved}` +
-                (file_path.includes('/')
-                  ? ''
-                  : ` (also tried fetching "${file_path}" from the ${DEFAULT_MANIFOLD_BUCKET} bucket)`),
+              file_path.includes('/')
+                ? missingSnapshotMessage(resolved)
+                : `File not found: ${resolved}` +
+                    ` (also tried fetching "${file_path}" from the ${DEFAULT_MANIFOLD_BUCKET} bucket)`,
             ),
           );
         }

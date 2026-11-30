@@ -43,6 +43,7 @@ import {
   resolveSnapshotPath,
 } from './tools/load-snapshot.js';
 import {noteSnapshotRead} from './read-scope.js';
+import {missingSnapshotMessage} from './rung-select.js';
 
 /**
  * Rungs borrowed inside a retention scope stay resident after the borrow, so
@@ -410,7 +411,7 @@ export function resolveRungs(
     }
     const {localPath, fetchedFrom} = resolveSnapshotPath(p);
     if (!fs.existsSync(localPath)) {
-      throw new Error(`File not found: ${localPath}`);
+      throw new Error(missingSnapshotMessage(localPath));
     }
     const sizeMB = fs.statSync(localPath).size / (1024 * 1024);
     largestMB = Math.max(largestMB, sizeMB);

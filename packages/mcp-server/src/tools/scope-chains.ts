@@ -37,6 +37,7 @@ import {
   withSnapshotAt,
 } from '../snapshot-borrow.js';
 import {rungPaths} from './eval-across.js';
+import {rungsParam} from '../rung-select.js';
 import {sourceOfNode} from './module-attribution.js';
 import {
   boundedDominatorRetainedSize,
@@ -234,12 +235,7 @@ export function registerScopeChains(server: McpServer): void {
         .string()
         .optional()
         .describe('A leak-hunt round: measure the rungs of its ladder.'),
-      rungs: z
-        .array(z.number().int())
-        .optional()
-        .describe(
-          'With `run_dir`, which rungs (0-based; negative counts from the end). Default: all.',
-        ),
+      rungs: rungsParam('which rungs'),
       paths: z
         .array(z.string())
         .optional()

@@ -12,6 +12,7 @@ import fs from 'fs';
 import {z} from 'zod';
 import {findResidentByPath} from './heap-state.js';
 import {loadRunManifest} from './run-manifest.js';
+import {resolveRungSelectors, type RungSelector} from './rung-select.js';
 import {resolveLadderPaths} from './tools/ladder.js';
 
 /**
@@ -92,9 +93,22 @@ export function rungFilesOf(params: Record<string, unknown>): string[] {
   const runDir = params.run_dir;
   if (typeof runDir === 'string' && runDir !== '' && out.length === 0) {
     try {
-      const m = loadRunManifest(runDir);
-      out.push(...m.paths);
-      if (m.settleRungPath != null) out.push(m.settleRungPath);
+      const rungs = params.rungs;
+      const includeSettle = params.include_settle === true;
+      if ((Array.isArray(rungs) && rungs.length > 0) || includeSettle) {
+        // include_settle reads every settle rung (each A/B arm's), as the tool does.
+        out.push(
+          ...resolveRungSelectors(
+            runDir,
+            Array.isArray(rungs) ? (rungs as RungSelector[]) : null,
+            {includeSettle},
+          ),
+        );
+      } else {
+        const m = loadRunManifest(runDir);
+        out.push(...m.paths);
+        if (m.settleRungPath != null) out.push(m.settleRungPath);
+      }
     } catch {
       // The tool reports a bad run_dir itself.
     }

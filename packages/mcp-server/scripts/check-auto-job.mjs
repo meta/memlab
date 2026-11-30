@@ -111,6 +111,33 @@ test('rung files come from paths, run_dir or a snapshot path', () => {
   assert.deepEqual(rungFilesOf({snapshot: 'handle-name'}), []);
 });
 
+test("include_settle without rungs counts every arm's settle rung", () => {
+  const run = path.join(dir, 'run-ab');
+  fs.mkdirSync(run);
+  const on = rung('rung_99_settle.heapsnapshot');
+  const off = rung('rung_98_settle_off.heapsnapshot');
+  fs.writeFileSync(
+    path.join(run, 'run.json'),
+    JSON.stringify({
+      rungs: [
+        {index: 0, path: a, cycles: 0},
+        {index: 1, path: b, cycles: 10},
+      ],
+      totals: {cycles: 10},
+      settle_rung: {path: on, after_rung_index: 1},
+      ab: {
+        off: {rungs: [0], settle_rung: {path: off, after_rung_index: 0}},
+        on: {rungs: [1]},
+      },
+    }),
+  );
+  assert.deepEqual(rungFilesOf({run_dir: run}), [a, b, on]);
+  assert.deepEqual(
+    new Set(rungFilesOf({run_dir: run, include_settle: true})),
+    new Set([a, b, on, off]),
+  );
+});
+
 test('a .gz rung is priced at its inflated size', () => {
   const gz = path.join(dir, 'rung_02.heapsnapshot.gz');
   fs.writeFileSync(gz, Buffer.alloc(512 * 1024));

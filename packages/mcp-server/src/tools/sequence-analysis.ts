@@ -56,6 +56,7 @@ import {
   type ArtifactKind,
 } from '../artifact-classes.js';
 import {classifyNumericCapture, SMI_NUMBER_CLASS_KEY} from '../capture-mode.js';
+import {missingSnapshotMessage} from '../rung-select.js';
 
 interface ClassStats {
   count: number;
@@ -287,7 +288,7 @@ export async function computeSequenceTrends(
       );
     }
     if (!fs.existsSync(local)) {
-      throw new Error(`File not found: ${local}`);
+      throw new Error(missingSnapshotMessage(local));
     }
     const sizeMB = fs.statSync(local).size / (1024 * 1024);
     const refusal = fileSizeRefusal(

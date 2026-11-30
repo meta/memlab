@@ -26,7 +26,11 @@ import {
 import {LINT_REFUSED, resolveEvalSource, runEval} from './eval.js';
 import {startJob} from './jobs.js';
 import {runWithReadScope} from '../read-scope.js';
-import {loadRunManifest} from '../run-manifest.js';
+import {
+  resolveRungSelectors,
+  rungsParam,
+  type RungSelector,
+} from '../rung-select.js';
 import {
   armScanBudgetFor,
   resolveRungs,
@@ -42,25 +46,16 @@ interface Target {
 }
 
 /**
- * `run_dir` rung indices to file paths. Negative indices count from the end,
- * so `[0, -1]` is the baseline and the last driven rung.
+ * `run_dir` rung selectors to file paths (see `resolveRungSelectors`):
+ * `[0, -1]` is the baseline and the last driven rung, `["c50", "settle"]` the
+ * rung at 50 cycles and the settle rung.
  */
 export function rungPaths(
   runDir: string,
-  rungs: number[] | undefined,
+  rungs: RungSelector[] | undefined,
+  opts: {includeSettle?: boolean} = {},
 ): string[] {
-  const all = loadRunManifest(runDir).paths;
-  if (rungs == null || rungs.length === 0) return all;
-  return rungs.map(i => {
-    const at = i < 0 ? all.length + i : i;
-    const p = all[at];
-    if (p == null) {
-      throw new Error(
-        `${runDir} has ${all.length} rung(s) (0-${all.length - 1}); there is no rung ${i}.`,
-      );
-    }
-    return p;
-  });
+  return resolveRungSelectors(runDir, rungs, opts);
 }
 
 // The tool result shape the MCP SDK expects; runEval returns exactly this.
@@ -189,11 +184,14 @@ export function registerEvalAcross(server: McpServer): void {
         .describe(
           "A leak-hunt round's directory: run against its rungs (run.json), loaded one at a time like `paths`.",
         ),
-      rungs: z
-        .array(z.number().int())
+      rungs: rungsParam(
+        'which rungs, in report order (`[0, -1]` = baseline and last)',
+      ),
+      include_settle: z
+        .boolean()
         .optional()
         .describe(
-          'With `run_dir`: which rungs, by index into run.json, in report order. Negative counts from the end (`[0, -1]` = baseline and last). Default: every rung.',
+          'With `run_dir`: also run on the settle rung(s) (each arm\'s, in an A/B round), after the rungs chosen. The same as adding "settle" to `rungs`.',
         ),
       timeout_ms: z
         .number()
@@ -276,6 +274,7 @@ async function runEvalAcross({
   paths,
   run_dir,
   rungs,
+  include_settle,
   timeout_ms,
   max_nodes,
   stop_on_error,
@@ -288,7 +287,8 @@ async function runEvalAcross({
   handles?: string[];
   paths?: string[];
   run_dir?: string;
-  rungs?: number[];
+  rungs?: RungSelector[];
+  include_settle?: boolean;
   timeout_ms?: number;
   max_nodes?: number;
   stop_on_error: boolean;
@@ -305,13 +305,20 @@ async function runEvalAcross({
         new Error('Pass one of `handles`, `paths` or `run_dir`.'),
       );
     }
-    if (rungs != null && (run_dir == null || run_dir === '')) {
-      return errorResult(new Error('`rungs` needs `run_dir`.'));
+    if (
+      (rungs != null || include_settle === true) &&
+      (run_dir == null || run_dir === '')
+    ) {
+      return errorResult(
+        new Error(
+          `\`${rungs != null ? 'rungs' : 'include_settle'}\` needs \`run_dir\`.`,
+        ),
+      );
     }
     let targets: Target[];
     const files =
       run_dir != null && run_dir !== ''
-        ? rungPaths(run_dir, rungs)
+        ? rungPaths(run_dir, rungs, {includeSettle: include_settle === true})
         : (paths ?? []);
     if (files.length > 0) {
       const {rungs: resolved} = resolveRungs(files);

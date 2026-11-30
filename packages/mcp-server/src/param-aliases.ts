@@ -8,7 +8,7 @@
  * @oncall memory_lab
  */
 
-import {loadRunManifest} from './run-manifest.js';
+import {resolveRungSelectors, type RungSelector} from './rung-select.js';
 
 /**
  * Parameter names that mean another parameter: `{alias: canonicals}`, read as
@@ -83,20 +83,13 @@ function show(v: unknown): string {
 
 const baseName = (p: string) => p.replace(/^.*\//, '');
 
-/**
- * One rung of a run by selector: an index (negative from the end), or
- * `"first"` / `"last"`. Null when the selector names none of them.
- */
-function pickRung(paths: string[], sel: unknown): string | null {
-  if (sel === 'first') return paths[0] ?? null;
-  if (sel === 'last') return paths[paths.length - 1] ?? null;
-  if (typeof sel !== 'number' || !Number.isInteger(sel)) return null;
-  return paths[sel < 0 ? paths.length + sel : sel] ?? null;
-}
-
-function runPaths(runDir: string): string[] | {error: string} {
+/** Rung selectors to paths, or the refusal that lists the run's rungs. */
+function pickRungs(
+  runDir: string,
+  rungs: unknown[] | null,
+): string[] | {error: string} {
   try {
-    return loadRunManifest(runDir).paths;
+    return resolveRungSelectors(runDir, rungs as RungSelector[] | null);
   } catch (e) {
     return {
       error: `\`run_dir\`: ${e instanceof Error ? e.message : String(e)}`,
@@ -203,19 +196,19 @@ export function translateAliases(
     out.baseline == null &&
     out.target == null
   ) {
-    const rungs = rungsOf() ?? [0, -1];
+    const rungs = rungsOf() ?? ['first', 'last'];
     if (rungs.length !== 2) {
       return {
         error:
-          '`rungs` with `run_dir` here must be two rungs, [baseline, target] (indexes, or "first" / "last").',
+          '`rungs` with `run_dir` here must be two rungs, [baseline, target] (indexes, cycle counts like "c50", "first" / "last" / "settle").',
       };
     }
-    const paths = runPaths(runDir);
-    if (!Array.isArray(paths)) return paths;
-    const [b, t] = rungs.map(r => pickRung(paths, r));
-    if (b == null || t == null || b === t) {
+    const picked = pickRungs(runDir, rungs);
+    if (!Array.isArray(picked)) return picked;
+    const [b, t] = picked;
+    if (b === t) {
       return {
-        error: `\`run_dir\` ${runDir} has ${paths.length} rung(s); rungs ${JSON.stringify(rungs)} do not name two of them.`,
+        error: `\`run_dir\`: rungs ${JSON.stringify(rungs)} name the same rung twice.`,
       };
     }
     out.baseline = b;
@@ -227,19 +220,37 @@ export function translateAliases(
   }
   runDir = runDirOf();
   if (runDir != null && 'paths' in shape && out.paths == null) {
-    const paths = runPaths(runDir);
-    if (!Array.isArray(paths)) return paths;
     const rungs = rungsOf();
-    const picked = rungs == null ? paths : rungs.map(r => pickRung(paths, r));
-    if (picked.some(p => p == null) || picked.length === 0) {
-      return {
-        error: `\`run_dir\` ${runDir} has ${paths.length} rung(s); rungs ${JSON.stringify(rungs)} do not name them.`,
-      };
-    }
+    const picked = pickRungs(runDir, rungs);
+    if (!Array.isArray(picked)) return picked;
     out.paths = picked;
     consumeRunDir();
     notes.push(
-      `\`run_dir\` as \`paths\` (${picked.length} of ${paths.length} rung(s))`,
+      rungs == null
+        ? `\`run_dir\` as \`paths\` (its ${picked.length} rung(s))`
+        : `\`run_dir\` + \`rungs\` as \`paths: [${picked.map(baseName).join(', ')}]\``,
+    );
+  }
+  // A tool that reads a run but has no `rungs` of its own: the picked rungs
+  // are read as `paths`, which every such tool also takes.
+  if (
+    typeof out.run_dir === 'string' &&
+    'run_dir' in shape &&
+    'paths' in shape &&
+    !ownRungs &&
+    out.rungs != null &&
+    out.paths == null
+  ) {
+    const picked = pickRungs(
+      out.run_dir,
+      Array.isArray(out.rungs) ? out.rungs : [out.rungs],
+    );
+    if (!Array.isArray(picked)) return picked;
+    out.paths = picked;
+    delete out.run_dir;
+    delete out.rungs;
+    notes.push(
+      `\`run_dir\` + \`rungs\` as \`paths: [${picked.map(baseName).join(', ')}]\` (this tool has no \`rungs\`; without it, \`run_dir\` reads every rung)`,
     );
   }
   runDir = runDirOf();
@@ -247,21 +258,18 @@ export function translateAliases(
     const rungs = rungsOf() ?? ['last'];
     if (rungs.length !== 1) {
       return {
-        error: `This tool reads one snapshot, and \`rungs\` names ${rungs.length}. Pass one rung (an index, or "first" / "last"), or call once per rung.`,
+        error: `This tool reads one snapshot, and \`rungs\` names ${rungs.length}. Pass one rung (an index, a cycle count like "c50", "first" / "last" / "settle"), or call once per rung.`,
       };
     }
-    const paths = runPaths(runDir);
-    if (!Array.isArray(paths)) return paths;
-    const p = pickRung(paths, rungs[0]);
-    if (p == null) {
-      return {
-        error: `\`run_dir\` ${runDir} has ${paths.length} rung(s); rung ${JSON.stringify(rungs[0])} is not one of them.`,
-      };
-    }
+    const picked = pickRungs(runDir, rungs);
+    if (!Array.isArray(picked)) return picked;
+    const p = picked[0];
+    const all = pickRungs(runDir, null);
+    const at = Array.isArray(all) ? all.indexOf(p) : -1;
     out.snapshot = p;
     consumeRunDir();
     notes.push(
-      `\`run_dir\` as \`snapshot: ${baseName(p)}\` (rung ${paths.indexOf(p)} of ${paths.length}; \`rungs: [i]\` picks another)`,
+      `\`run_dir\` as \`snapshot: ${baseName(p)}\` (${at >= 0 && Array.isArray(all) ? `rung ${at} of ${all.length}` : 'a settle rung'}; \`rungs: [i]\` picks another)`,
     );
   }
   clampBudgets(out, shape, notes);
