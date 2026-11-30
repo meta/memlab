@@ -246,7 +246,9 @@ export function evalErrorHint(message: string): string | null {
 /**
  * A hint for "X is not iterable" that names X. It used to blame
  * `snapshot.nodes` every time, which is iterable now, while the value was
- * usually a helper's info object, a node id or `undefined`.
+ * usually a helper's info object, a node id or `undefined`. V8 names the
+ * source expression whatever its value (`node.refs is not iterable` for an
+ * undefined `node.refs`), so only a literal `undefined`/`null` says which.
  */
 export function notIterableHint(message: string): string | null {
   const m = /^(?:\w*Error: )?(.+?) is not iterable/.exec(message);
@@ -255,6 +257,9 @@ export function notIterableHint(message: string): string | null {
   const named = `\`${expr}\` is not a list.`;
   if (/^undefined\b/.test(expr)) {
     return `${named} The value was \`undefined\`: a property that is not there (an edge-name typo, \`node.refs\` for \`node.references\`), a missing field of a helper's result, or a function that returned nothing.`;
+  }
+  if (/^(?:object\s+)?null\b/.test(expr)) {
+    return `${named} The value was \`null\`: a field set to \`null\`, or a lookup that found nothing (\`snapshot.getNodeById\` of an id not in this snapshot).`;
   }
   if (/^(?:number\s+)?-?\d/.test(expr) || /(\.id|Id|_id)$/.test(expr)) {
     return `${named} It is a number, likely a node id: resolve it with \`snapshot.getNodeById(id)\`, or use a helper that returns nodes (\`nodesByClass\`, \`mapEntryNodes\`, \`setElementNodes\`).`;
@@ -265,5 +270,5 @@ export function notIterableHint(message: string): string | null {
   if (/\b(props|ownProps)\b/.test(expr)) {
     return `${named} It is an object of properties: iterate \`Object.entries(…)\`, or use \`helpers.ownPropNodes(id)\` for \`[name, node]\` pairs.`;
   }
-  return `${named} It is an object or a single value. These are lists: \`node.references\`, \`node.referrers\`, \`snapshot.nodes\`, \`helpers.nodes()\`, \`helpers.edges()\`, \`helpers.ownProps(id)\` (as \`[name, value]\`) and the helpers that return arrays; for a plain object use \`Object.entries(…)\`.`;
+  return `${named} The error names the expression, not its value: it may be \`undefined\` (a property that is not there, such as \`node.refs\` for \`node.references\`, or a function that returned nothing), \`null\`, an object or a single value. These are lists: \`node.references\`, \`node.referrers\`, \`snapshot.nodes\`, \`helpers.nodes()\`, \`helpers.edges()\`, \`helpers.ownProps(id)\` (as \`[name, value]\`) and the helpers that return arrays; for a plain object use \`Object.entries(…)\`.`;
 }

@@ -138,4 +138,15 @@ test('"is not iterable" names the value that is not', () => {
     notIterableHint('TypeError: rows is not iterable'),
     /^`rows` is not a list\. .*helpers\.nodes\(\)/,
   );
+  // V8 names the expression, not the value: an undefined `node.refs` reads
+  // like an object, so the default must not say which it is.
+  const refs = notIterableHint('TypeError: node.refs is not iterable');
+  assert.match(refs, /may be `undefined` \(a property that is not there/);
+  assert.doesNotMatch(refs, /It is an object/);
+  assert.match(
+    notIterableHint(
+      'TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))',
+    ),
+    /^`object null` is not a list\. The value was `null`/,
+  );
 });
