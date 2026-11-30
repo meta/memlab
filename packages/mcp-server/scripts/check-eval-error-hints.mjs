@@ -30,7 +30,8 @@ if (!fs.existsSync(built)) {
   );
   process.exit(1);
 }
-const {evalErrorHint} = await import(pathToFileURL(built).href);
+const hints = await import(pathToFileURL(built).href);
+const {evalErrorHint} = hints;
 
 const cases = [
   [
@@ -97,5 +98,44 @@ test('the snapshot.nodes hint does not suggest Array.from', () => {
   assert.doesNotMatch(
     evalErrorHint('TypeError: snapshot.nodes.map is not a function') ?? '',
     /Wrap it with `Array\.from/,
+  );
+});
+
+test('"is not iterable" names the value that is not', () => {
+  const {notIterableHint} = hints;
+  assert.equal(notIterableHint('TypeError: x.y is not a function'), null);
+  assert.match(
+    notIterableHint('TypeError: helpers.elements(...) is not iterable'),
+    /^`helpers\.elements\(\.\.\.\)` is not a list\. .*info object/,
+  );
+  assert.match(
+    notIterableHint(
+      'undefined is not iterable (cannot read property Symbol(Symbol.iterator))',
+    ),
+    /^`undefined` is not a list\. The value was `undefined`/,
+  );
+  assert.match(
+    notIterableHint('TypeError: node.id is not iterable'),
+    /node id: resolve it with `snapshot\.getNodeById/,
+  );
+  assert.match(
+    notIterableHint('TypeError: number 5 is not iterable'),
+    /It is a number/,
+  );
+  assert.match(
+    notIterableHint('TypeError: 5 is not iterable'),
+    /It is a number/,
+  );
+  assert.doesNotMatch(
+    notIterableHint('TypeError: numbersByClass is not iterable'),
+    /It is a number/,
+  );
+  assert.match(
+    notIterableHint('TypeError: n.props is not iterable'),
+    /Object\.entries/,
+  );
+  assert.match(
+    notIterableHint('TypeError: rows is not iterable'),
+    /^`rows` is not a list\. .*helpers\.nodes\(\)/,
   );
 });

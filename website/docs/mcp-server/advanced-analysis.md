@@ -81,6 +81,13 @@ it.
 
 - A node's `references` and `referrers` work like arrays (`.filter`, `.map`,
   `.find`, `.length`, `for…of`).
+- Walk every node with `for (const n of snapshot.nodes)`,
+  `snapshot.nodes.forEach(…)` or `helpers.forEachNode(…)`, and every edge
+  with `for (const e of helpers.edges())`. All of them count against
+  `max_nodes`.
+- `helpers.ownProps(node)` is `{name: value}` and also iterates as
+  `[name, value]` pairs; `helpers.ownPropNodes(node)` returns `[name, node]`.
+  `helpers.mapEntryNodes(map)` also takes the Map's backing store.
 - `node.props` maps an object's property names, or a Context's variable names,
   to nodes. `node.location` is `{script_id, line, column}`.
 - The result prints as JSON: a node as `{id, name, type, self_size}`, a Map

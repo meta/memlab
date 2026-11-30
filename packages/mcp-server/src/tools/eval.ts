@@ -9,7 +9,13 @@
  */
 
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
-import type {IHeapEdge, IHeapNode, IHeapSnapshot} from '@memlab/core';
+import type {
+  IHeapEdge,
+  IHeapEdges,
+  IHeapNode,
+  IHeapNodes,
+  IHeapSnapshot,
+} from '@memlab/core';
 import {z} from 'zod';
 import fs from 'fs';
 import os from 'os';
@@ -78,7 +84,12 @@ import {
 import {beginAnalysisBudget} from '../analysis-budget.js';
 import {currentProgress} from '../progress.js';
 import {startJob} from './jobs.js';
-import {evalErrorHint, formatEvalHints, hintsForEval} from '../eval-hints.js';
+import {
+  evalErrorHint,
+  formatEvalHints,
+  hintsForEval,
+  notIterableHint,
+} from '../eval-hints.js';
 import {
   formatEvalLocation,
   joinPrelude,
@@ -1067,6 +1078,62 @@ function nodeByIdOrStray(
   return at == null ? null : (snapshot.nodes.get(at) ?? null);
 }
 
+/**
+ * Whether a node walk visits `node`, counting it against the budget. Throws
+ * `BudgetExceeded` past `max_nodes`.
+ */
+function admitNode(budget: VisitBudget, node: unknown): boolean {
+  // `restrict_to_ids` promotes a cheap triage pass to an exact one without
+  // re-walking the graph blind: the same code runs, but only over the
+  // candidates the triage pass surfaced. Filtering here rather than in user
+  // code means the budget and the reported `nodes_visited` describe the real
+  // work.
+  const only = budget.restrictTo;
+  if (only != null && !only.has((node as {id?: number}).id ?? -1)) {
+    return false;
+  }
+  // Sampling is a STRIDE, not a random draw: two calls over the same snapshot
+  // visit the same nodes, so a follow-up question lands on the objects the
+  // first answer described.
+  const stride = budget.sampleEvery ?? 1;
+  const idx = budget.seen ?? 0;
+  budget.seen = idx + 1;
+  if (stride > 1 && idx % stride !== 0) return false;
+  if (++budget.visited > budget.max) {
+    budget.exceeded = true;
+    throw new BudgetExceeded(budget.max);
+  }
+  return true;
+}
+
+/** The nodes a walk visits, wrapped, as an iterator (see `admitNode`). */
+function* iterateNodes(
+  nodes: IHeapNodes,
+  budget: VisitBudget,
+): Generator<unknown> {
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes.get(i);
+    if (admitNode(budget, node)) yield wrapNode(node);
+  }
+}
+
+/**
+ * Every edge, wrapped, counted against the same `max_nodes` budget as the
+ * node walks (a graph has several times more edges than nodes).
+ */
+function* iterateEdges(
+  edges: IHeapEdges,
+  budget: VisitBudget,
+): Generator<unknown> {
+  for (let i = 0; i < edges.length; i++) {
+    if (++budget.visited > budget.max) {
+      budget.exceeded = true;
+      throw new BudgetExceeded(budget.max);
+    }
+    yield wrapEdge(edges.get(i));
+  }
+}
+
 function wrapSnapshot(snapshot: unknown, budget: VisitBudget): unknown {
   return new Proxy(snapshot as object, {
     get(target, prop, receiver) {
@@ -1090,35 +1157,17 @@ function wrapSnapshot(snapshot: unknown, budget: VisitBudget): unknown {
                 nodesTarget as Record<string, (...args: unknown[]) => unknown>
               ).forEach.bind(nodesTarget);
               return (cb: (node: unknown) => unknown) => {
-                const stride = budget.sampleEvery ?? 1;
-                const only = budget.restrictTo;
-                origForEach((node: unknown) => {
-                  // `restrict_to_ids` promotes a cheap triage pass to an exact
-                  // one without re-walking the graph blind: the same code runs,
-                  // but only over the candidates the triage pass surfaced.
-                  // Filtering here rather than in user code means the budget and
-                  // the reported `nodes_visited` describe the real work.
-                  if (
-                    only != null &&
-                    !only.has((node as {id?: number}).id ?? -1)
-                  ) {
-                    return undefined;
-                  }
-                  // Sampling is a STRIDE, not a random draw: two calls over the
-                  // same snapshot visit the same nodes, so a follow-up question
-                  // lands on the objects the first answer described.
-                  const idx = budget.seen ?? 0;
-                  budget.seen = idx + 1;
-                  if (stride > 1 && idx % stride !== 0) return undefined;
-                  if (++budget.visited > budget.max) {
-                    budget.exceeded = true;
-                    throw new BudgetExceeded(budget.max);
-                  }
-                  // Returning `false` from the callback breaks the walk, so the
-                  // callback's return value has to be passed through.
-                  return cb(wrapNode(node));
-                });
+                origForEach((node: unknown) =>
+                  // Returning `false` from the callback breaks the walk, so
+                  // the callback's return value has to be passed through.
+                  admitNode(budget, node) ? cb(wrapNode(node)) : undefined,
+                );
               };
+            }
+            // `for (const n of snapshot.nodes)`: the same walk as `forEach`,
+            // under the same budget, sampling and `restrict_to_ids`.
+            if (nodesProp === Symbol.iterator) {
+              return () => iterateNodes(nodesTarget as IHeapNodes, budget);
             }
             return Reflect.get(nodesTarget, nodesProp, nodesReceiver);
           },
@@ -1367,6 +1416,9 @@ function maxTraversalNesting(code: string): number {
  */
 const HELPER_NAMES = [
   'edgeWalk',
+  'edges',
+  'forEachNode',
+  'nodes',
   'groupByShape',
   'referrerChains',
   'topRetainers',
@@ -1441,6 +1493,7 @@ const HELPER_NAMES = [
   'nodeBrief',
   'nodesByClass',
   'ownProps',
+  'ownPropNodes',
   'owner',
   'pathAll',
   'pathBetween',
@@ -1819,7 +1872,7 @@ export function registerEval(server: McpServer): void {
       '`node.referrers` (incoming edges, iterable with for-of). ' +
       'Each edge has: `.name_or_index`, `.type` (property/element/context/internal/hidden/shortcut), ' +
       '`.toNode`, `.fromNode`.\n' +
-      '**Iterating all nodes:** `snapshot.nodes.forEach(node => { ... })` — NOT for-of. ' +
+      '**Iterating all nodes:** `snapshot.nodes.forEach(node => { ... })`, `for (const node of snapshot.nodes)` or `helpers.forEachNode(fn)`, all under the same `max_nodes` budget; `helpers.edges()` iterates every edge. ' +
       'It stops early ONLY on `return false`; a bare `return` is "skip this node" and keeps walking all 3-7M of them while reading like an early exit.\n' +
       '**Helper cheat-sheet — prefer these over hand-rolled scans.** They are indexed and memoized per snapshot, so a second call is index-speed rather than another full pass: ' +
       '`helpers.byClass(name)` / `helpers.byTypename(name)` / `helpers.withProp(name)` return id arrays; ' +
@@ -1886,7 +1939,7 @@ export function registerEval(server: McpServer): void {
             "fiberOf(nodeOrId)->fiberId|null (a DOM node's `__reactFiber$…` fiber, or the node itself if it is a fiber), componentName(nodeOrId)->string|null, hooks(nodeOrId)->[same rows as fiberHooks]|null (one fiber's hooks), memoCacheSlots(nodeOrId, {limit?})->[{block, slot, id, value}]|null (React Compiler cache: `updateQueue.memoCache.data[block][slot]`, the slots that keep a compiled component's stale closures and elements alive; [] when the fiber has no cache; small integers emit no edge and are not listed), " +
             'stringValue(nodeOrId, {maxLen?, slices?: "parent"|"marker"})->string (text of a flat, `(concatenated string)` or `(sliced string)` node; a slice is returned as its whole parent because the snapshot records no offset, or as `‹slice›` with slices:"marker"; a flat string longer than 1,024 chars comes back cut at 1,024, so compare self_size too), ' +
             'props(nodeOrId)->{prop: scalar | {ref,name,type}} & getProp(nodeOrId, name) & shapeSignature(nodeOrId, {maxStringLen?}) (content signature for dedup checks), ' +
-            'shapeKeys(nodeOrId)->Set<string> & ownProps(nodeOrId) & hasShape(nodeOrId, [names], {exact?,exclude?}) (own JS properties ONLY — USE THESE FOR SHAPE MATCHING; props() falls back to an internal-edge walk and injects length/map/__via/__note, which makes a props()-based shape test silently return zero matches), ' +
+            'shapeKeys(nodeOrId)->Set<string> & ownProps(nodeOrId)->{name: value} (also for-of iterable as [name, value]) & ownPropNodes(nodeOrId)->[[name, node]] & hasShape(nodeOrId, [names], {exact?,exclude?}) (own JS properties ONLY — USE THESE FOR SHAPE MATCHING; props() falls back to an internal-edge walk and injects length/map/__via/__note, which makes a props()-based shape test silently return zero matches), ' +
             'rootPath(nodeOrId, {maxHops?, skipDev?})->[{id,name,type,edge}] (GC-root path, root first — the retainer_trace walk, callable inside an eval; skipDev:true walks the production path instead when the shortest one crosses a React DEV/Fast Refresh/devtools edge — same shape, same hop cap and collapsing, never throws: with no production path it returns the dev path), ' +
             'byClass(name, {type?})->ids[] & byTypename(name)->ids[] & withProp(name, {edgeTypes?})->ids[] & byEdgeName(name)->ids[] (INDEXED lookups — built once per snapshot then memoized in a session scratch, so repeated questions are index-speed not full-scan; byClass covers EVERY node type, matching memlab_find_nodes_by_class, so closures/strings/arrays/natives are found — pass {type:"object"} to narrow. NOTE byClass also returns the CONSTRUCTOR closure and the `Foo (prototype)` object alongside the instances, and tracing one of those yields a meaningless modulesMap path; use iterByClass, whose instancesOnly defaults true, when you mean instances. withProp matches `property` AND `context` edges by default, so a CLOSURE-CAPTURED variable is found — pass {edgeTypes:["property"]} for own properties only, and byEdgeName to ignore edge type entirely), ' +
             'aggregateRetained(ids[])->{retained,exact} (dominator-deduped retained for a SET of ids, no double-counting), ' +
@@ -3320,21 +3373,81 @@ export async function runEval({
           `Pass a larger limit, or use helpers.${helper === 'mapEntries' ? 'mapEntryNodes' : 'setElementNodes'}(${id}), which has none.`,
       );
     };
-    const mapEntries = (nodeOrId: NodeRef, limit = 1000) => {
+    const MAP_KINDS = ['Map', 'WeakMap'];
+    const SET_KINDS = ['Set', 'WeakSet'];
+    const resolvedNoted = new Set<string>();
+    /**
+     * The Map/Set a helper reads: the node itself, or the collection that owns
+     * it when it is the backing store (`table`) or the hidden class
+     * (`system / Map`, the shape V8 gives an object) of exactly one. A store or
+     * shape used to be refused, and a hidden class named `system / Map` is
+     * easily read as "a Map's internals".
+     */
+    const collectionOwner = (
+      helper: string,
+      nodeOrId: NodeRef,
+      kinds: readonly string[],
+      other: string,
+    ): IHeapNode => {
       const id = toNodeId(nodeOrId);
       const node = snapshot.getNodeById(id);
-      if (!node) throw new Error(`mapEntries: node @${id} not found`);
+      if (!node) throw new Error(`${helper}: node @${id} not found`);
+      if (kinds.includes(node.name)) return node;
+      const note = (owner: IHeapNode, via: string): IHeapNode => {
+        const key = `${helper}:${id}`;
+        if (!resolvedNoted.has(key)) {
+          resolvedNoted.add(key);
+          consoleOutput.push(
+            `[note] helpers.${helper}(${id}): @${id} is the ${via} of ${owner.name} @${owner.id}; read that ${owner.name}.`,
+          );
+        }
+        return owner;
+      };
+      const viaEdge = (edgeName: string): IHeapNode[] => {
+        const owners: IHeapNode[] = [];
+        for (const e of node.referrers) {
+          if (
+            String(e.name_or_index) === edgeName &&
+            kinds.includes(e.fromNode.name)
+          ) {
+            owners.push(e.fromNode);
+          }
+        }
+        return owners;
+      };
+      const tableOwner = viaEdge('table')[0];
+      if (tableOwner != null)
+        return note(tableOwner, 'backing store (`table`)');
+      if (
+        node.type === 'object shape' ||
+        node.name.startsWith('system / Map')
+      ) {
+        const owners = viaEdge('map');
+        if (owners.length === 1) return note(owners[0], 'hidden class');
+        throw new Error(
+          `${helper}: @${id} is a hidden class (${node.name}, ${node.type}): the shape V8 gives objects, not a ${kinds[0]}'s backing store` +
+            (owners.length > 1
+              ? `, shared by ${formatNumber(owners.length)} ${kinds.join('/')} objects. Pass one of them`
+              : `. Pass the ${kinds[0]} itself`) +
+            ` (helpers.iterByClass("${kinds[0]}")), or its \`table\`.`,
+        );
+      }
+      throw new Error(
+        `${helper}: @${id} is a ${node.name} (${node.type}), not a ${kinds.join('/')} or its backing store. ${other}`,
+      );
+    };
+    const mapEntries = (nodeOrId: NodeRef, limit = 1000) => {
       // Guard the node type — enumerateMapEntries assumes key/value slots, so
       // running it on a Set (element/chain layout) would emit each element as
       // a lone key with value:null, which is silently misleading.
-      if (node.name !== 'Map' && node.name !== 'WeakMap') {
-        throw new Error(
-          `mapEntries: @${id} is a ${node.name} (${node.type}), not a Map/WeakMap. ` +
-            `For a Set use helpers.setElements(${id}); otherwise inspect with helpers.props()/get_references.`,
-        );
-      }
+      const node = collectionOwner(
+        'mapEntries',
+        nodeOrId,
+        MAP_KINDS,
+        `For a Set use helpers.setElements(${toNodeId(nodeOrId)}); otherwise inspect with helpers.props()/get_references.`,
+      );
       const all = enumerateMapEntries(node);
-      noteCapped('mapEntries', id, all.length, limit);
+      noteCapped('mapEntries', node.id, all.length, limit);
       return all
         .slice(0, limit)
         .map(e => ({key: nodeBrief(e.key), value: nodeBrief(e.value)}));
@@ -3343,14 +3456,12 @@ export async function runEval({
     // they return (the brief helpers above return plain summaries), and
     // there is no default cap.
     const mapEntryNodes = (nodeOrId: NodeRef, limit = Infinity) => {
-      const id = toNodeId(nodeOrId);
-      const node = snapshot.getNodeById(id);
-      if (!node) throw new Error(`mapEntryNodes: node @${id} not found`);
-      if (node.name !== 'Map' && node.name !== 'WeakMap') {
-        throw new Error(
-          `mapEntryNodes: @${id} is a ${node.name} (${node.type}), not a Map/WeakMap. For a Set use helpers.setElementNodes(${id}).`,
-        );
-      }
+      const node = collectionOwner(
+        'mapEntryNodes',
+        nodeOrId,
+        MAP_KINDS,
+        `For a Set use helpers.setElementNodes(${toNodeId(nodeOrId)}).`,
+      );
       return enumerateMapEntries(node)
         .slice(0, limit)
         .map(e => ({
@@ -3530,28 +3641,23 @@ export async function runEval({
       return {found: true, node: nodeBrief(n)};
     };
     const setElementNodes = (nodeOrId: NodeRef, limit = Infinity) => {
-      const id = toNodeId(nodeOrId);
-      const node = snapshot.getNodeById(id);
-      if (!node) throw new Error(`setElementNodes: node @${id} not found`);
-      if (node.name !== 'Set' && node.name !== 'WeakSet') {
-        throw new Error(
-          `setElementNodes: @${id} is a ${node.name} (${node.type}), not a Set/WeakSet. For a Map use helpers.mapEntryNodes(${id}).`,
-        );
-      }
+      const node = collectionOwner(
+        'setElementNodes',
+        nodeOrId,
+        SET_KINDS,
+        `For a Map use helpers.mapEntryNodes(${toNodeId(nodeOrId)}).`,
+      );
       return enumerateSetElements(node).slice(0, limit).map(wrapNode);
     };
     const setElements = (nodeOrId: NodeRef, limit = 1000) => {
-      const id = toNodeId(nodeOrId);
-      const node = snapshot.getNodeById(id);
-      if (!node) throw new Error(`setElements: node @${id} not found`);
-      if (node.name !== 'Set' && node.name !== 'WeakSet') {
-        throw new Error(
-          `setElements: @${id} is a ${node.name} (${node.type}), not a Set/WeakSet. ` +
-            `For a Map use helpers.mapEntries(${id}).`,
-        );
-      }
+      const node = collectionOwner(
+        'setElements',
+        nodeOrId,
+        SET_KINDS,
+        `For a Map use helpers.mapEntries(${toNodeId(nodeOrId)}).`,
+      );
       const all = enumerateSetElements(node);
-      noteCapped('setElements', id, all.length, limit);
+      noteCapped('setElements', node.id, all.length, limit);
       return all.slice(0, limit).map(nodeBrief);
     };
 
@@ -3640,17 +3746,46 @@ export async function runEval({
      * Use `ownProps`/`shapeKeys` whenever the question is "what shape is this",
      * and `props` when the question is "what is in this".
      */
+    // `{name: value}`, and also iterable as `[name, value]` pairs, so both
+    // `Object.keys(ownProps(id))` and `for (const [k, v] of ownProps(id))`
+    // work. The iterator is not enumerable: keys, JSON and saved results
+    // are what they were.
     const ownProps = (
       nodeOrId: number | {id: number},
     ): Record<string, unknown> => {
-      const node = resolveNode(nodeOrId);
-      if (!node) return {};
       const out: Record<string, unknown> = {};
+      Object.defineProperty(out, Symbol.iterator, {
+        enumerable: false,
+        value: function* () {
+          yield* Object.entries(out);
+        },
+      });
+      const node = resolveNode(nodeOrId);
+      if (!node) return out;
       forEachRef(node, e => {
         if (e.type !== 'property') return;
         const name = String(e.name_or_index);
         if (name === '__proto__') return;
         out[name] = describeTarget(targetOf(e));
+      });
+      return out;
+    };
+    // The same own properties as `[name, node]` pairs, the first edge of
+    // each name, for walking on from a property.
+    const ownPropNodes = (
+      nodeOrId: number | {id: number},
+    ): Array<[string, unknown]> => {
+      const node = resolveNode(nodeOrId);
+      if (!node) return [];
+      const seen = new Set<string>();
+      const out: Array<[string, unknown]> = [];
+      forEachRef(node, e => {
+        if (e.type !== 'property') return;
+        const name = String(e.name_or_index);
+        if (name === '__proto__' || seen.has(name)) return;
+        seen.add(name);
+        const t = targetOf(e);
+        out.push([name, t == null ? null : wrapNode(t)]);
       });
       return out;
     };
@@ -5722,6 +5857,20 @@ export async function runEval({
       return out;
     };
 
+    // One wrapped snapshot for the sandbox and the walk helpers, so both
+    // count against the same budget.
+    const wrappedSnapshot = wrapSnapshot(snapshot, budget) as {
+      nodes: {forEach: (cb: (node: unknown) => unknown) => void};
+    };
+    // `snapshot.nodes.forEach` under the name people try first.
+    const forEachNode = (cb: (node: unknown) => unknown): void => {
+      if (typeof cb !== 'function') {
+        throw new TypeError('helpers.forEachNode(cb): pass a function.');
+      }
+      wrappedSnapshot.nodes.forEach(cb);
+    };
+    const nodes = () => iterateNodes(snapshot.nodes, budget);
+    const edges = () => iterateEdges(snapshot.edges, budget);
     const helpersImpl = {
       /**
        * Run SEVERAL predicates in ONE pass over the heap.
@@ -5939,6 +6088,10 @@ export async function runEval({
       forgetFn,
       sample,
       sampleNatives,
+      forEachNode,
+      nodes,
+      edges,
+      ownPropNodes,
     } satisfies Record<(typeof HELPER_NAMES)[number], unknown>;
 
     /**
@@ -5993,7 +6146,7 @@ export async function runEval({
     });
 
     const sandbox = {
-      snapshot: wrapSnapshot(snapshot, budget),
+      snapshot: wrappedSnapshot,
       utils,
       helpers,
       console: capturedConsole,
@@ -6358,7 +6511,7 @@ export async function runEval({
             wrapperLines: typeof tagged === 'number' ? tagged : wrapperLines,
           })
         : null;
-    return errorResult(new Error(actionableEvalError(err, code, loc)));
+    return errorResult(new Error(actionableEvalError(err, loc)));
   }
 }
 
@@ -6391,7 +6544,6 @@ function isScriptTimeout(err: unknown): boolean {
 // produce into actionable guidance (Feedback §3).
 function actionableEvalError(
   err: unknown,
-  code: string | undefined,
   loc: EvalErrorLocation | null = null,
 ): string {
   const raw = err instanceof Error ? err.message : String(err);
@@ -6400,16 +6552,7 @@ function actionableEvalError(
   if (isScriptTimeout(err)) {
     return `Execution timed out. Increase timeout_ms, or narrow the scan (filter earlier, use a dedicated tool like memlab_find_by_property/memlab_property_distribution instead of a full snapshot.nodes walk).`;
   }
-  if (raw.includes('is not iterable')) {
-    return `${msg}\nHint: \`snapshot.nodes\` is not a for-of iterable. Use \`snapshot.nodes.forEach(node => { ... })\` (and \`snapshot.edges.forEach(...)\`). \`node.references\`/\`node.referrers\` ARE for-of iterable.`;
-  }
-  if (
-    code &&
-    /\bfor\s*\(\s*(const|let|var)\b.*\bof\b.*\bsnapshot\.nodes\b/.test(code)
-  ) {
-    return `${msg}\n${VALIDATE_WITHOUT_LOADING}\nHint: iterate all nodes with \`snapshot.nodes.forEach(node => { ... })\`, not \`for...of\`.`;
-  }
-  const hint = evalErrorHint(raw);
+  const hint = notIterableHint(raw) ?? evalErrorHint(raw);
   return hint != null
     ? `${msg}\nHint: ${hint}\n${VALIDATE_WITHOUT_LOADING}`
     : `${msg}\n${VALIDATE_WITHOUT_LOADING}`;
@@ -6631,12 +6774,6 @@ function lintEval(code: string): string {
     lines.push('- **Full-heap walk:** none detected by text match.');
   }
 
-  if (/for\s*\(\s*const\s+\w+\s+of\s+snapshot\.nodes/.test(code)) {
-    lines.push(
-      '- ❌ `snapshot.nodes` is NOT for-of iterable. Use `snapshot.nodes.forEach(node => { ... })`.',
-    );
-  }
-
   for (const r of contextTypeRefusal(stripComments(code))) {
     lines.push(`- ❌ ${r}`);
   }
@@ -6831,7 +6968,11 @@ export const HELPER_RETURNS: Readonly<Record<string, string>> = {
   retainedSizes: 'object {id: bytes}',
   countShapes: 'object {shape: count}',
   props: 'object',
-  ownProps: 'object',
+  ownProps: 'object (for-of iterable as [name, value])',
+  ownPropNodes: '[name, node][]',
+  forEachNode: 'undefined',
+  nodes: 'iterable of nodes',
+  edges: 'iterable of edges',
   shapeKeys: 'Set<string> — use `.size` / `.has`',
   module: 'object | null',
   ctxVars: 'object | null',
@@ -6919,7 +7060,7 @@ function describeEnvLines(): string[] {
     '',
     '## Calling conventions (REQUIRED)',
     '- Assign your output to `result`, or `return` it: code with a top-level `return` runs as a function body, and the value it returns becomes `result`.',
-    '- Iterate all nodes with `snapshot.nodes.forEach(node => { ... })` and all edges with `snapshot.edges.forEach(...)`. `snapshot.nodes` is NOT a for-of iterable.',
+    '- Iterate all nodes with `snapshot.nodes.forEach(node => { ... })`, `for (const node of snapshot.nodes)` or `helpers.forEachNode(node => { ... })`; `helpers.nodes()` and `helpers.edges()` are the same walks as iterables (edges count against `max_nodes` too). `snapshot.edges.forEach(...)` passes raw edges.',
     '- `node.references` (outgoing) and `node.referrers` (incoming) ARE for-of iterable, and also take `.filter`, `.map`, `.find`, `.some`, `.every`, `.reduce`, `.slice`, `.flatMap`, `.at`, `.forEach` and `.length` (`.toArray()` for a plain array).',
     '- `node.props` is `{name: node}` for its property edges and, on a context, its variables (the first edge of each name).',
     "- Key a tally by heap names with `new Map()` or `Object.create(null)`, not `{}`: a class or property named `constructor`, `toString` or `__proto__` reads the plain object's prototype.",
@@ -6945,9 +7086,9 @@ function describeEnvLines(): string[] {
     '## Collection / shape / index helpers (prefer these over hand-rolling)',
     '- `helpers.stringValue(nodeOrId, {maxLen=10000, slices="parent"}) -> string` — text of any string node. Flattens `(concatenated string)` ropes and reads a `(sliced string)` as its whole parent (the snapshot records no slice offset); `slices: "marker"` renders `‹slice›` instead, for grouping. The snapshot keeps only the first 1,024 chars of a flat string, so a longer one comes back cut (with a warning): its `.length` is not the string length, and equal texts are the same string only if `self_size` matches too. `toStringNode().stringValue` returns `<sliced string of @id>` for a slice and throws on a broken rope.',
     '- `helpers.mapEntries(mapId, limit=1000) -> [{key, value}]` and `helpers.setElements(setId, limit=1000) -> [brief]` — CORRECT Map/Set/WeakMap enumeration. Handles browser `internal`-typed backing slots and SMI-value gaps (naive `type === "element"` filtering or positional `[i],[i+1]` pairing silently returns 0 / mispairs). Each brief is a plain summary `{id, name, type, self_size, retained_size, string}`, NOT a node: `.references` on it is undefined. A call that hits its limit prints a warning.',
-    '- `helpers.mapEntryNodes(mapId, limit?) -> [{keyNode, valueNode}]` and `helpers.setElementNodes(setId, limit?) -> [node]` — the same enumeration returning NODES (`.references`, `.self_size`, `.id` work; `valueNode` is null for an SMI value), with no default cap. Use these to count entries or walk into them.',
+    '- `helpers.mapEntryNodes(mapId, limit?) -> [{keyNode, valueNode}]` and `helpers.setElementNodes(setId, limit?) -> [node]` — the same enumeration returning NODES (`.references`, `.self_size`, `.id` work; `valueNode` is null for an SMI value), with no default cap. Use these to count entries or walk into them. All four also take the backing store of a Map or Set (`table`), or a hidden class (`system / Map`) that only one Map/Set uses, and read the owning collection (with a note).',
     "- `helpers.props(nodeOrId) -> {prop: scalar | {ref, name, type}}` and `helpers.getProp(nodeOrId, name)` — read an object's own properties without the `for (const e of n.references) …` boilerplate. Number-valued props surface as a ref to a `smi number`/`heap number` node; their actual numeric value is not in the snapshot format. ⚠️ **`props()` is for INSPECTION, not for SHAPE MATCHING** — on a node with no `property` edges it falls back to a named internal/shortcut/hidden edge walk and adds `length`/`map`/`__via`/`__note`, so a shape test written against `Object.keys(props(id))` returns ZERO matches on objects that plainly have the shape. Use the next line for that.",
-    '- `helpers.shapeKeys(nodeOrId) -> Set<string>`, `helpers.ownProps(nodeOrId) -> {…}`, `helpers.hasShape(nodeOrId, ["a","b"], {exact?, exclude?}) -> boolean` — own JS properties ONLY (`property` edges, no `__proto__`, no fallback, no provenance keys). **This is the correct way to ask "what shape is this object".** `hasShape(id, ["element","record"], {exact: true})` is the whole test.',
+    '- `helpers.shapeKeys(nodeOrId) -> Set<string>`, `helpers.ownProps(nodeOrId) -> {…}` (also `for (const [name, value] of helpers.ownProps(id))`), `helpers.ownPropNodes(nodeOrId) -> [[name, node]]`, `helpers.hasShape(nodeOrId, ["a","b"], {exact?, exclude?}) -> boolean` — own JS properties ONLY (`property` edges, no `__proto__`, no fallback, no provenance keys). **This is the correct way to ask "what shape is this object".** `hasShape(id, ["element","record"], {exact: true})` is the whole test.',
     '- `helpers.rootPath(nodeOrId, {maxHops?, skipDev?}) -> [{id, name, type, edge}]` — the GC-root path for one node, root first, exactly as `memlab_retainer_trace` walks it (`skipDev: true` = the production path on a dev build). Saves hand-writing the `while (cur.hasPathEdge) cur = cur.pathEdge.fromNode` loop inside a larger eval (which gets rewritten, slightly differently, every time a probe needs to name an owner).',
     '- `helpers.shapeSignature(nodeOrId, {maxStringLen?}) -> string` — stable shallow content signature (sorted prop names + scalar values) for duplicate-record detection. Numeric values are NOT captured (see `memlab_duplicate_objects`), so records differing only in a number field hash the same.',
     '- `helpers.byClass(name, {type?}) -> ids[]`, `helpers.byTypename(name) -> ids[]`, `helpers.withProp(name, {edgeTypes?}) -> ids[]` — INDEXED id lookups. The class/typename index is built once per snapshot and memoized in a session scratch, so a follow-up call is index-speed, not another full `snapshot.nodes` scan. `byClass` indexes EVERY node type (closure, string, array, native, …), matching `memlab_find_nodes_by_class`; pass `{type: "object"}` to narrow. `byTypename` is object-only because `__typename` is a JS property. (See also the `memlab_duplicate_objects` tool for a ready-made dedup report.)',

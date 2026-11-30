@@ -224,6 +224,11 @@ globalThis.__fixtureErrors.push(
   fixtureRaiseReadStack(),
   fixtureLoggedHeader() + '\n    at fixtureLogger (fixture.js:1:1)',
 );
+// A Map, read through its own node, its backing store and its hidden class.
+globalThis.__fixtureMap = new Map([
+  ['a', {}],
+  ['b', {}],
+]);
 const nodeSnapshot = v8.writeHeapSnapshot(path.join(tmp, 'node.heapsnapshot'));
 // Distinct long strings that exist only in the second snapshot. A flat
 // string's class name is its content, so each is a "class" that grew.
@@ -1023,6 +1028,61 @@ await shapeCheck(
     });
     assert(/"name": "FixtureWidget"/.test(text), text.slice(0, 400));
     assert(!/IMPLAUSIBLE/.test(text), text.slice(-600));
+  },
+);
+
+await shapeCheck(
+  'eval: nodes and edges iterate with for-of, ownProps pairs, a Map read from its backing store',
+  async () => {
+    const {text} = await call('memlab_eval', {
+      code: [
+        'let viaOf = 0;',
+        'for (const n of snapshot.nodes) viaOf++;',
+        'let viaEach = 0;',
+        'helpers.forEachNode(() => { viaEach++; });',
+        'const viaNodes = [...helpers.nodes()].length;',
+        'let viaEdges = 0;',
+        'for (const e of helpers.edges()) if (e.toNode) viaEdges++;',
+        "const w = helpers.iterByClass('FixtureWidgetIndex')[0];",
+        'const pairs = [];',
+        'for (const [k] of helpers.ownProps(w)) pairs.push(k);',
+        "const map = snapshot.getNodeById(helpers.targets('__fixtureMap')[0]);",
+        "const table = [...map.references].find(e => e.name_or_index === 'table').toNode;",
+        "const shape = [...map.references].find(e => e.name_or_index === 'map').toNode;",
+        'let shapeError = null;',
+        'try { helpers.mapEntryNodes(shape); } catch (e) { shapeError = String(e.message); }',
+        'result = {',
+        '  total: snapshot.nodes.length, edges: snapshot.edges.length,',
+        '  viaOf, viaEach, viaNodes, viaEdges,',
+        '  keys: Object.keys(helpers.ownProps(w)).length, pairs: pairs.length,',
+        '  propNodes: helpers.ownPropNodes(w).filter(([, n]) => n && n.id > 0).length,',
+        '  fromMap: helpers.mapEntryNodes(map).length,',
+        '  fromTable: helpers.mapEntryNodes(table).length,',
+        '  shapeError,',
+        '};',
+      ].join('\n'),
+    });
+    const json = JSON.parse(text.match(/^\{[\s\S]*?^\}$/m)[0]);
+    assert(
+      json.viaOf === json.total &&
+        json.viaEach === json.total &&
+        json.viaNodes === json.total,
+      `node walks: ${JSON.stringify(json)}`,
+    );
+    assert(json.viaEdges === json.edges, `edges: ${JSON.stringify(json)}`);
+    assert(
+      json.keys > 0 && json.pairs === json.keys && json.propNodes > 0,
+      `ownProps: ${JSON.stringify(json)}`,
+    );
+    assert(
+      json.fromMap === 2 && json.fromTable === 2,
+      `map: ${JSON.stringify(json)}`,
+    );
+    assert(
+      /hidden class/.test(json.shapeError ?? ''),
+      `shape: ${json.shapeError}`,
+    );
+    assert(/backing store/.test(text), `note: ${text.slice(-600)}`);
   },
 );
 

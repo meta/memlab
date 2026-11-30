@@ -223,7 +223,7 @@ export function evalErrorHint(message: string): string | null {
       message,
     )
   ) {
-    return '`snapshot.nodes` is neither an array nor iterable, so `[...x]` and `Array.from(x)` fail too. Collect inside `snapshot.nodes.forEach(n => { ... })`, or start from an indexed helper (`helpers.byClass(name)`, `helpers.withProp(name)`).';
+    return '`snapshot.nodes` is not an array. Walk it with `snapshot.nodes.forEach(n => { ... })` or `for (const n of snapshot.nodes)` and collect what you need (spreading millions of nodes into an array is slow), or start from an indexed helper (`helpers.byClass(name)`, `helpers.withProp(name)`).';
   }
   if (
     /\.(filter|map|reduce|forEach|slice|some|every|find) is not a function/.test(
@@ -241,4 +241,29 @@ export function evalErrorHint(message: string): string | null {
     return 'Use `String(x)` rather than `x.toString()`: briefs, null-prototype objects and `undefined` fields have no `toString`.';
   }
   return null;
+}
+
+/**
+ * A hint for "X is not iterable" that names X. It used to blame
+ * `snapshot.nodes` every time, which is iterable now, while the value was
+ * usually a helper's info object, a node id or `undefined`.
+ */
+export function notIterableHint(message: string): string | null {
+  const m = /^(?:\w*Error: )?(.+?) is not iterable/.exec(message);
+  if (m == null) return null;
+  const expr = m[1].trim();
+  const named = `\`${expr}\` is not a list.`;
+  if (/^undefined\b/.test(expr)) {
+    return `${named} The value was \`undefined\`: a property that is not there (an edge-name typo, \`node.refs\` for \`node.references\`), a missing field of a helper's result, or a function that returned nothing.`;
+  }
+  if (/^(?:number\s+)?-?\d/.test(expr) || /(\.id|Id|_id)$/.test(expr)) {
+    return `${named} It is a number, likely a node id: resolve it with \`snapshot.getNodeById(id)\`, or use a helper that returns nodes (\`nodesByClass\`, \`mapEntryNodes\`, \`setElementNodes\`).`;
+  }
+  if (/\belements\(/.test(expr)) {
+    return `${named} \`helpers.elements(id)\` returns an info object ({capacity, used, mode, …}), not the elements: use \`helpers.entries(id)\` for them, or \`helpers.arrayLen(id)\` for the count.`;
+  }
+  if (/\b(props|ownProps)\b/.test(expr)) {
+    return `${named} It is an object of properties: iterate \`Object.entries(…)\`, or use \`helpers.ownPropNodes(id)\` for \`[name, node]\` pairs.`;
+  }
+  return `${named} It is an object or a single value. These are lists: \`node.references\`, \`node.referrers\`, \`snapshot.nodes\`, \`helpers.nodes()\`, \`helpers.edges()\`, \`helpers.ownProps(id)\` (as \`[name, value]\`) and the helpers that return arrays; for a plain object use \`Object.entries(…)\`.`;
 }
