@@ -458,6 +458,30 @@ test('pending: a start clock with no end, a null end or a 0 end; not one that en
   assert.deepEqual(done, ['endTime=1,701', 'status="SUCCESS"']);
 });
 
+test('pending: an end field the hidden class owns but the snapshot does not record is UNVERIFIED', () => {
+  const holder = node('Tracer');
+  // One descriptor array shared along the chain root -> +startTime ->
+  // +events -> +endTime: the open trace's map owns only its first two keys.
+  const descriptors = node('system / DescriptorArray', 'hidden');
+  link(descriptors, '0', str('startTime'), 'internal');
+  link(descriptors, '3', str('events'), 'internal');
+  link(descriptors, '6', str('endTime'), 'internal');
+  const maps = [0, 1, 2, 3].map(() => node('system / Map', 'hidden'));
+  for (let i = 1; i < maps.length; i++) {
+    link(maps[i], 'back_pointer', maps[i - 1], 'internal');
+    link(maps[i], 'descriptors', descriptors, 'internal');
+  }
+  const open = openTrace({startTime: number(1234.5)}, holder);
+  link(open, 'map', maps[2], 'internal');
+  const smiEnd = openTrace({startTime: number(1234.5)}, holder);
+  link(smiEnd, 'map', maps[3], 'internal');
+  const rows = findFinishedState(fakeSnapshot([open, smiEnd]), 1, 'pending');
+  assert.deepEqual(rows.map(r => r.evidence).sort(), [
+    'startTime set, endTime a small integer the snapshot does not record (0 if never set, else the end time): UNVERIFIED',
+    'startTime set, no end field',
+  ]);
+});
+
 test('pending: no buffer, or a start that is not a clock, is not a row', () => {
   const holder = node('Tracer');
   const bare = node('Object', 'object', {startTime: number(1234.5)});

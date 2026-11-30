@@ -396,12 +396,53 @@ function findCandidates(snapshot: IHeapSnapshot): Candidate[] {
   return out;
 }
 
+function internalTarget(n: IHeapNode, name: string): IHeapNode | null {
+  for (const e of n.references) {
+    if (e.type === 'internal' && String(e.name_or_index) === name) {
+      return e.toNode;
+    }
+  }
+  return null;
+}
+
+/**
+ * Property names the object's hidden class owns, or null when the capture
+ * records no descriptor array. Maps along a transition chain share one
+ * descriptor array, and a map owns only its first N entries (3 slots each),
+ * N being its transitions from the root map.
+ */
+function hiddenClassKeys(n: IHeapNode): Set<string> | null {
+  const map = internalTarget(n, 'map');
+  const descriptors = map != null ? internalTarget(map, 'descriptors') : null;
+  if (map == null || descriptors == null) return null;
+  let own = 0;
+  for (let m = map; own <= 1020; own++) {
+    const back = internalTarget(m, 'back_pointer');
+    if (back == null || back.name !== 'system / Map') break;
+    m = back;
+  }
+  const keys = new Set<string>();
+  for (const k of descriptors.references) {
+    const slot = Number(k.name_or_index);
+    if (
+      k.type === 'internal' &&
+      k.toNode.type === 'string' &&
+      Number.isInteger(slot) &&
+      Math.floor(slot / 3) < own
+    ) {
+      keys.add(k.toNode.name);
+    }
+  }
+  return keys;
+}
+
 /**
  * One pass over objects: those started and not ended. A start clock (a heap
  * number) with no end field, or an end field that is null/undefined; or an
  * in-progress status or a finished flag that is false. An object with any
  * finished evidence is not pending. An end clock that is a small integer
- * (an unset `0`) emits no edge, so it reads as not ended.
+ * emits no edge, whether it is an unset `0` or a real end time; when the
+ * hidden class names such a field, the row says so and is UNVERIFIED.
  */
 function findPendingCandidates(snapshot: IHeapSnapshot): Candidate[] {
   const kindOf = new Map<string, number>();
@@ -455,6 +496,15 @@ function findPendingCandidates(snapshot: IHeapSnapshot): Candidate[] {
       evidence = evidence ?? pendingEvidence(name, v);
     }
     if (ended) return;
+    if (evidence == null && start != null && endUnset == null) {
+      const recorded = new Set(edges.map(e => String(e.name_or_index)));
+      for (const key of hiddenClassKeys(n) ?? []) {
+        if (kind(key) & 8 && !recorded.has(key)) {
+          endUnset = `${key} a small integer the snapshot does not record (0 if never set, else the end time): UNVERIFIED`;
+          break;
+        }
+      }
+    }
     const evidenceKey =
       evidence ??
       (start != null ? `${start} set, ${endUnset ?? 'no end field'}` : null);
@@ -637,7 +687,7 @@ export function registerFinishedState(server: McpServer): void {
     'Objects whose own fields say they are FINISHED but that still own large buffers: traces with `traceStatus:"SUCCESS"`, contexts awaiting upload (`UPLOAD_PENDING`), streams with `completed:true` or an enum status and an empty observers Map, requests "aborted"/"error". ' +
       "One pass finds status-like fields (status, state, phase, traceStatus, …) with a terminal value, finished flags and completion stamps; groups them by holder + shape + value; and per group reports count, retained bytes, the largest owned buffer (path, entries, bytes), and the span of the buffer records' timestamps, flagging records newer than the completion stamp. " +
       'With `paths` (oldest first, 2+) it reads the same ids in the first snapshot: a buffer still growing after completion vs frozen. ' +
-      '`state: "pending"` lists the inverse: objects STARTED and never ended that own a buffer — a start clock (`startTime`, `startedAt`, `begin`) with no end field or a null/undefined/0 one, or an in-progress status (`"RUNNING"`, `"STARTED"`, `"ACTIVE"`) or a finished flag that is false — such as traces or interactions still open at rest. Run it on the settle rung; with `paths`, a same-id object in the first snapshot has been pending since then.',
+      '`state: "pending"` lists the inverse: objects STARTED and never ended that own a buffer — a start clock (`startTime`, `startedAt`, `begin`) with no end field or a null/undefined/0 one (an end field holding a small integer is not recorded in a snapshot, so such a row says UNVERIFIED), or an in-progress status (`"RUNNING"`, `"STARTED"`, `"ACTIVE"`) or a finished flag that is false — such as traces or interactions still open at rest. Run it on the settle rung; with `paths`, a same-id object in the first snapshot has been pending since then.',
     {
       paths: z
         .array(z.string())
