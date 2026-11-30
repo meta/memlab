@@ -142,6 +142,38 @@ test('a run_dir that records no port does not borrow another round’s', () => {
   loadRunManifest(round('r2', {cdp_port: 9444}));
   const t = cdpTarget({run_dir: round('r3', {url_filter: 'x'})});
   assert.equal(t.port, 9222);
+  assert.match(
+    t.source,
+    /the default, because `run_dir` r3\/run\.json records no `config\.cdp_port`; pass `port` or set MEMLAB_CDP_PORT/,
+  );
+  const missing = cdpTarget({
+    run_dir: path.join(os.tmpdir(), 'cdp-defaults-none', 'r9'),
+  });
+  assert.equal(missing.port, 9222);
+  assert.match(missing.source, /`run_dir` r9\/run\.json could not be read/);
+  assert.doesNotMatch(missing.source, /pass the round’s `run_dir`/);
+});
+
+test('a run_dir given as a round name reads that round’s run.json from the index', () => {
+  const index = fs.mkdtempSync(path.join(os.tmpdir(), 'cdp-defaults-index-'));
+  const dir = path.join(index, 'someapp', 'r493zz');
+  fs.mkdirSync(dir, {recursive: true});
+  fs.writeFileSync(
+    path.join(dir, 'run.json'),
+    JSON.stringify({config: {cdp_port: 9448, url_filter: 'app-host'}}),
+  );
+  const saved = process.env.MEMLAB_ROUND_INDEX;
+  process.env.MEMLAB_ROUND_INDEX = index;
+  try {
+    assert.deepEqual(cdpTarget({run_dir: 'r493zz'}), {
+      port: 9448,
+      urlFilter: 'app-host',
+      source: path.join('r493zz', 'run.json'),
+    });
+  } finally {
+    if (saved == null) delete process.env.MEMLAB_ROUND_INDEX;
+    else process.env.MEMLAB_ROUND_INDEX = saved;
+  }
 });
 
 test('capture list_targets attaches to the round’s browser and says so', async () => {

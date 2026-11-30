@@ -11,6 +11,7 @@
 import fs from 'fs';
 import path from 'path';
 import {getSnapshotMetadata} from './heap-state.js';
+import {resolveRoundDir} from './round-index.js';
 import {lastRunJsonRead} from './run-manifest.js';
 
 export const DEFAULT_CDP_PORT = 9222;
@@ -19,7 +20,7 @@ export const CDP_PORT_DESCRIPTION =
   "Chrome remote-debugging port. Default: MEMLAB_CDP_PORT, else the CDP port the round's run.json records (`run_dir`, else the run this server read last, else the active snapshot's), else 9222. The reply names the page and where the port came from.";
 
 export const CDP_RUN_DIR_DESCRIPTION =
-  "A leak-hunt round's directory: attach to the browser its run.json records (`config.cdp_port`, `config.url_filter`).";
+  "A leak-hunt round's directory, or a round name in the round index: attach to the browser its run.json records (`config.cdp_port`, `config.url_filter`).";
 
 export interface CdpTarget {
   port: number;
@@ -78,17 +79,27 @@ export function cdpTarget(args: {
   run_dir?: string;
 }): CdpTarget {
   const given = args.url_filter ?? '';
+  let runDir =
+    args.run_dir != null && args.run_dir !== '' ? args.run_dir : null;
+  if (runDir != null) {
+    try {
+      runDir = resolveRoundDir(runDir);
+    } catch {
+      // Not a path and not one indexed round: read as given, and say so below.
+    }
+  }
   const files = [
-    args.run_dir != null && args.run_dir !== ''
-      ? args.run_dir.endsWith('.json')
-        ? args.run_dir
-        : path.join(args.run_dir, 'run.json')
+    runDir != null
+      ? runDir.endsWith('.json')
+        ? runDir
+        : path.join(runDir, 'run.json')
       : null,
     lastRunJsonRead(),
     activeRoundJson(),
   ].filter((f): f is string => f != null);
   let round: {file: string; port: number; urlFilter: string | null} | null =
     null;
+  let unusedRunDir: string | null = null;
   for (const file of files) {
     const cfg = roundConfig(file);
     if (cfg?.port != null) {
@@ -97,7 +108,10 @@ export function cdpTarget(args: {
     }
     // An explicit run_dir that records no port must not fall through to
     // another round's.
-    if (file === files[0] && args.run_dir) break;
+    if (file === files[0] && runDir != null) {
+      unusedRunDir = `\`run_dir\` ${short(file)} ${cfg == null ? 'could not be read' : 'records no `config.cdp_port`'}`;
+      break;
+    }
   }
   const filterFor = (port: number) =>
     args.url_filter != null || round == null || round.port !== port
@@ -121,7 +135,9 @@ export function cdpTarget(args: {
     port: DEFAULT_CDP_PORT,
     urlFilter: given,
     source:
-      'the default; pass `port`, set MEMLAB_CDP_PORT, or pass the round’s `run_dir`',
+      unusedRunDir != null
+        ? `the default, because ${unusedRunDir}; pass \`port\` or set MEMLAB_CDP_PORT`
+        : 'the default; pass `port`, set MEMLAB_CDP_PORT, or pass the round’s `run_dir`',
   };
 }
 
