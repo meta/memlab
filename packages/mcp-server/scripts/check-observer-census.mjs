@@ -14,6 +14,7 @@
  * KeyframeEffect, a MutationObserver through the registration on the
  * observed node's rare data, and a callback through its V8 callback record.
  */
+import './test-isolation.mjs';
 import assert from 'assert/strict';
 import fs from 'fs';
 import path from 'path';

@@ -26,6 +26,7 @@
  * Also fails when code outside comments suggests a call, `memlab_x({key: …})`,
  * with a key that tool's schema does not have.
  */
+import './test-isolation.mjs';
 import fs from 'fs';
 import path from 'path';
 import {fileURLToPath} from 'url';

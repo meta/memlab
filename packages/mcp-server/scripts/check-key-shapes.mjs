@@ -18,6 +18,7 @@
  *
  * Runs against the BUILT dist/, on strings and fake nodes.
  */
+import './test-isolation.mjs';
 import assert from 'assert/strict';
 import fs from 'fs';
 import path from 'path';

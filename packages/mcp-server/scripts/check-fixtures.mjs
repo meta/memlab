@@ -20,6 +20,7 @@
  * deterministic, structured results carry their snapshot).
  */
 /* global globalThis */
+import './test-isolation.mjs';
 import {spawn} from 'child_process';
 import fs from 'fs';
 import os from 'os';

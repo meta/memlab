@@ -26,6 +26,7 @@
  * Static on purpose: importing the server would start it. Both lists are read
  * out of the source, the same way check-tool-docs.mjs reads descriptions.
  */
+import './test-isolation.mjs';
 import fs from 'fs';
 import path from 'path';
 import {fileURLToPath} from 'url';

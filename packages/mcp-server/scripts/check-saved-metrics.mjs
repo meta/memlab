@@ -16,6 +16,7 @@
  *
  * Runs against the BUILT dist/, with a throwaway MEMLAB_STATE_DIR.
  */
+import './test-isolation.mjs';
 import assert from 'assert/strict';
 import fs from 'fs';
 import os from 'os';

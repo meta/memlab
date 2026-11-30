@@ -16,6 +16,7 @@
  *
  * Runs against the BUILT dist/.
  */
+import './test-isolation.mjs';
 import assert from 'assert/strict';
 import {execFileSync} from 'child_process';
 import {createHash} from 'crypto';

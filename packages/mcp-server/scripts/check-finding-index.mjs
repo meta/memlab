@@ -18,6 +18,7 @@
  * Runs against the BUILT dist/. Every test points MEMLAB_FINDINGS_INDEX at a
  * temporary file, so the index in the home directory is never read or written.
  */
+import './test-isolation.mjs';
 import assert from 'assert/strict';
 import fs from 'fs';
 import {after, beforeEach, test} from 'node:test';

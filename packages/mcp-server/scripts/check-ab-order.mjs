@@ -18,6 +18,7 @@
  *
  * Runs against the BUILT dist/.
  */
+import './test-isolation.mjs';
 import assert from 'assert/strict';
 import fs from 'fs';
 import os from 'os';

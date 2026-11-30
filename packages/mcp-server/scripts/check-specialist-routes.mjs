@@ -13,6 +13,7 @@
  * growing family names its tool with arguments filled in, every argument is
  * in that tool's schema, and round_digest's doc section fills its Next line.
  */
+import './test-isolation.mjs';
 import assert from 'assert/strict';
 import fs from 'fs';
 import os from 'os';

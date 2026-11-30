@@ -15,6 +15,7 @@
  *
  * Runs against the BUILT dist/.
  */
+import './test-isolation.mjs';
 import assert from 'assert/strict';
 import {spawn, spawnSync} from 'child_process';
 import fs from 'fs';

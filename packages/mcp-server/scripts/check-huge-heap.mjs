@@ -24,6 +24,7 @@
  *  (b) stops on the scan budget without returning anything else, or
  *  (c) refuses the already-loaded file by path.
  */
+import './test-isolation.mjs';
 import assert from 'assert/strict';
 import {spawn} from 'child_process';
 import fs from 'fs';

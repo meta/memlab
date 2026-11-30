@@ -19,6 +19,7 @@
  * Runs against the BUILT dist/. The finding index is a temp file
  * (MEMLAB_FINDINGS_INDEX), never the real one.
  */
+import './test-isolation.mjs';
 import assert from 'assert/strict';
 import fs from 'fs';
 import {after, test} from 'node:test';

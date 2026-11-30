@@ -16,6 +16,7 @@
  * Runs against the BUILT dist/, so it needs the package's dependencies
  * installed, the same as check-fixtures.mjs.
  */
+import './test-isolation.mjs';
 import assert from 'assert/strict';
 import fs from 'fs';
 import path from 'path';

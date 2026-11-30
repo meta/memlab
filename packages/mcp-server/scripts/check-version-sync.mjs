@@ -19,6 +19,7 @@
  * can drift from package.json, it answers the question wrongly, which is worse
  * than not answering it.
  */
+import './test-isolation.mjs';
 import fs from 'fs';
 import path from 'path';
 import {fileURLToPath} from 'url';
