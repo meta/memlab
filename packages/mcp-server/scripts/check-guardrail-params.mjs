@@ -630,3 +630,37 @@ test('every call queued behind the same block gets the wait note', async () => {
     );
   }
 });
+
+test('a block run by a call still in flight names that call, not only an idle job', async () => {
+  const {server, call} = fakeServer();
+  server.tool('memlab_fake_quick4', 'fake', {}, async () =>
+    toolResult('quick', null),
+  );
+  server.tool('memlab_fake_blocker', 'fake', {}, async () => {
+    await new Promise(resolve => setTimeout(resolve, 10));
+    const until = Date.now() + 2500;
+    while (Date.now() < until) {
+      // A synchronous pass between two awaits of a foreground call.
+    }
+    await new Promise(resolve => setTimeout(resolve, 10));
+    return toolResult('blocked', null);
+  });
+  const {startJob} = await load('tools/jobs.js');
+  const idle = startJob(
+    'memlab_fake_idle',
+    () =>
+      new Promise(resolve =>
+        setTimeout(() => resolve(toolResult('idle', null)), 4000),
+      ),
+  );
+  const blocker = call('memlab_fake_blocker', {});
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const text = textOf(await call('memlab_fake_quick4', {}));
+  assert.match(
+    text,
+    new RegExp(
+      `behind the earlier call \`memlab_fake_blocker\` still running or background job \`${idle.id}\` \\(\`memlab_fake_idle\`\\): calls and jobs run`,
+    ),
+  );
+  await blocker;
+});

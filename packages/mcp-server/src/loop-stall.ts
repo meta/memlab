@@ -38,6 +38,9 @@ const stalls: Array<{start: number; end: number}> = [];
  */
 let freeBeats = 0;
 let timer: ReturnType<typeof setInterval> | null = null;
+/** Calls read and not yet answered, by the id `noteCallStarted` returned. */
+const inFlight = new Map<number, {tool: string; startedAt: number}>();
+let lastCallId = 0;
 
 function beat(now: number = Date.now(), fromTimer = false): void {
   if (now - lastBeat >= STALL_MS) {
@@ -59,10 +62,27 @@ export function startStallWatch(): void {
 }
 
 /**
+ * Called as each call is read, after `stallBefore`. A call still running when
+ * a later one is read may have run the block itself, between two awaits.
+ */
+export function noteCallStarted(
+  tool: string,
+  now: number = Date.now(),
+): number {
+  const id = ++lastCallId;
+  inFlight.set(id, {tool, startedAt: now});
+  return id;
+}
+
+/**
  * Called as each call is answered. A block that ended before this answer
  * did not hold a call sent after it.
  */
-export function noteAnswered(now: number = Date.now()): void {
+export function noteAnswered(
+  now: number = Date.now(),
+  callId: number | null = null,
+): void {
+  if (callId != null) inFlight.delete(callId);
   if (timer == null) return;
   beat(now);
   lastAnswerAt = now;
@@ -91,21 +111,43 @@ export function stallBefore(
 
 /**
  * "_Waited up to ~98 s before it ran …_" when this call was held by a
- * background job's synchronous work, or null. Only a job is named: a stall
- * with none running is the previous call's own work, already answered. The
- * block's length is an upper bound: the call may have been sent at any point
- * during it, and the server reads it only once the block ends.
+ * background job's synchronous work, or by an earlier call still running,
+ * or null. A stall with neither is the previous call's own work, already
+ * answered. Either may have run the block (a job idle on I/O was alive but
+ * did not), so both are named when both were running. The block's length is
+ * an upper bound: the call may have been sent at any point during it, and
+ * the server reads it only once the block ends.
  */
 export function waitNote(
   stall: {start: number; end: number} | null,
 ): string | null {
   if (stall == null) return null;
   const held = jobsActiveBetween(stall.start, stall.end);
-  if (held.length === 0) return null;
+  const calls = [...inFlight.values()].filter(c => c.startedAt < stall.end);
+  if (held.length === 0 && calls.length === 0) return null;
   const secs = Math.round((stall.end - stall.start) / 1000);
-  const names = held
-    .slice(0, 3)
-    .map(j => `\`${j.id}\` (\`${j.tool}\`)`)
-    .join(', ');
-  return `_Waited up to ~${secs} s before it ran (the server sees when a call runs, not when it was sent), behind background job${held.length > 1 ? 's' : ''} ${names}: jobs run in this server's process, and a snapshot parse or heap scan holds every call until it returns, including calls that read no snapshot._`;
+  const behind: string[] = [];
+  if (calls.length > 0) {
+    const tools = calls
+      .slice(0, 3)
+      .map(c => `\`${c.tool}\``)
+      .join(', ');
+    behind.push(
+      `the earlier call${calls.length > 1 ? 's' : ''} ${tools} still running`,
+    );
+  }
+  if (held.length > 0) {
+    const names = held
+      .slice(0, 3)
+      .map(j => `\`${j.id}\` (\`${j.tool}\`)`)
+      .join(', ');
+    behind.push(`background job${held.length > 1 ? 's' : ''} ${names}`);
+  }
+  const runs =
+    calls.length === 0
+      ? "jobs run in this server's process"
+      : held.length === 0
+        ? "calls run in this server's process"
+        : "calls and jobs run in this server's process";
+  return `_Waited up to ~${secs} s before it ran (the server sees when a call runs, not when it was sent), behind ${behind.join(' or ')}: ${runs}, and a snapshot parse or heap scan holds every call until it returns, including calls that read no snapshot._`;
 }

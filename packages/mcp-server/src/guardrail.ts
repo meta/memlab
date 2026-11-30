@@ -27,6 +27,7 @@ import {
 import {startJob} from './tools/jobs.js';
 import {
   noteAnswered,
+  noteCallStarted,
   stallBefore,
   startStallWatch,
   waitNote,
@@ -231,12 +232,19 @@ function installUnknownParamRejection(server: McpServer): void {
         (request as {method?: string} | undefined)?.method === 'tools/call';
       // Read before anything else runs: the block, if any, is behind us.
       const waited = isCall ? waitNote(stallBefore()) : null;
+      const callId = isCall
+        ? noteCallStarted(
+            String(
+              (request as {params?: {name?: unknown}}).params?.name ?? 'tool',
+            ),
+          )
+        : null;
       let result: unknown;
       try {
         result = await handle(request, extra);
       } finally {
         // A rejected call was answered too (with the error).
-        if (isCall) noteAnswered();
+        if (isCall) noteAnswered(Date.now(), callId);
       }
       return waited == null ? result : appendNote(result, waited);
     };
