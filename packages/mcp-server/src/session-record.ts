@@ -8,6 +8,8 @@
  * @oncall memory_lab
  */
 
+import type {IHeapEdge, IHeapNode} from '@memlab/core';
+
 import {createHash} from 'crypto';
 import fs from 'fs';
 import os from 'os';
@@ -53,6 +55,7 @@ export type RecordKind =
   | 'verify_fix'
   | 'finding_check'
   | 'optimization'
+  | 'retainer_trace'
   | 'tool_call';
 
 export interface RecordRound {
@@ -181,17 +184,136 @@ export function noteRecord(
   if (written && kind !== 'tool_call') scheduleRecordUpload();
 }
 
+function shortHash(text: string): string {
+  return createHash('sha256').update(text).digest('hex').slice(0, 12);
+}
+
+/** Node types whose whole name is a value: a string, a regexp's source, a symbol's description, a number. */
+const VALUE_NAMED_TYPE = /string|^regexp$|^symbol$|^number$|^bigint$/i;
+/** A URL in a name: `Window / https://…`, `system / NativeContext / blob:…`. */
+const NAME_URL =
+  /\b(?:[a-z][a-z0-9+.-]*:\/\/|(?:about|blob|data|file|javascript|mailto):)[^\s"'<>]*/gi;
+/** An attribute value in a DOM node's name (`<div id="…" class="…">`). */
+const NAME_ATTRIBUTE = /="([^"]*)"/g;
+const CSS_TOKEN = /^-?[A-Za-z_][\w-]{0,63}$/;
+
 /**
- * A heap class name fit for a record. For a string-typed node the "name" is the
- * string's content, which a record must not carry, so it becomes a short hash:
- * still the same label across sessions, so two runs can be matched on it.
+ * A heap class name fit for a record. For a node whose name is a value (a
+ * string's content, a regexp's source) the label is a short hash: still the
+ * same across sessions, so two runs can be matched on it. In any other name,
+ * a URL and an attribute value that is not a plain class token are hashed
+ * the same way, so `Window / <url>` keeps `Window`.
  */
 export function recordLabel(name: string, type: string): string {
-  if (/string/i.test(type)) {
-    const hash = createHash('sha256').update(name).digest('hex').slice(0, 12);
-    return `(string ${hash})`;
+  if (VALUE_NAMED_TYPE.test(type)) {
+    const kind = /string/i.test(type) ? 'string' : type.toLowerCase();
+    return `(${kind} ${shortHash(name)})`;
   }
-  return name.length > 200 ? `${name.slice(0, 199)}…` : name;
+  const scrubbed = name
+    .replace(NAME_ATTRIBUTE, (_, value: string) => {
+      const tokens = value
+        .split(/\s+/)
+        .filter(Boolean)
+        .map(token =>
+          CSS_TOKEN.test(token) && !DATA_SHAPED.test(token)
+            ? token
+            : `(value ${shortHash(token)})`,
+        );
+      return `="${tokens.join(' ')}"`;
+    })
+    .replace(NAME_URL, url => `(url ${shortHash(url)})`);
+  return scrubbed.length > 200 ? `${scrubbed.slice(0, 199)}…` : scrubbed;
+}
+
+const IDENTIFIER = /^[A-Za-z_$][\w$]{0,63}$/;
+/** A run of digits or of hex in an identifier: an id or a token used as a key. */
+const DATA_SHAPED = /\d{4}|[0-9a-f]{16}/i;
+/**
+ * Element indices below this stay. An object keyed by an integer id (a phone
+ * number, an FBID) stores it as an element, so a larger index can be data.
+ */
+const RECORD_INDEX_MAX = 65_536;
+
+/**
+ * An edge name fit for a record. A small index or a code identifier
+ * (`_listeners`, `next`) stays, since it is what a reader fixes. Anything
+ * else is a key of an object used as a dictionary, which can be data (a chat
+ * id, a URL, `user_8812`), so it becomes a short hash, still the same across
+ * sessions.
+ */
+export function recordEdge(name: string | number): string {
+  const text = String(name);
+  const kept =
+    typeof name === 'number'
+      ? Number.isInteger(name) && name >= 0 && name < RECORD_INDEX_MAX
+      : IDENTIFIER.test(text) && !DATA_SHAPED.test(text);
+  if (kept) return text;
+  return `(key ${shortHash(text)})`;
+}
+
+/** One hop of a recorded retainer path; `edge` is the edge into the next hop. */
+export interface RecordHop {
+  name: string;
+  type: string;
+  edge?: string;
+  edge_type?: string;
+}
+
+/** Hops a recorded path keeps: the root end for context, the rest nearest the object. */
+const RECORD_PATH_ROOT_HOPS = 3;
+const RECORD_PATH_MAX = 16;
+
+/**
+ * A retainer path fit for a record, root first and the retained object last,
+ * from `[{node, edgeName, edgeType}]` in that order. Labels go through
+ * `recordLabel` and edges through `recordEdge`. A longer chain keeps its first
+ * hops and the hops nearest the object, and says how many it left out.
+ */
+export function recordPath(
+  items: ReadonlyArray<{
+    node: {name: string; type: string};
+    edgeName?: string | number;
+    edgeType?: string;
+  }>,
+): {path: RecordHop[]; elided: number} {
+  const hops = items.map(item => ({
+    name: recordLabel(item.node.name, item.node.type),
+    type: item.node.type,
+    ...(item.edgeName != null
+      ? {edge: recordEdge(item.edgeName), edge_type: item.edgeType ?? ''}
+      : {}),
+  }));
+  if (hops.length <= RECORD_PATH_MAX) return {path: hops, elided: 0};
+  const tail = RECORD_PATH_MAX - RECORD_PATH_ROOT_HOPS;
+  return {
+    path: [...hops.slice(0, RECORD_PATH_ROOT_HOPS), ...hops.slice(-tail)],
+    elided: hops.length - RECORD_PATH_MAX,
+  };
+}
+
+/** `node`'s shortest path from a GC root, as `recordPath` items, root first. */
+export function shortestPathItems(node: IHeapNode): Array<{
+  node: IHeapNode;
+  edgeName?: string | number;
+  edgeType?: string;
+}> {
+  const items: Array<{
+    node: IHeapNode;
+    edgeName?: string | number;
+    edgeType?: string;
+  }> = [{node}];
+  const visited = new Set<number>([node.id]);
+  let cur: IHeapNode | null = node;
+  while (cur != null && cur.hasPathEdge) {
+    const edge: IHeapEdge | null = cur.pathEdge;
+    if (edge == null) break;
+    const from: IHeapNode = edge.fromNode;
+    if (visited.has(from.id)) break;
+    visited.add(from.id);
+    items.push({node: from, edgeName: edge.name_or_index, edgeType: edge.type});
+    cur = from;
+  }
+  return items.reverse();
 }
 
 /**

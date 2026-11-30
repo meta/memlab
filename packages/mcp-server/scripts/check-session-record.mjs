@@ -50,7 +50,9 @@ const {registerFindingIndex} = await load('tools/finding-index.js');
 const {registerLoadSnapshot} = await load('tools/load-snapshot.js');
 const {registerDuplicatedStrings} = await load('tools/duplicated-strings.js');
 const {registerLargestObjects} = await load('tools/largest-objects.js');
-const {resetEmittedNotes} = await load('heap-state.js');
+const {getSnapshot, resetEmittedNotes} = await load('heap-state.js');
+const {registerRetainerTrace} = await load('tools/retainer-trace.js');
+const {recordEdge, recordPath} = await load('session-record.js');
 const {resetSuggestionBudget} = await load('utils.js');
 const {z} = await import('zod');
 
@@ -480,6 +482,57 @@ test('recordLabel hashes string contents and keeps class names', async () => {
   assert.ok(!a.includes('secret'));
 });
 
+test('recordLabel hashes regexp sources, URLs and data-shaped attribute values', async () => {
+  const {recordLabel} = await load('session-record.js');
+  const re = recordLabel('^thread_15551234567$', 'regexp');
+  assert.match(re, /^\(regexp [0-9a-f]{12}\)$/);
+  assert.match(recordLabel('Symbol(user 8812)', 'symbol'), /^\(symbol /);
+  assert.match(recordLabel('15551234567', 'number'), /^\(number /);
+
+  const url = 'https://app.example.com/messages/t/15551234567';
+  const win = recordLabel(`Window / ${url}`, 'object');
+  assert.match(win, /^Window \/ \(url [0-9a-f]{12}\)$/);
+  assert.equal(
+    recordLabel(`Window (global*) / ${url}`, 'object').endsWith(win.slice(9)),
+    true,
+  );
+  const ctx = recordLabel(
+    'system / NativeContext / blob:https://x.com/abc',
+    'hidden',
+  );
+  assert.match(ctx, /^system \/ NativeContext \/ \(url [0-9a-f]{12}\)$/);
+  assert.match(
+    recordLabel('Script / about:blank', 'code'),
+    /^Script \/ \(url /,
+  );
+
+  const el = recordLabel(
+    'Detached <div id="msg-15551234567" class="x1n2onr6 chat_0123456789abcdef">',
+    'native',
+  );
+  assert.match(
+    el,
+    /^Detached <div id="\(value [0-9a-f]{12}\)" class="x1n2onr6 \(value [0-9a-f]{12}\)">$/,
+  );
+  assert.equal(
+    recordLabel('<a class="link" href="https://x.com/u/1">', 'native').includes(
+      'x.com',
+    ),
+    false,
+  );
+
+  for (const label of [re, win, ctx, el]) {
+    assert.ok(!label.includes('15551234567'), label);
+    assert.ok(!/https?:/.test(label), label);
+  }
+  assert.equal(recordLabel('onMessage', 'closure'), 'onMessage');
+  assert.equal(recordLabel('system / Context', 'hidden'), 'system / Context');
+  assert.equal(
+    recordLabel('Detached <section>', 'native'),
+    'Detached <section>',
+  );
+});
+
 /** Three snapshots of a node process in which `LeakyThing` grows by `perRung` per rung. */
 function growingLadder(perRung = 300) {
   const dir = tmp();
@@ -537,6 +590,175 @@ test('leak_report records one row per class with its verdict, and its answer is 
   assert.equal(row.verdict, 'leak_candidate');
   assert.equal(row.settled, null);
   assert.ok(data.leak_candidates >= 1);
+  // The path from a GC root to one of the newest LeakyThings, through the
+  // global `kept` array, with no snapshot path in it.
+  assert.ok(Array.isArray(row.retainer_path), JSON.stringify(row));
+  assert.equal(row.retainer_path.at(-1).name, 'LeakyThing');
+  assert.equal(row.retainer_path.at(-1).edge, undefined);
+  assert.ok(
+    row.retainer_path.some(hop => hop.edge === 'kept'),
+    JSON.stringify(row.retainer_path),
+  );
+  assert.ok(!JSON.stringify(data).includes('.heapsnapshot'));
+});
+
+test('recordEdge keeps indices and identifiers and hashes dictionary keys', () => {
+  assert.equal(recordEdge(3), '3');
+  for (const name of ['3', '424242424242']) {
+    const key = recordEdge(name);
+    assert.match(key, /^\(key [0-9a-f]{12}\)$/);
+    assert.equal(recordEdge(name), key);
+    assert.notEqual(key, name);
+  }
+  assert.equal(recordEdge('_listeners'), '_listeners');
+  assert.equal(recordEdge('$$cache'), '$$cache');
+  assert.equal(recordEdge('h264'), 'h264');
+  assert.equal(recordEdge(65_535), '65535');
+  for (const name of [
+    65_536,
+    123_456_789,
+    15_551_234_567,
+    'user_8812',
+    'a9f3c2e17b4d8e0f1a2b3c4d5e6f7a8b',
+  ]) {
+    assert.match(recordEdge(name), /^\(key [0-9a-f]{12}\)$/, String(name));
+  }
+  const key = recordEdge('15551234567@c.us');
+  assert.match(key, /^\(key [0-9a-f]{12}\)$/);
+  assert.equal(recordEdge('15551234567@c.us'), key);
+  assert.ok(!key.includes('15551234567'));
+});
+
+test('recordPath hashes string names, and keeps both ends of a long chain', () => {
+  const hop = (name, type, edgeName) => ({
+    node: {name, type},
+    ...(edgeName != null ? {edgeName, edgeType: 'property'} : {}),
+  });
+  const short = recordPath([
+    hop('(GC roots)', 'synthetic', 'next'),
+    hop('secret text', 'string'),
+  ]);
+  assert.equal(short.elided, 0);
+  assert.deepEqual(short.path[0], {
+    name: '(GC roots)',
+    type: 'synthetic',
+    edge: 'next',
+    edge_type: 'property',
+  });
+  assert.match(short.path[1].name, /^\(string [0-9a-f]{12}\)$/);
+
+  const pageData = recordPath([
+    hop('(GC roots)', 'synthetic', 1),
+    hop(
+      'Window / https://app.example.com/messages/t/15551234567',
+      'object',
+      're',
+    ),
+    hop('^chat_15551234567$', 'regexp'),
+  ]);
+  assert.ok(
+    !JSON.stringify(pageData.path).includes('15551234567'),
+    JSON.stringify(pageData.path),
+  );
+
+  const long = recordPath(
+    Array.from({length: 30}, (_, i) =>
+      hop(`Node${String(i)}`, 'object', i < 29 ? 'next' : undefined),
+    ),
+  );
+  assert.equal(long.path.length, 16);
+  assert.equal(long.elided, 14);
+  assert.equal(long.path[0].name, 'Node0');
+  assert.equal(long.path.at(-1).name, 'Node29');
+});
+
+test('retainer_trace records the traced path, and its answer is unchanged', async () => {
+  const [, , last] = growingLadder(100);
+  await callTool(registerLoadSnapshot, {file_path: last, quiet: true});
+  let target = null;
+  getSnapshot().nodes.forEach(node => {
+    if (
+      target == null &&
+      node.name === 'LeakyThing' &&
+      node.type === 'object' &&
+      node.hasPathEdge
+    ) {
+      target = node.id;
+    }
+  });
+  assert.ok(target != null);
+  const file = path.join(tmp(), 'records.jsonl');
+  resetEmittedNotes();
+  resetSuggestionBudget();
+  const plain = await withRecordFile(null, () =>
+    callTool(registerRetainerTrace, {node_id: target}),
+  );
+  resetEmittedNotes();
+  resetSuggestionBudget();
+  const traced = await withRecordFile(file, () =>
+    callTool(registerRetainerTrace, {node_id: target}),
+  );
+  // The once-per-session snapshot header has nothing to do with recording.
+  const headless = t => t.replace(/^> Snapshot: .*\n\n/, '');
+  assert.equal(headless(traced), headless(plain));
+  const recs = readRecords(file);
+  assert.equal(recs.length, 1);
+  const {kind, tool, data} = recs[0];
+  assert.equal(tool, 'memlab_retainer_trace');
+  assert.equal(kind, 'retainer_trace');
+  assert.equal(data.class, 'LeakyThing');
+  assert.equal(data.type, 'object');
+  assert.equal(data.path.at(-1).name, 'LeakyThing');
+  assert.ok(data.path.some(hop => hop.edge === 'kept'));
+  assert.equal(typeof data.production_path, 'boolean');
+});
+
+test('retainer_trace hashes digit-string keys and preserves numeric array indices', async () => {
+  const dir = tmp();
+  execFileSync(process.execPath, [
+    '-e',
+    `const v8 = require('v8');
+     class NumericKeyThing {}
+     class IntegerKeyThing {}
+     class ArrayIndexThing {}
+     globalThis.numericKeys = {'424242424242': new NumericKeyThing()};
+     globalThis.integerKeys = {'123456789': new IntegerKeyThing()};
+     globalThis.arrayIndices = [];
+     globalThis.arrayIndices[3] = new ArrayIndexThing();
+     v8.writeHeapSnapshot(process.argv[1]);`,
+    path.join(dir, 'numeric-edges.heapsnapshot'),
+  ]);
+  await callTool(registerLoadSnapshot, {
+    file_path: path.join(dir, 'numeric-edges.heapsnapshot'),
+    quiet: true,
+  });
+  for (const [name, expected, edgeType] of [
+    ['NumericKeyThing', recordEdge('424242424242'), 'property'],
+    ['IntegerKeyThing', recordEdge(123456789), 'element'],
+    ['ArrayIndexThing', '3', 'element'],
+  ]) {
+    let target = null;
+    getSnapshot().nodes.forEach(node => {
+      if (node.name === name && node.type === 'object' && node.hasPathEdge) {
+        target = node.id;
+      }
+    });
+    assert.ok(target != null, name);
+    const file = path.join(tmp(), 'records.jsonl');
+    await withRecordFile(file, () =>
+      callTool(registerRetainerTrace, {
+        node_id: target,
+        raw: true,
+        exclude_dev: false,
+      }),
+    );
+    const [{data}] = readRecords(file);
+    assert.equal(data.path.at(-1).name, name);
+    assert.equal(data.path.at(-2).edge, expected);
+    assert.equal(data.path.at(-2).edge_type, edgeType);
+    assert.ok(!JSON.stringify(data).includes('424242424242'));
+    assert.ok(!JSON.stringify(data).includes('123456789'));
+  }
 });
 
 async function verifyFix(before, after) {

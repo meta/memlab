@@ -83,7 +83,12 @@ import {
   moduleProvenanceOf,
 } from '../dev-modules.js';
 import {makeProgressReporter} from '../progress.js';
-import {noteRecord, recordLabel} from '../session-record.js';
+import {
+  noteRecord,
+  recordLabel,
+  recordPath,
+  shortestPathItems,
+} from '../session-record.js';
 import {renderRoutes, routesFor} from '../specialist-routes.js';
 import {
   notRunThisSession,
@@ -364,6 +369,23 @@ function codeLoaded(acc: ExternalStrings): string | null {
     `📦 CODE LOADED — ${Math.round((100 * acc.scriptBytes) / acc.bytes)}% of its bytes are script source` +
     ` (newest: ${[...new Set(acc.newestScripts.map(x => short(x.name)))].join(', ')}), not a leak`
   );
+}
+
+/**
+ * The row's `retainer_path` for its record: the shortest path from a GC root
+ * to one of the class's newest instances, the node the report sends a
+ * follow-up retainer trace to. Records only when there is a path.
+ */
+function retainerPathField(node: IHeapNode | null): {
+  retainer_path?: unknown;
+  retainer_path_elided?: number;
+} {
+  if (node == null || !node.hasPathEdge) return {};
+  const {path: hops, elided} = recordPath(shortestPathItems(node));
+  return {
+    retainer_path: hops,
+    ...(elided > 0 ? {retainer_path_elided: elided} : {}),
+  };
 }
 
 function modalRetainer(nodes: readonly IHeapNode[]): {
@@ -1521,6 +1543,7 @@ export function registerLeakReport(server: McpServer): void {
             above_idle_floor: showIdleFloor
               ? !(atIdleFloor || belowIdleFloor)
               : null,
+            ...retainerPathField(ev.newest[0] ?? ev.example),
           });
 
           const label = displayName(r);

@@ -44,6 +44,7 @@ import {
   shortestPathAvoidingDevEdges,
   shortestPathDevHop,
 } from '../dev-edges.js';
+import {noteRecord, recordLabel, recordPath} from '../session-record.js';
 
 // async/await desugars to a repeating retainer ladder: each suspended `await`
 // frame is a `Promise → system / Context → Generator` triplet, and a deep async
@@ -333,7 +334,7 @@ export function registerRetainerTrace(server: McpServer): void {
         // Collect path from target to root
         let reverseItems: Array<{
           node: IHeapNode;
-          edgeName?: string;
+          edgeName?: string | number;
           edgeType?: string;
         }> = [{node: curNode}];
 
@@ -345,7 +346,7 @@ export function registerRetainerTrace(server: McpServer): void {
           visited.add(fromNode.id);
           reverseItems.push({
             node: fromNode,
-            edgeName: String(edge.name_or_index),
+            edgeName: edge.name_or_index,
             edgeType: edge.type,
           });
           curNode = fromNode;
@@ -388,6 +389,11 @@ export function registerRetainerTrace(server: McpServer): void {
           reverseItems = reverseItems.slice(head.index);
         }
 
+        const displayItems = reverseItems.map(item => ({
+          ...item,
+          edgeName: item.edgeName != null ? String(item.edgeName) : undefined,
+        }));
+
         // Collapse consecutive internal/V8 nodes for readability, unless the
         // caller asked to expand the full path (Feedback §3c).
         const collapsed: Array<{
@@ -398,10 +404,10 @@ export function registerRetainerTrace(server: McpServer): void {
           collapsedNote?: string;
         }> = [];
         if (expand) {
-          collapsed.push(...reverseItems);
+          collapsed.push(...displayItems);
         } else {
           let internalRun = 0;
-          for (const item of reverseItems) {
+          for (const item of displayItems) {
             if (!isNodeWorthInspecting(item.node) && collapsed.length > 0) {
               internalRun++;
             } else {
@@ -507,7 +513,7 @@ export function registerRetainerTrace(server: McpServer): void {
               : '(top = GC root; each node is retained by the one above it)',
           );
         }
-        const rootNote = classifyRetainerRoot(reverseItems);
+        const rootNote = classifyRetainerRoot(displayItems);
         if (rootNote != null) {
           lines.push('');
           lines.push(rootNote);
@@ -545,7 +551,7 @@ export function registerRetainerTrace(server: McpServer): void {
         // (patched console / OTel context), which misleads "who owns it"
         // (Feedback §3a).
         const instrNote = instrumentationRetainerNote(
-          reverseItems.map(it => ({
+          displayItems.map(it => ({
             name: it.node.name,
             edgeName: it.edgeName,
           })),
@@ -558,7 +564,7 @@ export function registerRetainerTrace(server: McpServer): void {
         // Checked from the TARGET end backwards, because the last hop is the
         // one that invalidates the conclusion outright.
         for (let i = reverseItems.length - 1; i >= 0; i--) {
-          const eph = parseEphemeronEdge(reverseItems[i].edgeName);
+          const eph = parseEphemeronEdge(displayItems[i].edgeName);
           if (!eph) continue;
           lines.push(ephemeronCaveat(eph, i === reverseItems.length - 1), '');
           break;
@@ -676,8 +682,17 @@ export function registerRetainerTrace(server: McpServer): void {
         );
         if (family != null) lines.push('', fixPatternPointer(family));
 
+        const recorded = recordPath(reverseItems);
+        noteRecord('memlab_retainer_trace', 'retainer_trace', {
+          class: recordLabel(node.name, node.type),
+          type: node.type,
+          path: recorded.path,
+          ...(recorded.elided > 0 ? {path_elided: recorded.elided} : {}),
+          production_path: rerouted,
+        });
+
         // Root first, target last; `edge` is the edge into the next node.
-        const pathRefs = reverseItems.map(it => ({
+        const pathRefs = displayItems.map(it => ({
           ...nodeRef(it.node),
           ...(it.edgeName != null
             ? {edge: it.edgeName, edge_type: it.edgeType}
