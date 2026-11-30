@@ -49,6 +49,8 @@ export interface Job {
   result: unknown;
   /** The finished result has been returned by memlab_job_status. */
   retrieved: boolean;
+  /** The call it runs (`jobKey`), so a repeat can attach to it. */
+  key: string | null;
 }
 
 const MAX_JOBS = 50;
@@ -137,6 +139,39 @@ function elapsed(job: Job): string {
   return `${Math.round(((job.finishedAt ?? Date.now()) - job.startedAt) / 1000)}s`;
 }
 
+/** JSON with object keys sorted at every level. */
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  if (value != null && typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    return `{${Object.keys(obj)
+      .sort()
+      .map(k => `${JSON.stringify(k)}:${stableJson(obj[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+/** One tool call, whatever order its arguments came in and `background` aside. */
+export function jobKey(tool: string, params: unknown): string {
+  const p =
+    params != null && typeof params === 'object' && !Array.isArray(params)
+      ? {...(params as Record<string, unknown>)}
+      : params;
+  if (p != null && typeof p === 'object') {
+    delete (p as Record<string, unknown>).background;
+  }
+  return `${tool} ${stableJson(p)}`;
+}
+
+/** A job still running the call `key` names. */
+export function runningJobFor(key: string): Job | null {
+  for (const j of jobs.values()) {
+    if (j.key === key && j.status === 'running') return j;
+  }
+  return null;
+}
+
 /**
  * Register a job and start `run` on a later turn of the event loop. Returns
  * the job, or why it could not be started.
@@ -144,6 +179,7 @@ function elapsed(job: Job): string {
 export function startJob(
   tool: string,
   run: (extra: {signal: AbortSignal}) => unknown,
+  key: string | null = null,
 ): Job | string {
   const job: Job = {
     id: crypto.randomBytes(4).toString('hex'),
@@ -154,6 +190,7 @@ export function startJob(
     notes: [],
     result: null,
     retrieved: false,
+    key,
   };
   if (jobs.size >= MAX_JOBS) {
     // Only a result someone has read is safe to drop; evicting an unread

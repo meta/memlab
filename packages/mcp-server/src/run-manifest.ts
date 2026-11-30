@@ -976,7 +976,7 @@ export function describeSegmentSelection(
     );
   }
   return (
-    `_**Segment ${segment.index} of ${total}** (rungs ${segment.firstRung}-${segment.lastRung}). ` +
+    `_**Segment ${segment.index + 1} of ${total}** (\`segment: ${segment.index}\`, rungs ${segment.firstRung}-${segment.lastRung}). ` +
     `The page reloaded mid-run; the other segments are different V8 isolates and are NOT included ` +
     `in the numbers below._`
   );

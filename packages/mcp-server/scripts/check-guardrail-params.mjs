@@ -665,3 +665,44 @@ test('a block run by a call still in flight names that call, not only an idle jo
   );
   await blocker;
 });
+
+test('a repeat of a call still running as a background job attaches to it', async () => {
+  const {server, call} = fakeServer();
+  let release;
+  const gate = new Promise(resolve => (release = resolve));
+  let runs = 0;
+  server.tool(
+    'memlab_leak_report',
+    'fake',
+    {run_dir: str(), limit: z.number().optional()},
+    async () => {
+      runs++;
+      await gate;
+      return toolResult('report', null);
+    },
+  );
+  const {dir} = runDir();
+  const first = textOf(
+    await call('memlab_leak_report', {run_dir: dir, background: true}),
+  );
+  const id = /background job `([0-9a-f]+)`/.exec(first)?.[1];
+  assert.ok(id != null, first);
+  const again = textOf(
+    await call('memlab_leak_report', {background: true, run_dir: dir}),
+  );
+  assert.match(
+    again,
+    new RegExp(`already running as background job \`${id}\``),
+  );
+  const other = textOf(
+    await call('memlab_leak_report', {
+      run_dir: dir,
+      limit: 3,
+      background: true,
+    }),
+  );
+  assert.doesNotMatch(other, new RegExp(id));
+  release();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(runs, 2);
+});

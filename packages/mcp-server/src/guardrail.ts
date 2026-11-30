@@ -19,12 +19,13 @@ import {
 import {runWithRungStats, sessionRungCap} from './snapshot-borrow.js';
 import {
   AUTO_JOB_TOOLS,
+  attachedJobReply,
   autoJobReply,
   backgroundByDefault,
   backgroundParam,
   shouldAutoJob,
 } from './auto-job.js';
-import {startJob} from './tools/jobs.js';
+import {jobKey, runningJobFor, startJob} from './tools/jobs.js';
 import {
   noteAnswered,
   noteCallStarted,
@@ -671,21 +672,33 @@ export function installAnalysisGuardrail(server: McpServer): void {
                   evicted,
                 );
           const est = shouldAutoJob(name, params);
+          const key = est != null ? jobKey(name, params) : null;
+          const running = key != null ? runningJobFor(key) : null;
+          if (running != null) {
+            return toolResult(
+              attachedJobReply(name, running.id, running.startedAt),
+              null,
+            );
+          }
           if (est != null) {
-            const job = startJob(name, async jobExtra => {
-              const {result, stats, evicted} = await runWithRungStats(() =>
-                withFileSizeLimit(fileLimitOf(params), () =>
-                  runWithReadScope(() =>
-                    withToolCallRecord(name, params, async () =>
-                      ref != null
-                        ? withSnapshotRef(ref, () => inner(params, jobExtra))
-                        : inner(params, jobExtra),
+            const job = startJob(
+              name,
+              async jobExtra => {
+                const {result, stats, evicted} = await runWithRungStats(() =>
+                  withFileSizeLimit(fileLimitOf(params), () =>
+                    runWithReadScope(() =>
+                      withToolCallRecord(name, params, async () =>
+                        ref != null
+                          ? withSnapshotRef(ref, () => inner(params, jobExtra))
+                          : inner(params, jobExtra),
+                      ),
                     ),
                   ),
-                ),
-              );
-              return finish(result, stats, evicted);
-            });
+                );
+                return finish(result, stats, evicted);
+              },
+              key,
+            );
             if (typeof job !== 'string') {
               return toolResult(
                 autoJobReply(

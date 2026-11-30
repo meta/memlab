@@ -215,3 +215,17 @@ export function autoJobReply(
     "_The job runs in this server's process: while it parses or scans, every other call to this server waits, including ones that read no snapshot; a call that waited says so._",
   ].join('\n');
 }
+
+/** The reply to a call already running as a background job. */
+export function attachedJobReply(
+  name: string,
+  jobId: string,
+  startedAt: number,
+): string {
+  const ago = Math.max(0, Math.round((Date.now() - startedAt) / 1000));
+  return [
+    `\`${name}\` with these arguments is already running as background job \`${jobId}\` (started ${ago} s ago); no second job was started.`,
+    '',
+    `Collect it with \`memlab_job_status({job_id: "${jobId}", wait_ms: 90000})\`.`,
+  ].join('\n');
+}

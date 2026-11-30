@@ -159,3 +159,19 @@ test('a segment whose rungs cannot be loaded does not fail the others', async ()
   assert.match(text, /### Segment 0 \(OFF arm\)[\s\S]*Not adjudicated/);
   assert.match(text, /### Segment 1 \(ON arm\)[\s\S]*Not adjudicated/);
 });
+
+test('a segment header counts from 1 and names the `segment` to pass', async () => {
+  const {describeSegmentSelection} = await import(
+    pathToFileURL(path.join(dist, 'run-manifest.js')).href
+  );
+  const m = loadRunManifest(abRun({offSettle: true}));
+  const [first, second] = ladderSegments(m);
+  assert.match(
+    describeSegmentSelection(first, m),
+    /^_\*\*Segment 1 of 2\*\* \(`segment: 0`, rungs 0-1\)\./,
+  );
+  assert.match(
+    describeSegmentSelection(second, m),
+    /^_\*\*Segment 2 of 2\*\* \(`segment: 1`, rungs 2-3\)\./,
+  );
+});

@@ -296,3 +296,13 @@ test('list prints a long served revision once, as a 12-character hash', async ()
     /Revisions: `6c204da695ab` = \[Codemod\]\[RemoveRedundantCleanupCalls\] \[bot\] Replace manual…; `deadbeef1234` = Another change\. A round without a rev or preset has the one above it\./,
   );
 });
+
+test("an empty index offers the asked workstream's seed, not another app's", async () => {
+  const bare = await call({action: 'search', query: 'cache'});
+  assert.match(bare.text, /findings\.<workstream>\.json/);
+  assert.doesNotMatch(bare.text, /comet/);
+  const scoped = await call({action: 'list', workstream: 'wa-web'});
+  assert.match(scoped.text, /workstream: "wa-web"/);
+  assert.match(scoped.text, /references\/findings\.wa-web\.json/);
+  assert.doesNotMatch(scoped.text, /comet/);
+});
