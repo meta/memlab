@@ -437,7 +437,10 @@ function buildPlan(
     // most common false positive this battery produces. Drift needs
     // `wait_for_rungs` on a still-driving round and is reported below;
     // losing the settle evidence would happen on every run.
-    {tool: 'memlab_leak_report', args: {run_dir: runDir, limit: 14}},
+    {
+      tool: 'memlab_leak_report',
+      args: {run_dir: runDir, limit: 14, compact: false},
+    },
     // In the STANDARD profile, not an optional extra. The runner captures a
     // settle rung by default and the entire backlog-vs-retention distinction
     // rests on it, yet the battery left it out — so a round's leak list was

@@ -402,6 +402,35 @@ export function shouldEmitNote(key: string): boolean {
   return true;
 }
 
+/**
+ * True when `tool` already described `target` (a run directory, or the rung
+ * paths) in this session, and marks it described. A report tool uses it to
+ * default to its compact form on a repeat call; `repeat_notes` resets it with
+ * the other notes.
+ */
+export function describedBefore(tool: string, target: string): boolean {
+  return !shouldEmitNote(describedKey(tool, target));
+}
+
+/** `describedBefore` without marking: for a report that marks once it is built. */
+export function wasDescribed(tool: string, target: string): boolean {
+  return emittedNotes.has(describedKey(tool, target));
+}
+
+function describedKey(tool: string, target: string): string {
+  let key = target;
+  try {
+    key = fs.realpathSync(target);
+  } catch {
+    // Not a path on this host (or rung paths joined): the text is the key.
+  }
+  return `described:${tool}:${key}`;
+}
+
+/** The line a report prints when it chose its compact form by itself. */
+export const AUTO_COMPACT_NOTE =
+  '_Compact: this run was already described in this session; `compact: false` prints the full report._';
+
 /** True if `key` has already been emitted, without marking it. */
 export function noteAlreadyEmitted(key: string): boolean {
   return emittedNotes.has(key);

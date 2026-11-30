@@ -85,6 +85,7 @@ import {
 import {makeProgressReporter} from '../progress.js';
 import {noteRecord, recordLabel} from '../session-record.js';
 import {renderRoutes, routesFor} from '../specialist-routes.js';
+import {AUTO_COMPACT_NOTE, describedBefore} from '../heap-state.js';
 
 // Nodes kept per candidate class for the retainer sample. Small on purpose: the
 // question is "what shape of thing holds these", and a handful of instances
@@ -695,9 +696,8 @@ export function registerLeakReport(server: McpServer): void {
       compact: z
         .boolean()
         .optional()
-        .default(false)
         .describe(
-          'Headings, tables and bold verdict lines only — every explanatory paragraph and bullet dropped. For the second and later calls of a sweep, where the same six notes otherwise print every time.',
+          'Headings, tables and bold verdict lines only — every explanatory paragraph and bullet dropped. Default: false on the first report for a run (or set of rungs) in this session, true on a repeat call (said in the output).',
         ),
       include_settle: z
         .boolean()
@@ -731,6 +731,7 @@ export function registerLeakReport(server: McpServer): void {
         include_settle,
         compact,
         max_file_size_mb,
+        format,
       },
       extra,
     ) => {
@@ -1981,7 +1982,17 @@ export function registerLeakReport(server: McpServer): void {
           );
         }
 
-        const kept = compact
+        // Only a call that leaves `compact` unset reads or marks the run, so
+        // an explicit choice (the battery's) never changes the next default.
+        // JSON output is for a program, which wants every row.
+        const isCompact =
+          compact ??
+          (format !== 'json' &&
+            describedBefore(
+              'leak_report',
+              run_dir != null && run_dir !== '' ? run_dir : paths.join('\n'),
+            ));
+        const kept = isCompact
           ? lines
               .join('\n')
               .split('\n')
@@ -1999,7 +2010,11 @@ export function registerLeakReport(server: McpServer): void {
               .replace(/\n{3,}/g, '\n\n')
           : lines.join('\n');
         return toolResult(
-          capReportSize(kept),
+          capReportSize(
+            compact == null && isCompact
+              ? `${AUTO_COMPACT_NOTE}\n\n${kept}`
+              : kept,
+          ),
           pathsHeader(steps.map(s => s.label)),
         );
       } catch (err) {

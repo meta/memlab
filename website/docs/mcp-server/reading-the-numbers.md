@@ -160,6 +160,11 @@ heap after garbage collection, detached DOM nodes, leak candidates, a
 comparison with the previous round, a Next line with the specialist calls
 for the leak candidates, and a TODO line for your reading.
 
+The second `memlab_round_digest` or `memlab_leak_report` for the same run in
+a session prints a compact form and says so: the verdict, the blocking checks,
+the growth rows and the next steps, without the caveats and explanations you
+have already read. Pass `compact: false` for the full report.
+
 ### Work Without Retention
 
 Some problems leave the heap flat: a request loop, a retry storm, an error

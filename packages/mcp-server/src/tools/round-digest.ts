@@ -16,6 +16,11 @@ import path from 'path';
 import {auditManifest, withStanding} from './round-audit.js';
 import {rungMetricsSection} from '../rung-metrics.js';
 import {
+  AUTO_COMPACT_NOTE,
+  describedBefore,
+  wasDescribed,
+} from '../heap-state.js';
+import {
   callText,
   rowFromLabel,
   routesFor,
@@ -337,6 +342,12 @@ export function registerRoundDigest(server: McpServer): void {
         .describe(
           'With "doc_markdown": the previous round directory or indexed round name, for a "vs <round>" line (candidates, post-GC change, app_delta, detached DOM change).',
         ),
+      compact: z
+        .boolean()
+        .optional()
+        .describe(
+          'The verdict, blocking checks, one ladder line, the metric rows and the top 5 rows of each battery table; the INFO checks, caveats and standing notes become one line each. Default: false on the first call for a round in this session, true on a repeat call (said in the output).',
+        ),
     },
     async ({
       run_dir: runDirArg,
@@ -345,6 +356,7 @@ export function registerRoundDigest(server: McpServer): void {
       max_metrics,
       format,
       compare_to,
+      compact: compactArg,
     }) => {
       try {
         const ref = runDirArg ?? round;
@@ -381,11 +393,19 @@ export function registerRoundDigest(server: McpServer): void {
         const audit = withStanding(dir, manifest, auditManifest(manifest));
         const rungs = manifest.rungs ?? [];
         const splits = manifest.ladder_splits_after_rung ?? [];
+        // Only a call that leaves `compact` unset reads or marks the run, so
+        // an explicit choice never changes the next call's default. It is
+        // marked once the digest is built: a digest that threw was not seen.
+        const compact = compactArg ?? wasDescribed('round_digest', dir);
+        const markDescribed = () => {
+          if (compactArg == null) describedBefore('round_digest', dir);
+        };
 
-        const provenance = indexProvenance(dir);
+        const provenance = compact ? null : indexProvenance(dir);
         const lines: string[] = [
           `# Round digest — ${manifest.run_id ?? path.basename(dir)}`,
           '',
+          ...(compactArg == null && compact ? [AUTO_COMPACT_NOTE, ''] : []),
           ...(provenance != null ? [provenance, ''] : []),
           `**Audit verdict: ${audit.verdict}**`,
           '',
@@ -393,7 +413,12 @@ export function registerRoundDigest(server: McpServer): void {
 
         // Only the checks that change what a reader may claim. An "ok" check is
         // the absence of a problem and does not need a row.
-        const notable = audit.checks.filter(c => c.status !== 'ok');
+        const notable = audit.checks.filter(
+          c => c.status !== 'ok' && (!compact || c.status !== 'info'),
+        );
+        const infos = compact
+          ? audit.checks.filter(c => c.status === 'info')
+          : [];
         if (notable.length > 0) {
           lines.push(
             markdownTable(
@@ -402,31 +427,50 @@ export function registerRoundDigest(server: McpServer): void {
             ),
             '',
           );
-        } else {
+        } else if (infos.length === 0) {
           lines.push('_All audit checks passed._', '');
+        }
+        if (infos.length > 0) {
+          lines.push(`_INFO: ${infos.map(c => c.name).join(', ')}._`, '');
         }
 
         const totals = manifest.totals ?? {};
-        lines.push(
-          `Cycles ${formatNumber(totals.cycles ?? 0)} (ok ${formatNumber(totals.ok ?? 0)} / fail ${formatNumber(totals.fail ?? 0)}) · ` +
-            `${rungs.length} rung(s)` +
-            (splits.length > 0
-              ? ` · ⚠ ladder split after rung ${splits.join(', ')} — deltas spanning a split compare two V8 isolates`
-              : '') +
-            (manifest.stop_reason ? ` · stop: ${manifest.stop_reason}` : ''),
-          '',
-        );
-
-        if (rungs.length > 0) {
+        if (compact) {
           const first = rungs[0];
           const last = rungs[rungs.length - 1];
-          const delta =
-            (last.post_gc_heap_mb ?? 0) - (first.post_gc_heap_mb ?? 0);
+          const heap =
+            first != null && last != null
+              ? ` · post-GC ${(first.post_gc_heap_mb ?? 0).toFixed(1)} → ${(last.post_gc_heap_mb ?? 0).toFixed(1)} MB`
+              : '';
           lines.push(
-            `Post-GC heap ${(first.post_gc_heap_mb ?? 0).toFixed(1)} → ${(last.post_gc_heap_mb ?? 0).toFixed(1)} MB (${delta >= 0 ? '+' : ''}${delta.toFixed(1)} MB). ` +
-              'Aggregate heap is the weakest signal in a round; the per-metric rows below decide.',
+            `Cycles ${formatNumber(totals.cycles ?? 0)} · ${rungs.length} rung(s)${heap}` +
+              (splits.length > 0
+                ? ` · ⚠ ladder split after rung ${splits.join(', ')}`
+                : ''),
             '',
           );
+        } else {
+          lines.push(
+            `Cycles ${formatNumber(totals.cycles ?? 0)} (ok ${formatNumber(totals.ok ?? 0)} / fail ${formatNumber(totals.fail ?? 0)}) · ` +
+              `${rungs.length} rung(s)` +
+              (splits.length > 0
+                ? ` · ⚠ ladder split after rung ${splits.join(', ')} — deltas spanning a split compare two V8 isolates`
+                : '') +
+              (manifest.stop_reason ? ` · stop: ${manifest.stop_reason}` : ''),
+            '',
+          );
+
+          if (rungs.length > 0) {
+            const first = rungs[0];
+            const last = rungs[rungs.length - 1];
+            const delta =
+              (last.post_gc_heap_mb ?? 0) - (first.post_gc_heap_mb ?? 0);
+            lines.push(
+              `Post-GC heap ${(first.post_gc_heap_mb ?? 0).toFixed(1)} → ${(last.post_gc_heap_mb ?? 0).toFixed(1)} MB (${delta >= 0 ? '+' : ''}${delta.toFixed(1)} MB). ` +
+                'Aggregate heap is the weakest signal in a round; the per-metric rows below decide.',
+              '',
+            );
+          }
         }
 
         if (include_analysis) {
@@ -434,7 +478,7 @@ export function registerRoundDigest(server: McpServer): void {
             .readdirSync(dir)
             .filter(f => f.endsWith('_analysis.txt') || f === 'analysis.txt')
             .sort();
-          if (analysisFiles.length === 0) {
+          if (analysisFiles.length === 0 && !compact) {
             lines.push(
               '_No `*_analysis.txt` beside the manifest — run `memlab_analyze_run` first for the per-metric verdicts._',
               '',
@@ -484,14 +528,20 @@ export function registerRoundDigest(server: McpServer): void {
           const missing: string[] = [];
           for (const sec of DIGEST_SECTIONS) {
             const text = readToolOutput(dir, sec.tool);
-            const table = text != null ? firstTable(text, sec.rows) : null;
+            const table =
+              text != null
+                ? firstTable(text, compact ? Math.min(5, sec.rows) : sec.rows)
+                : null;
             if (table == null) {
               missing.push(sec.tool);
               continue;
             }
-            lines.push(`## ${sec.title}`, '', ...table, '');
+            const title = compact
+              ? sec.title.replace(/top \d+/, 'top 5')
+              : sec.title;
+            lines.push(`## ${title}`, '', ...table, '');
           }
-          if (missing.length > 0) {
+          if (missing.length > 0 && !compact) {
             lines.push(
               `_Not in this round's battery output: ${missing.map(t => `\`${t}\``).join(', ')}._`,
               '',
@@ -500,11 +550,24 @@ export function registerRoundDigest(server: McpServer): void {
         }
         lines.push(...rungMetricsSection(dir));
 
-        if ((manifest.caveats ?? []).length > 0) {
+        const caveats = [...new Set(manifest.caveats ?? [])];
+        if (compact) {
+          lines.push(
+            ...(caveats.length > 0
+              ? [
+                  `_${caveats.length} round caveat(s); \`compact: false\` lists them._`,
+                ]
+              : []),
+            `_Files: ${dir}_`,
+          );
+          markDescribed();
+          return toolResult(lines.join('\n'));
+        }
+        if (caveats.length > 0) {
           lines.push(
             '## Round caveats (carry these into the write-up)',
             '',
-            ...[...new Set(manifest.caveats ?? [])].map(c => `- ${c}`),
+            ...caveats.map(c => `- ${c}`),
             '',
           );
         }
@@ -514,6 +577,7 @@ export function registerRoundDigest(server: McpServer): void {
           '_This is a summary of files on disk, not a re-analysis. Run `memlab_analyze_run` to produce or refresh them._',
         );
 
+        markDescribed();
         return toolResult(lines.join('\n'));
       } catch (err) {
         return errorResult(err);

@@ -750,7 +750,7 @@ const GROUPS: Group[] = [
     tools: [
       [
         'memlab_round_digest',
-        'The verdict table for a finished round and nothing else — the audit verdict, the ladder shape, and the per-metric rate/fit/verdict rows, without the ~30 KB of prose. `format: "doc_markdown"` gives a short write-up section instead, with `compare_to` for the previous round; its Next line names the specialist calls for the leak candidates. `round: "r425"` reads a round from the shared round index, so it works from another host.',
+        'The verdict table for a finished round and nothing else — the audit verdict, the ladder shape, and the per-metric rate/fit/verdict rows, without the ~30 KB of prose. `format: "doc_markdown"` gives a short write-up section instead, with `compare_to` for the previous round; its Next line names the specialist calls for the leak candidates. `round: "r425"` reads a round from the shared round index, so it works from another host. A repeat call for the same round in a session is compact (`compact: false` for the full digest).',
       ],
       [
         'memlab_sweep_digest',

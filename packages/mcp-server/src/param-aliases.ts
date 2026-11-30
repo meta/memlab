@@ -36,6 +36,7 @@ const PARAM_ALIASES: Record<string, string[]> = {
   query: ['title'],
   app: ['workstream'],
   max_output_chars: ['max_result_bytes'],
+  compact: ['summary_only'],
 };
 
 /**
