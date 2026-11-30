@@ -33,7 +33,7 @@ if (!fs.existsSync(path.join(dist, 'tools', 'finding-index.js'))) {
   );
   process.exit(1);
 }
-const {registerFindingIndex} = await import(
+const {registerFindingIndex, coverageLines} = await import(
   pathToFileURL(path.join(dist, 'tools', 'finding-index.js')).href
 );
 const {z} = await import('zod');
@@ -213,4 +213,85 @@ test("a batch record keeps each entry's explainer (spread from the entry)", asyn
   const [f] = stored().filter(e => e.signature.includes('LeakyThing'));
   assert.deepEqual(f.fixed_by_commits, ['abcdef1']);
   assert.equal(f.explainer, 'doc#3');
+});
+
+test('coverage rows tell long revisions apart, and a first row says not recorded', () => {
+  const {lines, legend} = coverageLines([
+    ['r1', ['a'], undefined],
+    [
+      'r2',
+      ['a'],
+      {served_revision: 'release-2026-11-25-build-001', preset_hash: 'p'},
+    ],
+    [
+      'r3',
+      ['a'],
+      {served_revision: 'release-2026-11-25-build-002', preset_hash: 'p'},
+    ],
+  ]);
+  assert.deepEqual(lines, [
+    'r1: a (rev not recorded, preset not recorded)',
+    'r2: a (rev `release-2026…5-build-001`, preset `p`)',
+    'r3: a (rev `release-2026…5-build-002`)',
+  ]);
+  assert.match(legend, /has the one above it/);
+});
+
+test('a date-named revision is a name, not a hash, so two builds read apart', () => {
+  const {lines} = coverageLines([
+    ['r1', ['a'], {served_revision: '20261125-build-001'}],
+    ['r2', ['a'], {served_revision: '20261125-build-002'}],
+  ]);
+  assert.deepEqual(lines, [
+    'r1: a (rev `20261125-build-001`)',
+    'r2: a (rev `20261125-build-002`)',
+  ]);
+  const spaced = coverageLines([
+    ['r1', ['a'], {served_revision: '20261125 build-001'}],
+    ['r2', ['a'], {served_revision: '20261125 build-002'}],
+  ]);
+  assert.deepEqual(spaced.lines, [
+    'r1: a (rev `20261125 build-001`)',
+    'r2: a (rev `20261125 build-002`)',
+  ]);
+  assert.equal(spaced.legend, null);
+});
+
+test('list prints a long served revision once, as a 12-character hash', async () => {
+  const longRev =
+    '6c204da695ab0123 [Codemod][RemoveRedundantCleanupCalls] [bot] Replace manual cleanup';
+  for (const r of ['r487', 'r488', 'r489']) {
+    const res = await call({
+      action: 'cover',
+      round: r,
+      combos: ['open-chat'],
+      served_revision: longRev,
+      preset_hash: 'aaaaaaaaaaaa',
+    });
+    assert.match(res.text, /Served revision: `6c204da695ab`;/);
+    assert.ok(!res.text.includes('Codemod'), res.text);
+  }
+  await call({
+    action: 'cover',
+    round: 'r490',
+    combos: ['search'],
+    served_revision: 'deadbeef1234567 Another change',
+    preset_hash: 'aaaaaaaaaaaa',
+  });
+  await call({
+    action: 'record',
+    retainer_path: PATH_A,
+    round: 'r489',
+  });
+  const {text} = await call({action: 'list'});
+  const count = needle => text.split(needle).length - 1;
+  assert.equal(count('[Codemod]'), 1, text);
+  assert.equal(count('`6c204da695ab`'), 2, text); // r487 row + legend
+  assert.equal(count('preset `aaaaaaaaaaaa`'), 1, text);
+  assert.match(text, /- r488: open-chat\n/);
+  assert.match(text, /- r490: search \(rev `deadbeef1234`\)/);
+  assert.match(
+    text,
+    /Revisions: `6c204da695ab` = \[Codemod\]\[RemoveRedundantCleanupCalls\] \[bot\] Replace manual…; `deadbeef1234` = Another change\. A round without a rev or preset has the one above it\./,
+  );
 });

@@ -1198,6 +1198,92 @@ export function coverFromRun(runDir: string): {
 }
 
 /**
+ * A served revision as stored (a runner may record "<hash> <commit title>"):
+ * `short` is the first 12 characters of a leading 7–40 character hex hash
+ * with at least one letter, else the first 24 characters; `title` is the rest
+ * after a hash, if any.
+ */
+export function shortRev(rev: string): {
+  short: string;
+  title: string;
+  /** What tells two revisions apart: the whole hash, or the whole text. */
+  key: string;
+} {
+  // The hash must end at a space or the end, and digits alone are a date or
+  // a number: `20261125-build-001` and `20261125 build-001` are names.
+  const m = /^\s*((?=[0-9]*[a-f])[0-9a-f]{7,40})(?=\s|$)\s*(.*)$/s.exec(rev);
+  if (m != null) {
+    return {
+      short: m[1].slice(0, 12),
+      title: m[2].replace(/\s+/g, ' ').trim(),
+      key: m[1],
+    };
+  }
+  const t = rev.trim();
+  // Head and tail: revisions named by date and build differ at the end.
+  return {
+    short: t.length > 24 ? `${t.slice(0, 12)}…${t.slice(-11)}` : t,
+    title: '',
+    key: t,
+  };
+}
+
+/**
+ * The combo coverage lines of `list`: one per round, with the revision and
+ * preset hash printed only where they change from the round above, and a
+ * legend that gives each revision's title once (cut at 60 characters).
+ */
+export function coverageLines(
+  rounds: ReadonlyArray<[string, readonly string[], CoverMeta | undefined]>,
+): {lines: string[]; legend: string | null} {
+  const titles = new Map<string, string>();
+  // The first round says "not recorded" too once any round records one:
+  // nothing is above it to inherit from.
+  const anyRev = rounds.some(([, , m]) => m?.served_revision != null);
+  const anyPreset = rounds.some(([, , m]) => m?.preset_hash != null);
+  let prevRev: string | undefined;
+  let prevPreset: string | undefined;
+  let omitted = false;
+  const lines = rounds.map(([r, combos, meta], i) => {
+    const rev =
+      meta?.served_revision != null ? shortRev(meta.served_revision) : null;
+    if (rev != null && rev.title !== '' && !titles.has(rev.short)) {
+      titles.set(
+        rev.short,
+        rev.title.length > 60 ? rev.title.slice(0, 59) + '…' : rev.title,
+      );
+    }
+    const preset = meta?.preset_hash;
+    const extra: string[] = [];
+    if (i === 0 || rev?.key !== prevRev) {
+      if (rev != null) extra.push(`rev \`${rev.short}\``);
+      else if (i > 0 || anyRev) extra.push('rev not recorded');
+    } else if (rev != null) {
+      omitted = true;
+    }
+    if (i === 0 || preset !== prevPreset) {
+      if (preset != null) extra.push(`preset \`${preset}\``);
+      else if (i > 0 || anyPreset) extra.push('preset not recorded');
+    } else if (preset != null) {
+      omitted = true;
+    }
+    prevRev = rev?.key;
+    prevPreset = preset;
+    return `${r}: ${combos.join(', ')}${extra.length > 0 ? ` (${extra.join(', ')})` : ''}`;
+  });
+  const legend = [
+    titles.size > 0
+      ? `Revisions: ${[...titles].map(([h, t]) => `\`${h}\` = ${t}`).join('; ')}`.replace(
+          /(?<!…)$/,
+          '.',
+        )
+      : null,
+    omitted ? 'A round without a rev or preset has the one above it.' : null,
+  ].filter((x): x is string => x != null);
+  return {lines, legend: legend.length > 0 ? legend.join(' ') : null};
+}
+
+/**
  * The workstream a round's findings belong to, from its run.json:
  * `findings_workstream` as the runner recorded it, else the `app` when an index
  * of that name already exists. Undefined when neither applies.
@@ -2081,29 +2167,21 @@ export function registerFindingIndex(server: McpServer): void {
           // Sort by round id rather than trusting object insertion order: a
           // re-recorded round moves in the object and "the last 8" silently
           // stops meaning the most recent ones.
-          const covered = Object.entries(index.combos_driven)
-            .sort((a, b) =>
-              a[0].localeCompare(b[0], undefined, {numeric: true}),
-            )
-            .filter(([r]) => round == null || r === round)
-            .slice(-8)
-            .map(([r, c]) => {
-              const meta = index.cover_meta?.[r];
-              const extra = [
-                meta?.served_revision != null
-                  ? `rev \`${meta.served_revision}\``
-                  : null,
-                meta?.preset_hash != null
-                  ? `preset \`${meta.preset_hash}\``
-                  : null,
-              ].filter((x): x is string => x != null);
-              return `${r}: ${c.join(', ')}${extra.length > 0 ? ` (${extra.join(', ')})` : ''}`;
-            });
+          const {lines: covered, legend: coverLegend} = coverageLines(
+            Object.entries(index.combos_driven)
+              .sort((a, b) =>
+                a[0].localeCompare(b[0], undefined, {numeric: true}),
+              )
+              .filter(([r]) => round == null || r === round)
+              .slice(-8)
+              .map(([r, c]) => [r, c, index.cover_meta?.[r]]),
+          );
           if (filters.length > 0 && matching.length === 0) {
             return result(
               `No finding matches ${filters.join(', ')} among the ${formatNumber(all.length)} in \`${indexPath}\`.` +
                 (covered.length > 0
-                  ? `\n\nCombo coverage: ${covered.join('; ')}.`
+                  ? `\n\nCombo coverage: ${covered.join('; ')}.` +
+                    (coverLegend != null ? ` ${coverLegend}` : '')
                   : ''),
             );
           }
@@ -2159,6 +2237,7 @@ export function registerFindingIndex(server: McpServer): void {
                 ? [
                     '\n### Combo coverage by round\n',
                     ...covered.map(c => `- ${c}`),
+                    ...(coverLegend != null ? ['', coverLegend] : []),
                   ]
                 : []),
             ].join('\n'),
@@ -2189,7 +2268,7 @@ export function registerFindingIndex(server: McpServer): void {
           saveIndex(indexPath, index);
           return result(
             `Recorded ${driven.length} combo(s) driven in ${coverRound}: ${driven.join(', ') || '(none)'}. ` +
-              `Served revision: ${meta.served_revision != null ? `\`${meta.served_revision}\`` : 'not recorded'}; ` +
+              `Served revision: ${meta.served_revision != null ? `\`${shortRev(meta.served_revision).short}\`` : 'not recorded'}; ` +
               `preset hash: ${meta.preset_hash != null ? `\`${meta.preset_hash}\`` : 'not recorded'}.` +
               (meta.served_revision == null || meta.preset_hash == null
                 ? ' Without both, a later round cannot tell whether these combos were driven against the same code and gating.'
