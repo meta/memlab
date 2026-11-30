@@ -20,6 +20,7 @@ import {runWithRungStats, sessionRungCap} from './snapshot-borrow.js';
 import {
   AUTO_JOB_TOOLS,
   autoJobReply,
+  backgroundByDefault,
   backgroundParam,
   shouldAutoJob,
 } from './auto-job.js';
@@ -581,6 +582,9 @@ export function installAnalysisGuardrail(server: McpServer): void {
           : null;
       const statelessSnapshot =
         shape != null && takesSnapshotParam(name, shape);
+      // A tool whose own `background` defaults to true: a job is not forced.
+      const jobByDefault =
+        shape != null && backgroundByDefault(shape.background);
       if (statelessSnapshot && shape != null) shape.snapshot = snapshotParam();
       // Declared on every tool: argument parsing drops undeclared keys, so a
       // `timeout_ms` the shape does not name never reaches the budget below.
@@ -681,6 +685,7 @@ export function installAnalysisGuardrail(server: McpServer): void {
                   job.id,
                   est,
                   (params as {background?: unknown}).background === true,
+                  jobByDefault,
                 ),
                 null,
               );

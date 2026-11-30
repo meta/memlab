@@ -38,6 +38,7 @@ export const AUTO_JOB_TOOLS = new Set([
   'memlab_rendered_text_audit',
   'memlab_eval',
   'memlab_detached_dom',
+  'memlab_growth_atlas',
 ]);
 
 /** Parse plus a first pass, per MB of snapshot file not already in memory. */
@@ -183,17 +184,30 @@ export function shouldAutoJob(
   return threshold > 0 && est.ms > threshold ? est : null;
 }
 
+/** True when a tool's `background` parameter defaults to true. */
+export function backgroundByDefault(param: unknown): boolean {
+  const def = (param as {_def?: {defaultValue?: unknown}} | null)?._def;
+  const value =
+    typeof def?.defaultValue === 'function'
+      ? (def.defaultValue as () => unknown)()
+      : def?.defaultValue;
+  return value === true;
+}
+
 export function autoJobReply(
   name: string,
   jobId: string,
   est: RungEstimate,
   forced: boolean,
+  byDefault = false,
 ): string {
   const eta = Math.max(1, Math.round(est.ms / 1000));
   return [
     `Started \`${name}\` as background job \`${jobId}\`` +
       (forced
-        ? ' (`background: true`).'
+        ? byDefault
+          ? ': this tool runs as a job by default.'
+          : ' (`background: true`).'
         : `: ${est.toParse} rung(s) to parse${est.cached > 0 ? `, ${est.cached} cached${est.scanMs > 0 ? ` (~${Math.max(1, Math.round(est.scanMs / 1000))} s to scan)` : ''}` : ''}, predicted ~${eta} s, over the ${Math.round(autoJobThresholdMs() / 1000)} s foreground budget.`),
     '',
     `Collect it with \`memlab_job_status({job_id: "${jobId}", wait_ms: 90000})\`, which also shows the progress notes the job has written so far. Pass \`background: false\` to run in the foreground instead.`,

@@ -29,9 +29,8 @@ if (!fs.existsSync(path.join(dist, 'auto-job.js'))) {
   console.error('check-auto-job: dist/auto-job.js is missing; build first.');
   process.exit(1);
 }
-const {shouldAutoJob, rungFilesOf, autoJobReply} = await import(
-  pathToFileURL(path.join(dist, 'auto-job.js')).href
-);
+const {shouldAutoJob, rungFilesOf, autoJobReply, backgroundByDefault} =
+  await import(pathToFileURL(path.join(dist, 'auto-job.js')).href);
 const hs = await import(pathToFileURL(path.join(dist, 'heap-state.js')).href);
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-job-'));
@@ -69,6 +68,21 @@ test('under the budget, or opted out, it runs in the foreground', () => {
   assert.equal(
     shouldAutoJob('memlab_eval_across', {paths: [a, b], async: true}),
     null,
+  );
+});
+
+test('a tool that runs as a job by default does not say `background: true` was passed', async () => {
+  const {z} = await import('zod');
+  const own = z.boolean().optional().default(true).describe('x');
+  assert.equal(backgroundByDefault(own), true);
+  assert.equal(backgroundByDefault(z.boolean().optional()), false);
+  const est = {ms: 0, toParse: 0, cached: 0, scanMs: 0};
+  const reply = autoJobReply('memlab_growth_atlas', 'ab12', est, true, true);
+  assert.doesNotMatch(reply, /`background: true`/);
+  assert.match(reply, /runs as a job by default/);
+  assert.match(
+    autoJobReply('memlab_ladder_probe', 'ab12', est, true),
+    /\(`background: true`\)/,
   );
 });
 

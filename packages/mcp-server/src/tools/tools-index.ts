@@ -339,6 +339,10 @@ const GROUPS: Group[] = [
         'The ladder verdict: per-class growth across an ordered set of snapshots; SATURATING (warm-up) and STEP+LINEAR (post-step rate) rows are told apart from linear growth, and rows that grow by one shared unit are grouped. With `run_dir`, a round that sampled between rungs gets a "Between rungs" section that flags a heap rising with no requests, a request storm, or a runaway stop. `families` (or run.json `families_file`) labels the growth an earlier round already explained and counts what is NEW. `Object` growth is split by property shape, each shape with the module holding its newest instances. A `system / ExternalStringData` row that is mostly script source reads 📦 CODE LOADED (or bundle DUPLICATION) and is not a leak candidate. "Specialist next calls" names the tool built for each growing family (DOM listeners, detached DOM, promises, timers, React update queues, collections, animations and observers, bound functions) with its arguments filled in.',
       ],
       [
+        'memlab_growth_atlas',
+        'Every growing cluster in ONE markdown file (`analysis/growth_atlas.md`): growing classes grouped by the normalized retainer path their last-rung instances share, each cluster with bytes per cycle, classes, module, finding-index verdict and a ready retainer_trace call. Runs as a background job; for a long investigation, work down this file instead of tracing one candidate at a time.',
+      ],
+      [
         'memlab_growth_cohort',
         'Who holds the NEWEST instances — the tail of the id range IS the growth. Reports it next to the whole population, so a static collection masking an accumulating one is visible in one call. `group_by: "referrer+shape"` splits an `Object` cohort into (holder, record type) rows, with counts on a `baseline_path` rung.',
       ],

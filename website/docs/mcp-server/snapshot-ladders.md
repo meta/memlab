@@ -65,6 +65,15 @@ normalized. An append log is named apart: it needs a cap on its records, since
 its keys are only positions. Those rows are listed first among the ones that
 grew at every rung.
 
+`memlab_growth_atlas({run_dir})` writes every growing cluster of a round to
+one file, `analysis/growth_atlas.md`, as a background job. It runs the same
+per-class trend pass as `memlab_leak_report`, places each growing class at the
+retainer path most of its last-rung instances share, and merges the classes on
+one normalized path into a cluster. Each cluster lists its bytes per cycle, its
+classes, the source module, the finding-index verdict and a ready
+`memlab_retainer_trace` call. The reply is the top 10 clusters and the file's
+path.
+
 `memlab_leak_report` ends with **Specialist next calls**: for each growing
 family it names the tool built for it, with the arguments filled in for this
 ladder. Native `EventListener` rows go to `memlab_duplicate_subscriptions`,
