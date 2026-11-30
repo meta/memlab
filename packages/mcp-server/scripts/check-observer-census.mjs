@@ -244,6 +244,63 @@ test("observers in one JS array are labelled by the array's holder and group as 
   assert.equal(r.holder, 'closure var pending[]');
 });
 
+test('a `blink::` native and its unprefixed JS wrapper are one binding', () => {
+  all.length = 0;
+  const native = node('blink::ResizeObserver');
+  const wrapper = node('ResizeObserver', 'object');
+  link(wrapper, 'native', native, 'internal');
+  link(native, 1, wrapper);
+  link(node('Panel', 'object'), 'observer', wrapper, 'property');
+  const [r] = collectBindings(snapshotOf(all));
+  assert.equal(r.id, native.id);
+  assert.equal(r.holder, 'Panel.observer');
+});
+
+test("an observer's own callback scope is not its holder; another closure's is", () => {
+  all.length = 0;
+  const mo = binding('MutationObserver');
+  callback(mo, 'MutationObserver', 'onMutate');
+  const fn = all.find(n => n.type === 'closure' && n.name === 'onMutate');
+  const scope = link(
+    fn,
+    'context',
+    node('system / Context', 'hidden'),
+    'internal',
+  );
+  link(scope, 'mo', mo, 'context');
+  observedBy(mo, node('Detached <section>'));
+  const [self] = collectBindings(snapshotOf(all));
+  assert.equal(self.holder, 'browser only (MutationObserverRegistration)');
+
+  link(node('render', 'closure'), 'context', scope, 'internal');
+  const [shared] = collectBindings(snapshotOf(all));
+  assert.equal(shared.holder, 'closure var mo');
+});
+
+test('an own callback scope is a holder when something outside the binding keeps the callback', () => {
+  all.length = 0;
+  const mo = binding('MutationObserver');
+  callback(mo, 'MutationObserver', 'cb');
+  const fn = all.find(n => n.type === 'closure' && n.name === 'cb');
+  const scope = link(
+    fn,
+    'context',
+    node('system / Context', 'hidden'),
+    'internal',
+  );
+  link(scope, 'mo', mo, 'context');
+  link(scope, 'cb', fn, 'context');
+  const proto = link(fn, 'prototype', node('Object', 'object'), 'property');
+  link(proto, 'constructor', fn, 'property');
+  observedBy(mo, node('Detached <section>'));
+  const [self] = collectBindings(snapshotOf(all));
+  assert.equal(self.holder, 'browser only (MutationObserverRegistration)');
+
+  link(node('Window', 'object'), 'handler', fn, 'property');
+  const [kept] = collectBindings(snapshotOf(all));
+  assert.equal(kept.holder, 'closure var mo');
+});
+
 test('kind detection is by native Blink name', () => {
   const k = (name, type = 'native') => observerKindOf({name, type});
   assert.equal(k('CSSAnimation'), 'animation');

@@ -9,7 +9,7 @@
  */
 
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
-import type {IHeapNode, IHeapSnapshot} from '@memlab/core';
+import type {IHeapEdge, IHeapNode, IHeapSnapshot} from '@memlab/core';
 import {z} from 'zod';
 import {isDetachedElementName} from '../dom-names.js';
 import {getSnapshot} from '../heap-state.js';
@@ -73,6 +73,11 @@ const DOCUMENT = /^(?:HTML|XML)?Document$/;
 
 function bare(name: string): string {
   return name.replace(/^Detached\s+/, '');
+}
+
+/** The name a binding's halves and its JS wrapper share. */
+function bindingName(name: string): string {
+  return bare(name).replace(/^blink::/, '');
 }
 
 /** A DOM node (not a document, not a Blink record that hangs off one). */
@@ -161,7 +166,7 @@ export function partsOf(node: IHeapNode): IHeapNode[] {
   }
   for (const e of node.referrers) {
     const from = e.fromNode;
-    if (bare(from.name) !== bare(node.name)) continue;
+    if (bindingName(from.name) !== bindingName(node.name)) continue;
     if (from.type === 'native' || JS_TYPES.has(from.type)) {
       parts.set(from.id, from);
     }
@@ -209,6 +214,83 @@ export function callbackOf(node: IHeapNode): string | null {
     frontier = next;
   }
   return null;
+}
+
+type CallbackClosures = {
+  closures: Map<number, IHeapNode>;
+  /** The binding's parts and the natives between them and a callback. */
+  inside: Set<number>;
+};
+
+/** Closures the binding's natives reach through other natives: its callback. */
+function callbackClosures(parts: IHeapNode[]): CallbackClosures {
+  const closures = new Map<number, IHeapNode>();
+  let frontier = parts.filter(p => p.type === 'native');
+  const inside = new Set<number>(parts.map(p => p.id));
+  const seen = new Set<number>(frontier.map(p => p.id));
+  for (let depth = 0; depth < 3 && frontier.length > 0; depth++) {
+    const next: IHeapNode[] = [];
+    for (const n of frontier) {
+      for (const e of n.references) {
+        const to = e.toNode;
+        if (seen.has(to.id) || e.type === 'weak') continue;
+        seen.add(to.id);
+        if (to.type === 'closure') closures.set(to.id, to);
+        else if (to.type === 'native' && !isDomTarget(to)) {
+          inside.add(to.id);
+          next.push(to);
+        }
+      }
+    }
+    frontier = next;
+  }
+  return {closures, inside};
+}
+
+function strongReferrers(n: IHeapNode): IHeapEdge[] {
+  return n.referrers.filter(r => r.type !== 'weak' && r.type !== 'shortcut');
+}
+
+/**
+ * Held only by the binding, its scope `ctx`, or its own prototype's
+ * `constructor`: nothing outside the binding keeps the callback alive.
+ */
+function isHeldOnlyByBinding(
+  fn: IHeapNode,
+  ctx: IHeapNode,
+  inside: Set<number>,
+): boolean {
+  const prototypes = new Set<number>();
+  for (const e of fn.references) {
+    if (String(e.name_or_index) === 'prototype') prototypes.add(e.toNode.id);
+  }
+  return strongReferrers(fn).every(
+    r =>
+      r.fromNode.id === ctx.id ||
+      inside.has(r.fromNode.id) ||
+      (prototypes.has(r.fromNode.id) &&
+        String(r.name_or_index) === 'constructor'),
+  );
+}
+
+/**
+ * A scope only the binding's own callback holds (`const mo = new
+ * MutationObserver(() => mo.disconnect())`), while only the binding holds
+ * that callback: its variable is a cycle back to the binding, not a holder.
+ */
+function isOwnCallbackScope(
+  ctx: IHeapNode,
+  callbacks: CallbackClosures,
+): boolean {
+  if (callbacks.closures.size === 0) return false;
+  const holders = strongReferrers(ctx);
+  return (
+    holders.length > 0 &&
+    holders.every(r => {
+      const fn = callbacks.closures.get(r.fromNode.id);
+      return fn != null && isHeldOnlyByBinding(fn, ctx, callbacks.inside);
+    })
+  );
 }
 
 /** The Map or Set whose backing store `table` is, else null. */
@@ -271,6 +353,7 @@ export function holderOf(node: IHeapNode): string {
       if (!JS_TYPES.has(e.toNode.type)) own.add(e.toNode.id);
     }
   }
+  const callbacks = callbackClosures(parts);
   let member: string | null = null;
   let internal: string | null = null;
   let native: string | null = null;
@@ -280,7 +363,10 @@ export function holderOf(node: IHeapNode): string {
       continue;
     }
     const edge = String(e.name_or_index);
-    if (e.type === 'context') return `closure var ${edge}`;
+    if (e.type === 'context') {
+      if (isOwnCallbackScope(from, callbacks)) continue;
+      return `closure var ${edge}`;
+    }
     if (!JS_TYPES.has(from.type)) {
       if (from.type === 'native') native = native ?? bare(from.name);
       continue;
