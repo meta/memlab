@@ -14,6 +14,8 @@ import {getRegisteredTool, listToolNames} from '../tool-registry.js';
 import {errorResult, toolResult} from '../utils.js';
 import {runWithReadScope} from '../read-scope.js';
 import {translateAliases} from '../param-aliases.js';
+import {issueLines, unknownParamLine} from '../param-messages.js';
+import {unknownParamNames} from '../guardrail.js';
 
 interface StepResult {
   tool: string;
@@ -197,6 +199,11 @@ export function registerBatch(server: McpServer): void {
               ? `_Read ${translated.notes.join('; ')}._\n\n`
               : '';
           try {
+            // A direct call refuses an undeclared parameter; zod would strip it
+            // here, and the step would answer a different question.
+            const unknown =
+              entry.shape != null ? unknownParamNames(args, entry.shape) : [];
+            if (unknown.length > 0) throw new Error(unknownParamLine(unknown));
             // Apply the tool's own zod shape so `.default()` values are
             // materialized exactly as they are for a direct MCP call. Without
             // this a step that omits an optional gets `undefined` and a scan
@@ -211,12 +218,9 @@ export function registerBatch(server: McpServer): void {
             });
           } catch (err) {
             const detail =
-              err instanceof z.ZodError
-                ? err.issues
-                    .map(
-                      iss =>
-                        `${iss.path.join('.') || '(root)'}: ${iss.message}`,
-                    )
+              err instanceof z.ZodError && entry.shape != null
+                ? issueLines(err.issues, args, entry.shape)
+                    .map(l => l.replace(/^- /, ''))
                     .join('; ')
                 : err instanceof Error
                   ? err.message

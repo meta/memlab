@@ -17,6 +17,7 @@ import {
   selectedToolsets,
 } from '../toolsets.js';
 import {getRegisteredTool, listToolNames} from '../tool-registry.js';
+import {paramInfo} from '../param-messages.js';
 import {
   errorResult,
   formatNumber,
@@ -819,41 +820,10 @@ function renderToolSchema(name: string): string {
   }
   const rows: string[][] = [];
   for (const [key, raw] of Object.entries(entry.shape)) {
-    // zod keeps the useful bits on `_def`; read defensively because the shape
-    // is whatever the tool passed and this must never throw mid-report.
-    const def = (raw as {_def?: Record<string, unknown>})?._def ?? {};
-    const described =
-      typeof def.description === 'string' ? def.description : '';
-    let typeName = String(def.typeName ?? '').replace(/^Zod/, '') || '?';
-    let optional = false;
-    let dflt = '';
-    let cur: Record<string, unknown> = def;
-    for (let i = 0; i < 6; i++) {
-      const tn = String(cur.typeName ?? '');
-      if (tn === 'ZodOptional' || tn === 'ZodDefault') {
-        optional = true;
-        if (tn === 'ZodDefault' && typeof cur.defaultValue === 'function') {
-          try {
-            // `JSON.stringify(undefined)` is `undefined`, not a string, so a
-            // default factory that returns undefined would put the literal
-            // text "undefined" in the table instead of falling through to
-            // "optional".
-            dflt = JSON.stringify((cur.defaultValue as () => unknown)()) ?? '';
-          } catch {
-            dflt = '';
-          }
-        }
-        const inner = (cur.innerType as {_def?: Record<string, unknown>})?._def;
-        if (inner == null) break;
-        cur = inner;
-        typeName = String(cur.typeName ?? '').replace(/^Zod/, '') || typeName;
-      } else {
-        break;
-      }
-    }
+    const {type, optional, dflt, description: described} = paramInfo(raw);
     rows.push([
       `\`${key}\``,
-      typeName,
+      type.replace(/\|/g, ' / '),
       optional ? (dflt !== '' ? dflt : 'optional') : '**required**',
       described.length > 160 ? described.slice(0, 157) + '…' : described,
     ]);

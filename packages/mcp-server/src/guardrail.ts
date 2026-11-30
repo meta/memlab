@@ -46,6 +46,11 @@ import {errorResult, toolResult} from './utils.js';
 import {markdownToJson, terseText} from './terse-output.js';
 import {getRegisteredTool, recordToolHandler} from './tool-registry.js';
 import {translateAliases} from './param-aliases.js';
+import {
+  invalidParamMessage,
+  invalidParams,
+  unknownParamMessage,
+} from './param-messages.js';
 
 export {translateAliases};
 
@@ -70,7 +75,7 @@ type AnyFn = (...a: unknown[]) => unknown;
  * `timeout_ms` is universally accepted — the guardrail reads it off every call
  * whether or not a given tool declares it — so it is never reported.
  */
-function unknownParamNames(
+export function unknownParamNames(
   params: unknown,
   shape: Record<string, unknown>,
 ): Array<{key: string; suggestion: string | null}> {
@@ -212,6 +217,16 @@ function installUnknownParamRejection(server: McpServer): void {
               null,
             );
           }
+          // The SDK would reject these too, as a protocol error the client
+          // answers with the tool's whole input schema; a plain reply that
+          // names the parameter and its type is shorter and says more.
+          const issues = invalidParams(args, shape);
+          if (issues != null) {
+            return toolResult(
+              invalidParamMessage(req.params.name, issues, args, shape),
+              null,
+            );
+          }
           if (translated != null && translated.notes.length > 0) {
             const result = (await call(
               {...req, params: {...req.params, arguments: args}},
@@ -232,30 +247,6 @@ function installUnknownParamRejection(server: McpServer): void {
     };
     return origSet(schema, wrapped, ...rest);
   };
-}
-
-function unknownParamMessage(
-  name: string,
-  unknown: Array<{key: string; suggestion: string | null}>,
-  shape: Record<string, unknown>,
-): string {
-  const listed = unknown
-    .map(
-      u =>
-        `\`${u.key}\`` +
-        (u.suggestion != null ? ` (did you mean \`${u.suggestion}\`?)` : ''),
-    )
-    .join(', ');
-  return (
-    `⚠ \`${name}\` does not accept ${listed}.\n\n` +
-    'Refusing rather than ignoring it: an unknown parameter used to be dropped ' +
-    'silently, so a filter that did not apply produced a plausible, ' +
-    'confidently-formatted answer to a DIFFERENT question than the one asked.\n\n' +
-    `Accepted parameters: ${Object.keys(shape)
-      .sort()
-      .map(k => `\`${k}\``)
-      .join(', ')}.`
-  );
 }
 
 /** Explanatory paragraphs shorter than this are never touched. */

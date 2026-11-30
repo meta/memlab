@@ -251,6 +251,36 @@ test('a direct call reads the aliases and says so', async () => {
   assert.match(textOf(r), /got \[42\]/);
 });
 
+test('a batch step with an unknown parameter is refused, not stripped', async () => {
+  const {server, call} = fakeServer();
+  const {registerBatch} = await load('tools/batch.js');
+  registerBatch(server);
+  let ran = 0;
+  server.tool(
+    'memlab_fake_listing',
+    'fake',
+    {limit: z.number().optional(), title: z.string().optional()},
+    async () => {
+      ran++;
+      return toolResult('listed', null);
+    },
+  );
+  const r = await call('memlab_batch', {
+    steps: [{tool: 'memlab_fake_listing', args: {limitt: 3}}],
+  });
+  const text = textOf(r);
+  assert.match(
+    text,
+    /step 1 `memlab_fake_listing` — does not accept `limitt` \(did you mean `limit`\?\)/,
+  );
+  assert.match(text, /nothing was run/);
+  assert.equal(ran, 0);
+  await call('memlab_batch', {
+    steps: [{tool: 'memlab_fake_listing', args: {limit: 3}}],
+  });
+  assert.equal(ran, 1);
+});
+
 test('job_status wait_ms over the cap is clamped, not refused', async () => {
   const {server, call} = fakeServer();
   const {registerJobs, MAX_STATUS_WAIT_MS} = await load('tools/jobs.js');
@@ -339,4 +369,132 @@ test('finding_index replies carry no snapshot header', async () => {
     if (before == null) delete process.env.MEMLAB_FINDINGS_INDEX;
     else process.env.MEMLAB_FINDINGS_INDEX = before;
   }
+});
+
+const pm = await load('param-messages.js');
+
+function bigShape() {
+  const shape = {node_id: z.number()};
+  for (let i = 0; i < 24; i++) {
+    shape[`option_${i}`] =
+      i % 3 === 0
+        ? z.boolean().optional().default(false)
+        : i % 3 === 1
+          ? z.array(z.string()).optional()
+          : z
+              .number()
+              .int()
+              .optional()
+              .describe('a long description '.repeat(9));
+  }
+  return shape;
+}
+
+test('an unknown-param refusal lists names and types, not a schema', () => {
+  hs.resetEmittedNotes();
+  const shape = bigShape();
+  const first = pm.unknownParamMessage(
+    'memlab_fake',
+    [{key: 'nodeid', suggestion: 'node_id'}],
+    shape,
+  );
+  assert.match(
+    first,
+    /^⚠ `memlab_fake` does not accept `nodeid` \(did you mean `node_id`\?\)\./,
+  );
+  assert.match(
+    first,
+    /Parameters \(\* required\): `node_id`\*: number, `option_0`: boolean, `option_1`: string\[\]/,
+  );
+  assert.match(first, /Refused rather than ignored/);
+  assert.doesNotMatch(first, /a long description/);
+  const second = pm.unknownParamMessage(
+    'memlab_fake',
+    [{key: 'nodeid', suggestion: 'node_id'}],
+    shape,
+  );
+  assert.doesNotMatch(second, /Refused rather than ignored/);
+  assert.ok(second.length < 700, `${second.length} chars`);
+});
+
+test('an invalid value names the parameter, what it got and what it takes', () => {
+  const shape = {
+    kind: z
+      .enum([
+        'retainer-path',
+        'update-queue',
+        'collection',
+        'probe',
+        'optimization',
+      ])
+      .optional(),
+    node_id: z.number(),
+    rungs: z.array(z.number().int()).optional(),
+    limit: z.number().int().min(1).optional(),
+  };
+  const args = {kind: 'dev_only', rungs: [0, 'settle'], limit: 0};
+  const issues = pm.invalidParams(args, shape);
+  const msg = pm.invalidParamMessage('memlab_fake', issues, args, shape);
+  assert.match(msg, /4 parameters not valid; nothing ran/);
+  assert.match(
+    msg,
+    /- `kind`: got "dev_only"; expected one of retainer-path \| update-queue \| collection \| probe \| optimization/,
+  );
+  assert.match(msg, /- `node_id`: is required \(number\)/);
+  assert.match(msg, /- `rungs\[1\]`: got "settle"; expected number/);
+  assert.match(msg, /- `limit`: got 0; at least 1/);
+  assert.equal(pm.invalidParams({node_id: 1}, shape), null);
+});
+
+test('exclusive and exact bounds, and a long enum given the wrong type', () => {
+  const shape = {
+    limit: z.number().positive().optional(),
+    top: z.number().lt(10).optional(),
+    pair: z.array(z.number()).length(2).optional(),
+    kind: z.enum(['x'.repeat(30), 'y'.repeat(30)]).optional(),
+  };
+  const args = {limit: 0, top: 10, pair: [1], kind: 1};
+  const msg = pm.invalidParamMessage(
+    'memlab_fake',
+    pm.invalidParams(args, shape),
+    args,
+    shape,
+  );
+  assert.match(msg, /- `limit`: got 0; more than 0/);
+  assert.match(msg, /- `top`: got 10; less than 10/);
+  assert.match(msg, /- `pair`: got \[1\]; length exactly 2/);
+  assert.match(msg, /- `kind`: got 1; expected one of x+ \| y+/);
+});
+
+test('an invalid value is refused before the SDK, as a plain reply', async () => {
+  withResident();
+  const {server, call} = fakeServer();
+  let ran = false;
+  server.tool(
+    'memlab_fake_enum',
+    'fake',
+    {kind: z.enum(['a', 'b']).optional(), n: z.number().optional().default(3)},
+    async args => {
+      ran = true;
+      return toolResult(`n=${args.n}`, null);
+    },
+  );
+  const r = await call('memlab_fake_enum', {kind: 'c'});
+  assert.equal(ran, false);
+  assert.notEqual(r.isError, true);
+  assert.match(textOf(r), /- `kind`: got "c"; expected one of a \| b/);
+  assert.doesNotMatch(textOf(r), /> Snapshot:/);
+  // A valid call still gets the SDK's defaults, applied once.
+  assert.match(textOf(await call('memlab_fake_enum', {kind: 'a'})), /n=3/);
+});
+
+test('short types read through optional, default, arrays, enums and unions', () => {
+  assert.equal(pm.shortType(z.string().optional()), 'string');
+  assert.equal(pm.shortType(z.array(z.number()).default([])), 'number[]');
+  assert.equal(pm.shortType(z.enum(['first', 'last'])), 'first|last');
+  assert.equal(
+    pm.shortType(z.array(z.union([z.number(), z.string()]))),
+    '(number|string)[]',
+  );
+  assert.equal(pm.shortType(z.enum(['x'.repeat(30), 'y'.repeat(30)])), 'enum');
 });

@@ -94,6 +94,12 @@ These conventions hold across the tools:
   ambiguous, such as an alias and the name it means given different values.
   A budget past its maximum, such as `wait_ms` or `limit`, is read as the
   maximum, with a note.
+- **Short refusals.** A refusal is a plain reply, not a protocol error. It
+  names the parameter first, with a "did you mean", then lists the tool's
+  parameters with their types (`*` marks the required ones). A value the
+  schema rejects is checked before the call runs and gets one line per
+  problem, such as `` `kind`: got "dev_only"; expected one of retainer-path |
+  update-queue | … ``, instead of the client's dump of the whole input schema.
 - **Snapshot header.** A reply starts with `> Snapshot: …` only when the call
   read that snapshot. A refusal, and a tool that reads no snapshot (such as
   `memlab_finding_index`), prints none.
