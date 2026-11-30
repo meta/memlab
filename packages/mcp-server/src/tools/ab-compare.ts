@@ -51,7 +51,19 @@ export interface Arm {
   value: unknown;
   paths: string[];
   cycles: number[];
+  /** The runner's post-GC JS heap at each rung, in MB, where recorded. */
+  postGcMb?: Array<number | null>;
+  /** Rungs the runner saw a new isolate at (a reload it detected). */
+  restarted?: boolean[];
 }
+
+type RunRung = {
+  index: number;
+  path: string;
+  cycles: number;
+  post_gc_heap_mb?: unknown;
+  isolate_restarted?: unknown;
+};
 
 export function readArms(runDir: string): Arm[] {
   const raw = JSON.parse(
@@ -61,7 +73,7 @@ export function readArms(runDir: string): Arm[] {
       string,
       {prop?: string; value?: unknown; rungs?: number[]} | undefined
     >;
-    rungs?: Array<{index: number; path: string; cycles: number}>;
+    rungs?: Array<RunRung>;
   };
   const ab = raw.ab;
   if (ab == null || ab.off == null || ab.on == null) {
@@ -76,15 +88,17 @@ export function readArms(runDir: string): Arm[] {
     const arm = ab[name] ?? {};
     const rungs = (arm.rungs ?? [])
       .map(i => byIndex.get(i))
-      .filter(
-        (r): r is {index: number; path: string; cycles: number} => r != null,
-      );
+      .filter((r): r is RunRung => r != null);
     return {
       name,
       prop: arm.prop ?? null,
       value: arm.value,
       paths: rungs.map(r => r.path),
       cycles: rungs.map(r => r.cycles),
+      postGcMb: rungs.map(r =>
+        typeof r.post_gc_heap_mb === 'number' ? r.post_gc_heap_mb : null,
+      ),
+      restarted: rungs.map(r => r.isolate_restarted === true),
     };
   });
 }
@@ -204,20 +218,95 @@ function signed(x: number): string {
   return `${x >= 0 ? '+' : ''}${x.toFixed(3)}`;
 }
 
+/** A post-GC step this large across an arm's first interval is a reload. */
+const RELOAD_STEP = 0.05;
+
+function median(xs: number[]): number {
+  const s = [...xs].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 === 1 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
 /**
- * How many leading rungs of each arm the fit leaves out. Explicit wins; by
- * default one, when every arm keeps at least three rungs (two intervals) after
- * it, because each arm starts on a freshly loaded page.
+ * Why an arm's first interval is not a per-cycle rate, or null: the runner
+ * saw a new isolate at its second rung, the post-GC heap stepped by more than
+ * 5% (the page load before the arm is still settling), the step goes against
+ * every later interval, or the arm is long enough (4+ rungs) that its first
+ * interval is warm-up by default.
+ */
+export function firstIntervalBreak(arm: {
+  cycles: number[];
+  postGcMb?: Array<number | null>;
+  restarted?: boolean[];
+}): string | null {
+  if (arm.cycles.length < 2) return null;
+  if (arm.restarted?.[1] === true) {
+    return 'a new isolate at its second rung (a reload)';
+  }
+  const mb = arm.postGcMb ?? [];
+  const [a, b] = [mb[0], mb[1]];
+  if (a != null && b != null && a > 0) {
+    const step = (b - a) / a;
+    const pct = `${step >= 0 ? '+' : '−'}${Math.abs(step * 100).toFixed(1)}%`;
+    const shown = `post-GC ${a.toFixed(1)} → ${b.toFixed(1)} MB, ${pct}`;
+    if (Math.abs(step) > RELOAD_STEP) {
+      return `${shown}: the page load before the arm was still settling`;
+    }
+    const rest: number[] = [];
+    for (let i = 2; i < mb.length; i++) {
+      const [p, q] = [mb[i - 1], mb[i]];
+      if (p != null && q != null) rest.push(q - p);
+    }
+    if (
+      rest.length > 0 &&
+      Math.abs(step) > 0.01 &&
+      Math.sign(b - a) !== Math.sign(median(rest)) &&
+      median(rest) !== 0
+    ) {
+      return `${shown}, against every later interval`;
+    }
+  }
+  return arm.cycles.length >= 4 ? 'warm-up after the page load' : null;
+}
+
+export interface SkipPlan {
+  /** Leading rungs left out of each arm's fit, in arm order. */
+  skips: number[];
+  /** Why, per arm, or null when nothing was left out and nothing needs saying. */
+  reasons: Array<string | null>;
+}
+
+/**
+ * How many leading rungs of each arm the fit leaves out. An explicit
+ * `skip_intervals` applies to every arm, as far as each keeps two rungs. By
+ * default one rung, in every arm that keeps at least two after it, as soon as
+ * ANY arm's first interval is not a rate (`firstIntervalBreak`): the arms are
+ * then fitted over matching windows. An arm too short to skip one says so.
  */
 export function resolveSkip(
   requested: number | undefined,
-  arms: ReadonlyArray<{cycles: number[]}>,
-): number {
+  arms: ReadonlyArray<Parameters<typeof firstIntervalBreak>[0]>,
+): SkipPlan {
   if (requested != null) {
-    const most = Math.min(...arms.map(a => a.cycles.length)) - 2;
-    return Math.max(0, Math.min(requested, most));
+    const skips = arms.map(a =>
+      Math.max(0, Math.min(requested, a.cycles.length - 2)),
+    );
+    return {
+      skips,
+      reasons: skips.map(n => (n > 0 ? '`skip_intervals`' : null)),
+    };
   }
-  return arms.every(a => a.cycles.length - 1 >= 3) ? 1 : 0;
+  const why = arms.map(firstIntervalBreak);
+  const any = why.some(w => w != null);
+  const skips = arms.map(a => (any && a.cycles.length >= 3 ? 1 : 0));
+  const reasons = arms.map((a, i) =>
+    skips[i] > 0
+      ? (why[i] ?? 'to match the other arm’s window')
+      : any
+        ? `kept: ${a.cycles.length} rung(s) leave no room to skip one${why[i] != null ? ` (${why[i]})` : ''}`
+        : null,
+  );
+  return {skips, reasons};
 }
 
 /** Say so when leaving out the warm-up changed the call. */
@@ -301,7 +390,7 @@ const AB_COMPARE_SCHEMA = {
     .min(0)
     .optional()
     .describe(
-      'Leading rungs of EACH arm to leave out of the fit. Each arm starts on a freshly loaded page, so its first interval mixes warm-up (first mounts, lazy modules, caches filling) with the per-cycle rate; on a fix-ON arm that warm-up alone has read as a REGRESSION. Default: 1 when every arm keeps at least 3 rungs after skipping, else 0. The table shows the all-rung rate beside the steady one, and the verdict uses the steady rate.',
+      'Leading rungs of EACH arm to leave out of the fit. Each arm starts on a freshly loaded page, so its first interval mixes warm-up (first mounts, lazy modules, caches filling) with the per-cycle rate; on a fix-ON arm that warm-up alone has read as a REGRESSION. Default: 1 in every arm that keeps at least 2 rungs after it, as soon as any arm’s first interval is not a rate — run.json shows a new isolate at its second rung, its post-GC heap steps by more than 5% or against every later interval, or it has 4+ rungs — and the header says what was left out and why. An explicit value applies to every arm. The table shows the all-rung rate beside the steady one, and the verdict uses the steady rate.',
     ),
   totals: z
     .boolean()
@@ -539,13 +628,21 @@ export async function abCompare({
           (values.get(arm.name)?.get(name) ?? []).some(v => v != null),
         ),
     );
-    const skip = resolveSkip(skip_intervals, arms);
-    const steady = <T>(xs: T[]): T[] => xs.slice(skip);
+    const plan = resolveSkip(skip_intervals, arms);
+    const skipOf = (name: string) =>
+      plan.skips[arms.findIndex(a => a.name === name)] ?? 0;
+    const skip = Math.max(...plan.skips);
+    const steadyOf =
+      (name: string) =>
+      <T>(xs: T[]): T[] =>
+        xs.slice(skipOf(name));
+    const offSteady = steadyOf('off');
+    const onSteady = steadyOf('on');
     const rows = shown.map(name => {
       const offYs = values.get('off')?.get(name) ?? [];
       const onYs = values.get('on')?.get(name) ?? [];
-      const offFit = rateOf(steady(off.cycles), steady(offYs));
-      const onFit = rateOf(steady(on.cycles), steady(onYs));
+      const offFit = rateOf(offSteady(off.cycles), offSteady(offYs));
+      const onFit = rateOf(onSteady(on.cycles), onSteady(onYs));
       const offAll = rateOf(off.cycles, offYs);
       const onAll = rateOf(on.cycles, onYs);
       const peak = (ys: Array<number | null>): number | null => {
@@ -555,15 +652,18 @@ export async function abCompare({
       // The cap gate follows the fit: a warm-up rung over the cap must
       // not let a steady state that never reaches it be judged.
       const offMax = peak(offYs);
-      const offSteadyMax = peak(steady(offYs));
+      const offSteadyMax = peak(offSteady(offYs));
       const fmt = (
         f: ReturnType<typeof rateOf>,
         all: ReturnType<typeof rateOf>,
+        skipped: number,
       ) =>
         f == null
           ? '—'
           : `${signed(f.slope)} (r² ${f.r2.toFixed(2)})` +
-            (skip > 0 && all != null ? `; all rungs ${signed(all.slope)}` : '');
+            (skipped > 0 && all != null
+              ? `; all rungs ${signed(all.slope)}`
+              : '');
       const ratio =
         offFit != null && onFit != null && Math.abs(offFit.slope) > 1e-9
           ? (onFit.slope / offFit.slope).toFixed(2)
@@ -573,7 +673,7 @@ export async function abCompare({
         onFit?.slope ?? null,
         offSteadyMax,
         caps.get(name),
-        offGrowth(steady(off.cycles), steady(offYs)),
+        offGrowth(offSteady(off.cycles), offSteady(offYs)),
       );
       const allVerdict =
         skip > 0
@@ -587,13 +687,15 @@ export async function abCompare({
           : verdict;
       const off2Ys = off2 != null ? (values.get('off2')?.get(name) ?? []) : [];
       const off2Fit =
-        off2 != null ? rateOf(steady(off2.cycles), steady(off2Ys)) : null;
+        off2 != null
+          ? rateOf(steadyOf('off2')(off2.cycles), steadyOf('off2')(off2Ys))
+          : null;
       return [
         name,
         offYs.map(v => (v == null ? '—' : formatNumber(v))).join(' → '),
-        fmt(offFit, offAll),
+        fmt(offFit, offAll, skipOf('off')),
         onYs.map(v => (v == null ? '—' : formatNumber(v))).join(' → '),
-        fmt(onFit, onAll),
+        fmt(onFit, onAll, skipOf('on')),
         ...(off2 != null
           ? [
               off2Fit == null
@@ -626,8 +728,17 @@ export async function abCompare({
           : '') +
         ' Each arm is fitted against its own cycles' +
         (skip > 0
-          ? `, leaving out its first ${skip === 1 ? 'rung' : `${skip} rungs`} (warm-up after the page load; \`skip_intervals: 0\` fits every rung).`
+          ? ', leaving out what follows the page load (`skip_intervals: 0` fits every rung):'
           : '.'),
+      ...arms.flatMap((a, i) => {
+        const why = plan.reasons[i];
+        if (why == null) return [];
+        const n = plan.skips[i];
+        const label = a.name === 'off2' ? 'OFF again' : a.name.toUpperCase();
+        return n > 0
+          ? [`- ${label}: left out c${a.cycles[0]}→c${a.cycles[n]} (${why}).`]
+          : [`- ${label}: ${why}.`];
+      }),
       '',
       ...(picked != null
         ? [
@@ -671,7 +782,7 @@ export async function abCompare({
 export function registerAbCompare(server: McpServer): void {
   server.tool(
     'memlab_ab_compare',
-    "Judge an A/B round (`hunt_runner --ab`) in one call: run the same probes on the OFF arm and the ON arm, fit each arm against its own cycles, and print one table with per-cycle rates, the ON/OFF ratio and a verdict per metric — FIX EFFECTIVE / PARTIAL / NO EFFECT / CANNOT JUDGE. Each arm's heap total is a row too, production-only beside raw, so a dev-only resize in one arm is not read as that arm growing more; so is the native memory JS pins (`memlab_native_pin_cost`), which no heap total includes, and the runner's `measureUserAgentSpecificMemory` when it recorded one. Each arm's first rung is left out of its fit by default (`skip_intervals`), because an arm starts on a freshly loaded page and that warm-up is not a per-cycle rate. " +
+    "Judge an A/B round (`hunt_runner --ab`) in one call: run the same probes on the OFF arm and the ON arm, fit each arm against its own cycles, and print one table with per-cycle rates, the ON/OFF ratio and a verdict per metric — FIX EFFECTIVE / PARTIAL / NO EFFECT / CANNOT JUDGE. Each arm's heap total is a row too, production-only beside raw, so a dev-only resize in one arm is not read as that arm growing more; so is the native memory JS pins (`memlab_native_pin_cost`), which no heap total includes, and the runner's `measureUserAgentSpecificMemory` when it recorded one. Each arm's first interval is left out of its fit by default (`skip_intervals`) when the round shows the page load before an arm still settling (a post-GC step, a new isolate) or an arm has 4+ rungs, and the header names what was left out; that warm-up is not a per-cycle rate. " +
       'Reads the arms from run.json `ab`. Probes are `memlab_eval` code assigning a number to `result` (as in `memlab_ladder_probe`); `census` adds built-in `memlab_census` populations. Give a metric a `cap` when the fix bounds a population at a size: a round whose OFF arm never reached the cap cannot show the fix working, and is reported CANNOT JUDGE rather than NO EFFECT.',
     AB_COMPARE_SCHEMA,
     async args => abCompare(args),

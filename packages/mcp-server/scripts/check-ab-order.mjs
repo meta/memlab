@@ -10,7 +10,7 @@
 
 /**
  * Unit tests for OFF → ON → OFF rounds (tools/ab-compare.ts `readArms`,
- * `abaNote`; run-manifest.ts `settleRungForSegment`), and for the battery on
+ * `abaNote`, the per-arm warm-up skip `resolveSkip`; run-manifest.ts `settleRungForSegment`), and for the battery on
  * split rounds (tools/analysis-battery.ts `batterySegment`, `batteryRungs`,
  * `segmentPlan`).
  *
@@ -33,7 +33,7 @@ if (!fs.existsSync(path.join(dist, 'tools', 'ab-compare.js'))) {
   );
   process.exit(1);
 }
-const {readArms, abaNote} = await import(
+const {readArms, abaNote, resolveSkip, firstIntervalBreak} = await import(
   pathToFileURL(path.join(dist, 'tools', 'ab-compare.js')).href
 );
 const {loadRunManifest, ladderSegments, settleRungForSegment} = await import(
@@ -201,4 +201,74 @@ test('a split round deep-dives the last rung of its chosen segment', () => {
   );
   const whole = batteryRungs(m, null);
   assert.equal(path.basename(whole.finalRung), 'rung_4.heapsnapshot');
+});
+
+const arm = (cycles, postGcMb, restarted) => ({cycles, postGcMb, restarted});
+
+test('a reload drop in a 3-rung arm skips the first interval in both arms', () => {
+  // The round that motivated it: OFF c0/c25/c40 fell 7.1% after the page
+  // load, and the old every-arm-has-4-rungs rule skipped nothing.
+  const off = arm([0, 25, 40], [259.8, 241.4, 243.0]);
+  const on = arm([40, 59, 71, 80], [250, 252, 254, 256]);
+  const plan = resolveSkip(undefined, [off, on]);
+  assert.deepEqual(plan.skips, [1, 1]);
+  assert.match(plan.reasons[0], /post-GC 259\.8 → 241\.4 MB, −7\.1%/);
+  assert.match(plan.reasons[1], /warm-up after the page load/);
+});
+
+test('flat 3-rung arms keep every rung', () => {
+  const plan = resolveSkip(undefined, [
+    arm([0, 20, 40], [200, 201, 202]),
+    arm([40, 60, 80], [202, 203, 204]),
+  ]);
+  assert.deepEqual(plan.skips, [0, 0]);
+  assert.deepEqual(plan.reasons, [null, null]);
+});
+
+test('a new isolate, or a step against the later intervals, is a break', () => {
+  assert.match(
+    firstIntervalBreak(arm([0, 20, 40], [200, 201, 202], [false, true, false])),
+    /new isolate/,
+  );
+  assert.match(
+    firstIntervalBreak(arm([0, 20, 40, 60].slice(0, 3), [200, 196, 198])),
+    /against every later interval/,
+  );
+  assert.equal(firstIntervalBreak(arm([0, 20, 40], [200, 202, 204])), null);
+});
+
+test('an arm too short to skip keeps its rungs and says so; the other still skips', () => {
+  const plan = resolveSkip(undefined, [
+    arm([0, 25], [259.8, 241.4]),
+    arm([25, 40, 59, 71], [241, 243, 245, 247]),
+  ]);
+  assert.deepEqual(plan.skips, [0, 1]);
+  assert.match(plan.reasons[0], /^kept: 2 rung\(s\) leave no room/);
+});
+
+test('an explicit skip_intervals applies per arm, as far as each keeps two rungs', () => {
+  const plan = resolveSkip(2, [arm([0, 25, 40]), arm([40, 59, 71, 80])]);
+  assert.deepEqual(plan.skips, [1, 2]);
+  assert.deepEqual(resolveSkip(0, [arm([0, 1, 2, 3])]).skips, [0]);
+});
+
+test('readArms carries post-GC MB and isolate restarts from run.json', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-skip-'));
+  const rungs = [0, 25, 40, 40, 59].map((c, i) => ({
+    index: i,
+    path: path.join(dir, `rung_0${i}_c${c}.heapsnapshot`),
+    cycles: c,
+    post_gc_heap_mb: 240 + i,
+    isolate_restarted: i === 3,
+  }));
+  fs.writeFileSync(
+    path.join(dir, 'run.json'),
+    JSON.stringify({
+      rungs,
+      ab: {off: {rungs: [0, 1, 2]}, on: {rungs: [3, 4]}},
+    }),
+  );
+  const [off, on] = readArms(dir);
+  assert.deepEqual(off.postGcMb, [240, 241, 242]);
+  assert.deepEqual(on.restarted, [true, false]);
 });

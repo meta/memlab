@@ -156,9 +156,16 @@ for `setState` calls that change nothing removes), and for `files`, `blobs`
 and `blob_urls`.
 
 Each arm starts on a freshly loaded page, so `memlab_ab_compare` leaves out
-each arm's first rung by default (`skip_intervals`) and prints the rate over
-all rungs beside it. When leaving out that warm-up changes the verdict, the
-verdict says so.
+each arm's first interval by default (`skip_intervals`) when the round shows
+that page load still settling in any arm: a new isolate at the arm's second
+rung, a post-GC heap step of more than 5% (or one against every later
+interval), or an arm of 4 or more rungs. It then skips one rung in every arm
+that keeps at least two after it, so the arms are fitted over matching
+windows, and the header says per arm what it left out and why, for example
+"OFF: left out c0→c25 (post-GC 259.8 → 241.4 MB, −7.1%: the page load before
+the arm was still settling)". The table prints the rate over all rungs
+beside the steady one, and when leaving out that warm-up changes the verdict,
+the verdict says so.
 
 To measure your own probes on both arms, call `memlab_ladder_probe` once with
 `segment: "all"`. On an A/B round it measures every arm in one pass, fits each
