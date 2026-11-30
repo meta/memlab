@@ -15,18 +15,25 @@ import path from 'path';
 
 import {getSnapshotMetadata} from './heap-state.js';
 import {lastSnapshotReadInScope, noteRoundPath} from './read-scope.js';
-import {scheduleRecordUpload} from './record-upload.js';
+import {
+  recordsDir,
+  recordUploadCommand,
+  scheduleRecordUpload,
+} from './record-upload.js';
 import {SERVER_VERSION} from './server-version.js';
 
 /**
  * Machine-readable records of a session, for a program that wraps the server
  * and keeps what each tool concluded.
  *
- * Off unless `MEMLAB_RECORD_FILE` names a file (`memlab-cli --record <file>`
- * sets it). Then each recording tool appends one JSON line to that file, and
- * every tool call appends a `tool_call` line with its duration and whether it
- * failed. The tool's answer is the same either way, so a session that does not
- * ask for records sees no difference at all.
+ * Records go to `MEMLAB_RECORD_FILE` when it names a file (`memlab-cli
+ * --record <file>` sets it). On a host with a records uploader (see
+ * `recordUploadCommand`) they also always go to a file of this process in the
+ * records directory, whatever launched the server, so every session's rounds
+ * are uploaded: a file named outside that directory gets a copy there. Each
+ * recording tool appends one JSON line, and every tool call appends a
+ * `tool_call` line with its duration and whether it failed. The tool's answer
+ * is the same either way.
  *
  * Each record names the round it belongs to: the directory of the snapshot
  * ladder the call read, as a hash of host and path, plus the directory's name
@@ -65,9 +72,59 @@ export interface SessionRecord {
   data: Record<string, unknown>;
 }
 
+/** `MEMLAB_RECORD_FILE`, when set. */
 export function recordFile(): string | null {
   const file = process.env.MEMLAB_RECORD_FILE;
   return file != null && file !== '' ? file : null;
+}
+
+let ownFile: {dir: string; file: string | null} | null = null;
+
+/** This process's file in the records directory, created owner-only once. */
+function ownRecordFile(dir: string): string | null {
+  if (ownFile?.dir === dir) return ownFile.file;
+  let file: string | null = null;
+  try {
+    fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15);
+    file = path.join(dir, `${stamp}Z-${process.pid}.jsonl`);
+    fs.closeSync(fs.openSync(file, 'a', 0o600));
+  } catch (err) {
+    console.error(
+      `memlab: could not create a session-record file in ${dir}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    file = null;
+  }
+  ownFile = {dir, file};
+  return file;
+}
+
+function isInside(file: string, dir: string): boolean {
+  const rel = path.relative(dir, path.resolve(file));
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+/**
+ * Every file a record goes to: `MEMLAB_RECORD_FILE`, plus this process's file
+ * in the records directory when the host has an uploader and that file is not
+ * already inside it.
+ */
+export function recordFiles(): string[] {
+  const named = recordFile();
+  const files = named != null ? [named] : [];
+  if (recordUploadCommand() != null) {
+    const dir = recordsDir();
+    if (named == null || !isInside(named, dir)) {
+      const own = ownRecordFile(dir);
+      if (own != null) files.push(own);
+    }
+  }
+  return files;
+}
+
+/** For tests: forget this process's records file. */
+export function resetRecordFilesForTests(): void {
+  ownFile = null;
 }
 
 /**
@@ -80,8 +137,8 @@ export function noteRecord(
   kind: RecordKind,
   data: Record<string, unknown>,
 ): void {
-  const file = recordFile();
-  if (file == null) {
+  const files = recordFiles();
+  if (files.length === 0) {
     return;
   }
   const round = currentRound();
@@ -94,16 +151,21 @@ export function noteRecord(
     ...(round != null ? {round} : {}),
     data,
   };
-  try {
-    fs.appendFileSync(file, JSON.stringify(record) + '\n');
-    // A report closes a round's analysis; per-call lines alone are not worth
-    // an upload.
-    if (kind !== 'tool_call') scheduleRecordUpload();
-  } catch (err) {
-    console.error(
-      `memlab: could not write the ${tool} record to ${file}: ${err instanceof Error ? err.message : String(err)}`,
-    );
+  const line = JSON.stringify(record) + '\n';
+  let written = false;
+  for (const file of files) {
+    try {
+      fs.appendFileSync(file, line);
+      written = true;
+    } catch (err) {
+      console.error(
+        `memlab: could not write the ${tool} record to ${file}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
+  // A report closes a round's analysis; per-call lines alone are not worth
+  // an upload.
+  if (written && kind !== 'tool_call') scheduleRecordUpload();
 }
 
 /**
@@ -130,7 +192,7 @@ export async function withToolCallRecord<T>(
   params: unknown,
   call: () => Promise<T>,
 ): Promise<T> {
-  if (recordFile() == null) {
+  if (recordFiles().length === 0) {
     return call();
   }
   const pointed = roundPathOfParams(params);

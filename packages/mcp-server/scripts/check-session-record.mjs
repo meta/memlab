@@ -9,7 +9,8 @@
  */
 
 /**
- * Unit tests for session records (`MEMLAB_RECORD_FILE`).
+ * Unit tests for session records (`MEMLAB_RECORD_FILE`, and the records
+ * directory on a host with an uploader).
  *
  *   npm run build-pkg && npm run test-units
  *
@@ -33,8 +34,13 @@ if (!fs.existsSync(path.join(dist, 'session-record.js'))) {
   process.exit(1);
 }
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
-const {RECORD_CONTRACT_VERSION, noteRecord, withToolCallRecord} =
-  await load('session-record.js');
+const {
+  RECORD_CONTRACT_VERSION,
+  noteRecord,
+  resetRecordFilesForTests,
+  withToolCallRecord,
+} = await load('session-record.js');
+const {resetRecordUploadForTests} = await load('record-upload.js');
 const {noteSnapshotRead, runWithReadScope} = await load('read-scope.js');
 const {SERVER_VERSION} = await load('server-version.js');
 const {registerRoundAudit} = await load('tools/round-audit.js');
@@ -64,6 +70,41 @@ async function callTool(register, input) {
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'session-record-'));
 
+// No real uploader in these tests: a `meta` on the PATH would make every test
+// session upload its records. The tests that need an uploader name a command.
+process.env.PATH = (process.env.PATH ?? '')
+  .split(path.delimiter)
+  .filter(dir => dir === '' || !fs.existsSync(path.join(dir, 'meta')))
+  .join(path.delimiter);
+delete process.env.MEMLAB_RECORD_UPLOAD_CMD;
+process.env.MEMLAB_RECORDS_DIR = tmp();
+
+/** Run `fn` on a host whose uploader is `true`, with records under `dir`. */
+async function withUploader(dir, fn) {
+  const saved = {
+    cmd: process.env.MEMLAB_RECORD_UPLOAD_CMD,
+    dir: process.env.MEMLAB_RECORDS_DIR,
+  };
+  process.env.MEMLAB_RECORD_UPLOAD_CMD = 'true';
+  process.env.MEMLAB_RECORDS_DIR = dir;
+  resetRecordFilesForTests();
+  try {
+    return await fn();
+  } finally {
+    resetRecordUploadForTests();
+    resetRecordFilesForTests();
+    if (saved.cmd == null) {
+      delete process.env.MEMLAB_RECORD_UPLOAD_CMD;
+    } else {
+      process.env.MEMLAB_RECORD_UPLOAD_CMD = saved.cmd;
+    }
+    process.env.MEMLAB_RECORDS_DIR = saved.dir;
+  }
+}
+
+const jsonlIn = dir =>
+  fs.readdirSync(dir).filter(name => name.endsWith('.jsonl'));
+
 function readRecords(file) {
   if (!fs.existsSync(file)) {
     return [];
@@ -90,6 +131,38 @@ function withRecordFile(file, fn) {
     }
   });
 }
+
+test('on a host with an uploader, records go to this process file in the records directory, whatever launched the server', async () => {
+  const dir = tmp();
+  await withUploader(dir, () =>
+    withRecordFile(null, () => noteRecord('t', 'leak_report', {a: 1})),
+  );
+  const files = jsonlIn(dir);
+  assert.equal(files.length, 1);
+  assert.match(files[0], /^\d{8}T\d{6}Z-\d+\.jsonl$/);
+  assert.equal(fs.statSync(path.join(dir, files[0])).mode & 0o777, 0o600);
+  const [record] = readRecords(path.join(dir, files[0]));
+  assert.equal(record.kind, 'leak_report');
+  assert.deepEqual(record.data, {a: 1});
+});
+
+test('a MEMLAB_RECORD_FILE outside the records directory gets a copy there; one inside gets the only copy', async () => {
+  const dir = tmp();
+  const outside = path.join(tmp(), 'gate.jsonl');
+  await withUploader(dir, () =>
+    withRecordFile(outside, () => noteRecord('t', 'round_audit', {v: 1})),
+  );
+  assert.equal(readRecords(outside).length, 1);
+  assert.equal(jsonlIn(dir).length, 1, 'a copy in the records directory');
+
+  const dir2 = tmp();
+  const inside = path.join(dir2, 'named.jsonl');
+  await withUploader(dir2, () =>
+    withRecordFile(inside, () => noteRecord('t', 'round_audit', {v: 2})),
+  );
+  assert.deepEqual(jsonlIn(dir2), ['named.jsonl']);
+  assert.equal(readRecords(inside).length, 1);
+});
 
 test('noteRecord writes nothing unless MEMLAB_RECORD_FILE is set', async () => {
   const dir = tmp();

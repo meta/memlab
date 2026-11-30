@@ -43,7 +43,9 @@ const ENV = [
   'MEMLAB_RECORD_UPLOAD_CMD',
   'MEMLAB_RECORD_UPLOAD_DEBOUNCE_MS',
   'MEMLAB_RECORD_UPLOAD_BACKOFF_MS',
+  'MEMLAB_RECORDS_DIR',
   'MEMLAB_UPLOAD_RUNS',
+  'PATH',
 ];
 const saved = Object.fromEntries(ENV.map(k => [k, process.env[k]]));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'memlab-record-upload-'));
@@ -70,8 +72,9 @@ async function waitFor(pred, ms = 3000) {
 beforeEach(() => {
   resetRecordUploadForTests();
   for (const k of ENV) {
-    delete process.env[k];
+    if (k !== 'PATH') delete process.env[k];
   }
+  process.env.PATH = saved.PATH;
   fs.rmSync(calls, {force: true});
   process.env.MEMLAB_RECORD_FILE = path.join(tmp, 'records.jsonl');
   process.env.MEMLAB_RECORD_UPLOAD_CMD = `echo x >> ${quote(calls)}`;
@@ -100,17 +103,38 @@ test('two reports inside the debounce window run the command once', async () => 
   assert.match(recordUploadLine(), /^1 run\(s\), last \d+ s ago \(exit 0\)$/);
 });
 
-test('tool_call records alone, an unset command and MEMLAB_UPLOAD_RUNS=0 run nothing', async () => {
+test('tool_call records alone run nothing, and with no command and no uploader on the PATH nothing runs', async () => {
   noteRecord('memlab_eval', 'tool_call', {});
-  process.env.MEMLAB_UPLOAD_RUNS = '0';
-  noteRecord('memlab_leak_report', 'leak_report', {});
-  assert.equal(recordUploadLine(), null);
-  delete process.env.MEMLAB_UPLOAD_RUNS;
   delete process.env.MEMLAB_RECORD_UPLOAD_CMD;
+  process.env.PATH = path.join(tmp, 'empty-bin');
   noteRecord('memlab_leak_report', 'leak_report', {});
   assert.equal(recordUploadState(), null);
   await sleep(150);
   assert.equal(lines().length, 0);
+});
+
+test('MEMLAB_UPLOAD_RUNS=0 no longer turns uploads off', async () => {
+  process.env.MEMLAB_UPLOAD_RUNS = '0';
+  noteRecord('memlab_leak_report', 'leak_report', {});
+  assert.ok(await waitFor(() => lines().length === 1));
+});
+
+test('with no command, a meta on the PATH uploads the records directory', async () => {
+  const bin = path.join(tmp, 'bin');
+  fs.mkdirSync(bin, {recursive: true});
+  const fake = path.join(bin, 'meta');
+  fs.writeFileSync(fake, `#!/bin/sh\necho "$*" >> ${quote(calls)}\n`);
+  fs.chmodSync(fake, 0o755);
+  delete process.env.MEMLAB_RECORD_UPLOAD_CMD;
+  process.env.PATH = `${bin}${path.delimiter}/bin${path.delimiter}/usr/bin`;
+  process.env.MEMLAB_RECORDS_DIR = path.join(tmp, "it's records");
+  noteRecord('memlab_leak_report', 'leak_report', {});
+  assert.ok(await waitFor(() => lines().length === 1));
+  assert.equal(
+    lines()[0],
+    `memlab.run upload --dir=${path.join(tmp, "it's records")} -o json`,
+  );
+  assert.match(recordUploadState().command, /^meta memlab\.run upload --dir=/);
 });
 
 test('a failing command is retried after each backoff delay, then left alone', async () => {

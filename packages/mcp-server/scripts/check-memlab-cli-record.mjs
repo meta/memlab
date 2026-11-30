@@ -35,9 +35,25 @@ if (!fs.existsSync(server)) {
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'cli-record-'));
 
-function runCli(args) {
-  const env = {...process.env, MEMLAB_MCP_SERVER: server};
+// No real uploader: a `meta` on the PATH would make the server child record
+// into, and upload, the real records directory.
+const PATH_WITHOUT_UPLOADER = (process.env.PATH ?? '')
+  .split(path.delimiter)
+  .filter(dir => dir === '' || !fs.existsSync(path.join(dir, 'meta')))
+  .join(path.delimiter);
+
+function runCli(args, extraEnv = {}) {
+  const env = {
+    ...process.env,
+    MEMLAB_MCP_SERVER: server,
+    PATH: PATH_WITHOUT_UPLOADER,
+    MEMLAB_RECORDS_DIR: tmp(),
+    ...extraEnv,
+  };
   delete env.MEMLAB_RECORD_FILE;
+  if (!('MEMLAB_RECORD_UPLOAD_CMD' in extraEnv)) {
+    delete env.MEMLAB_RECORD_UPLOAD_CMD;
+  }
   return spawnSync(process.execPath, [cli, ...args], {env, encoding: 'utf8'});
 }
 
@@ -140,4 +156,22 @@ test('--record is refused where it cannot work', () => {
   const late = runCli(['script', steps, '--record', file]);
   assert.equal(late.status, 1);
   assert.match(late.stderr, /--record must come right after the command/);
+});
+
+test('on a host with an uploader, the server records into the records directory without --record', () => {
+  const steps = roundScript();
+  const records = tmp();
+  const run = runCli(['script', '--json', steps], {
+    MEMLAB_RECORDS_DIR: records,
+    MEMLAB_RECORD_UPLOAD_CMD: 'true',
+  });
+  assert.equal(run.error, undefined);
+  const files = fs.readdirSync(records).filter(f => f.endsWith('.jsonl'));
+  assert.equal(files.length, 1, run.stderr);
+  const kinds = fs
+    .readFileSync(path.join(records, files[0]), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map(line => JSON.parse(line).kind);
+  assert.ok(kinds.includes('round_audit'), kinds.join(','));
 });

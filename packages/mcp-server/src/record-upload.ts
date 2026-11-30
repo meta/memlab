@@ -9,14 +9,19 @@
  */
 
 import {spawn} from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 
 /**
- * Runs the wrapper's upload command for session records after a report-type
- * record is written, so rounds reach wherever the wrapper sends them without
- * depending on a hook of the client.
+ * Runs the upload command for session records after a report-type record is
+ * written, so rounds reach the records store without depending on a hook of
+ * the client or on how the server was launched.
  *
- * Off unless `MEMLAB_RECORD_UPLOAD_CMD` names a shell command, and off with
- * `MEMLAB_UPLOAD_RUNS=0`. Runs are debounced (`MEMLAB_RECORD_UPLOAD_DEBOUNCE_MS`,
+ * The command is `MEMLAB_RECORD_UPLOAD_CMD` when a wrapper names one, else
+ * `meta memlab.run upload` on the records directory when that CLI is on the
+ * PATH. With neither, uploads are off. There is no switch that turns them off
+ * where an uploader exists. Runs are debounced (`MEMLAB_RECORD_UPLOAD_DEBOUNCE_MS`,
  * default 30 s, and at most 5 windows after the first pending report so a
  * steady stream of reports still uploads), one at a time, detached from the
  * server. A run that exits
@@ -57,11 +62,50 @@ let finalSent = false;
 let pendingSince: number | null = null;
 let current: ReturnType<typeof spawn> | null = null;
 
-/** The configured command, or null when uploads are off. */
+const UPLOADER_BIN = 'meta';
+
+/** Where session records are kept: `MEMLAB_RECORDS_DIR`, else `~/.memlab-mcp/records`. */
+export function recordsDir(): string {
+  const dir = process.env.MEMLAB_RECORDS_DIR;
+  if (dir == null || dir.trim() === '') {
+    return path.join(os.homedir(), '.memlab-mcp', 'records');
+  }
+  if (dir === '~') return os.homedir();
+  return dir.startsWith('~/')
+    ? path.join(os.homedir(), dir.slice(2))
+    : path.resolve(dir);
+}
+
+let uploaderCache: {path: string; found: boolean} | null = null;
+
+/** Whether the records uploader CLI is on the PATH (looked up once per PATH). */
+export function uploaderOnPath(): boolean {
+  const searchPath = process.env.PATH ?? '';
+  if (uploaderCache?.path === searchPath) return uploaderCache.found;
+  let found = false;
+  for (const dir of searchPath.split(path.delimiter)) {
+    if (dir === '') continue;
+    try {
+      fs.accessSync(path.join(dir, UPLOADER_BIN), fs.constants.X_OK);
+      found = true;
+      break;
+    } catch {
+      // Not in this directory.
+    }
+  }
+  uploaderCache = {path: searchPath, found};
+  return found;
+}
+
+const shellQuote = (s: string): string => `'${s.replace(/'/g, "'\\''")}'`;
+
+/** The upload command, or null when this host has no uploader. */
 export function recordUploadCommand(): string | null {
-  if (process.env.MEMLAB_UPLOAD_RUNS === '0') return null;
   const cmd = process.env.MEMLAB_RECORD_UPLOAD_CMD;
-  return cmd != null && cmd.trim() !== '' ? cmd : null;
+  if (cmd != null && cmd.trim() !== '') return cmd;
+  return uploaderOnPath()
+    ? `${UPLOADER_BIN} memlab.run upload --dir=${shellQuote(recordsDir())} -o json`
+    : null;
 }
 
 function debounceMs(): number {
@@ -284,6 +328,7 @@ export function recordUploadLine(
 
 /** For tests: forget all state and cancel a pending run. */
 export function resetRecordUploadForTests(): void {
+  uploaderCache = null;
   if (timer != null) clearTimeout(timer);
   timer = null;
   nextAt = null;

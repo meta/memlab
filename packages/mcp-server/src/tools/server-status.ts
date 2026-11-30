@@ -15,7 +15,7 @@ import {z} from 'zod';
 import {evictionSeq, perfSnapshot} from '../perf-stats.js';
 import {SERVER_VERSION} from '../server-version.js';
 import {fixStatusCommand, lastFixStatusOutcome} from '../fix-status.js';
-import {recordUploadLine} from '../record-upload.js';
+import {recordUploadCommand, recordUploadLine} from '../record-upload.js';
 import {uploadStatusLine} from '../upload-status.js';
 import {reaperEvents, reaperSettings} from '../memory-reaper.js';
 import {listSnapshots, getCurrentHandle} from '../heap-state.js';
@@ -175,11 +175,11 @@ export function registerServerStatus(server: McpServer): void {
         const uploads = uploadStatusLine();
         if (uploads != null) lines.push(`- Session-record uploads: ${uploads}`);
         const trigger = recordUploadLine();
-        if (trigger != null) {
-          lines.push(
-            `- Session-record upload trigger (\`MEMLAB_RECORD_UPLOAD_CMD\`): ${trigger}`,
-          );
-        }
+        lines.push(
+          trigger != null
+            ? `- Session-record upload trigger (\`${recordUploadCommand()}\`): ${trigger}`
+            : '- Session-record upload trigger: none. This host has no records uploader (`meta memlab.run upload`), so its rounds stay on disk until they are uploaded from a host that has one.',
+        );
         const perf = perfSnapshot();
         // The log keeps only the latest evictions; the sequence is the total.
         const evicted = evictionSeq();
