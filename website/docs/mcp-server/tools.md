@@ -100,6 +100,8 @@ These conventions hold across the tools:
   schema rejects is checked before the call runs and gets one line per
   problem, such as `` `kind`: got "dev_only"; expected one of retainer-path |
   update-queue | … ``, instead of the client's dump of the whole input schema.
+  Every refusal ends with the call that prints the full schema,
+  `memlab_tools({tool: "<name>", schema: true})`.
 - **Snapshot header.** A reply starts with `> Snapshot: …` only when the call
   read that snapshot. A refusal, and a tool that reads no snapshot (such as
   `memlab_finding_index`), prints none.

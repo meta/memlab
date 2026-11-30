@@ -14,7 +14,11 @@ import {getRegisteredTool, listToolNames} from '../tool-registry.js';
 import {errorResult, toolResult} from '../utils.js';
 import {runWithReadScope} from '../read-scope.js';
 import {translateAliases} from '../param-aliases.js';
-import {issueLines, unknownParamLine} from '../param-messages.js';
+import {
+  issueLines,
+  schemaPointer,
+  unknownParamLine,
+} from '../param-messages.js';
 import {unknownParamNames} from '../guardrail.js';
 
 interface StepResult {
@@ -183,6 +187,7 @@ export function registerBatch(server: McpServer): void {
         const planned: Array<{tool: string; parsed: unknown; note: string}> =
           [];
         const argErrors: string[] = [];
+        const refusedTools = new Set<string>();
         plan.forEach(({tool, args: given}, i) => {
           const entry = getRegisteredTool(tool);
           if (entry == null) return;
@@ -191,6 +196,7 @@ export function registerBatch(server: McpServer): void {
             entry.shape != null ? translateAliases(given, entry.shape) : null;
           if (translated != null && 'error' in translated) {
             argErrors.push(`step ${i + 1} \`${tool}\` — ${translated.error}`);
+            refusedTools.add(tool);
             return;
           }
           const args = translated?.args ?? given;
@@ -226,13 +232,15 @@ export function registerBatch(server: McpServer): void {
                   ? err.message
                   : String(err);
             argErrors.push(`step ${i + 1} \`${tool}\` — ${detail}`);
+            refusedTools.add(tool);
           }
         });
         if (argErrors.length > 0) {
           return errorResult(
             new Error(
               `${argErrors.length} step(s) have invalid arguments; nothing was run (the snapshot load is the expensive part of a batch, so the whole plan is checked first):\n` +
-                argErrors.map(e => `- ${e}`).join('\n'),
+                argErrors.map(e => `- ${e}`).join('\n') +
+                `\n\n${[...refusedTools].map(schemaPointer).join('\n')}`,
             ),
           );
         }

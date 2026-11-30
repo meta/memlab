@@ -49,6 +49,7 @@ import {translateAliases} from './param-aliases.js';
 import {
   invalidParamMessage,
   invalidParams,
+  schemaPointer,
   unknownParamMessage,
 } from './param-messages.js';
 
@@ -207,7 +208,10 @@ function installUnknownParamRejection(server: McpServer): void {
           const translated = translateAliases(req.params.arguments, shape);
           if (translated != null && 'error' in translated) {
             // A refusal read no snapshot, so it names none.
-            return toolResult(`⚠ ${translated.error}`, null);
+            return toolResult(
+              `⚠ ${translated.error}\n\n${schemaPointer(req.params.name)}`,
+              null,
+            );
           }
           const args = translated?.args ?? req.params.arguments;
           const unknown = unknownParamNames(args, shape);

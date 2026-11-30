@@ -140,9 +140,20 @@ export type UnknownParam = {key: string; suggestion: string | null};
 const RATIONALE =
   '_Refused rather than ignored: a dropped parameter answers a different question than the one asked, and the answer looks just as plausible._';
 
-/** The "Parameters (* required): …" block, and the rationale once a session. */
-function acceptedBlock(shape: Record<string, unknown>): string {
-  const lines = [`Parameters (* required): ${paramList(shape)}.`];
+/** Where a refused caller reads the tool's whole input schema. */
+export function schemaPointer(name: string): string {
+  const short = name.replace(/^memlab_/, '');
+  return `Full schema: \`memlab_tools({tool: "${short}", schema: true})\`.`;
+}
+
+/**
+ * The "Parameters (* required): …" block, the schema pointer, and the
+ * rationale once a session.
+ */
+function acceptedBlock(name: string, shape: Record<string, unknown>): string {
+  const lines = [
+    `Parameters (* required): ${paramList(shape)}.\n${schemaPointer(name)}`,
+  ];
   if (shouldEmitNote('unknown-param-rationale')) lines.push(RATIONALE);
   return lines.join('\n\n');
 }
@@ -156,7 +167,7 @@ export function unknownParamMessage(
   unknown: UnknownParam[],
   shape: Record<string, unknown>,
 ): string {
-  return `⚠ \`${name}\` ${unknownParamLine(unknown)}.\n\n${acceptedBlock(shape)}`;
+  return `⚠ \`${name}\` ${unknownParamLine(unknown)}.\n\n${acceptedBlock(name, shape)}`;
 }
 
 /** "does not accept `x` (did you mean `y`?), `z`", as a batch step reads it. */
@@ -261,7 +272,7 @@ export function invalidParamMessage(
   const lines = issueLines(issues, args, shape);
   return (
     `⚠ \`${name}\`: ${lines.length === 1 ? 'one parameter' : `${lines.length} parameters`} not valid; nothing ran.\n` +
-    lines.join('\n')
+    `${lines.join('\n')}\n\n${schemaPointer(name)}`
   );
 }
 

@@ -498,3 +498,28 @@ test('short types read through optional, default, arrays, enums and unions', () 
   );
   assert.equal(pm.shortType(z.enum(['x'.repeat(30), 'y'.repeat(30)])), 'enum');
 });
+
+test('every refusal points to the full schema in memlab_tools', async () => {
+  const {server, call} = fakeServer();
+  server.tool(
+    'memlab_fake_pointer',
+    'fake',
+    {kind: z.enum(['a', 'b']).optional(), node_ids: ids()},
+    async () => toolResult('ran', null),
+  );
+  const pointer =
+    /Full schema: `memlab_tools\(\{tool: "fake_pointer", schema: true\}\)`\./;
+  assert.match(textOf(await call('memlab_fake_pointer', {nope: 1})), pointer);
+  assert.match(textOf(await call('memlab_fake_pointer', {kind: 'c'})), pointer);
+  assert.match(
+    textOf(await call('memlab_fake_pointer', {node_id: 1, node_ids: [2]})),
+    pointer,
+  );
+  const {registerBatch} = await load('tools/batch.js');
+  registerBatch(server);
+  const r = await call('memlab_batch', {
+    steps: [{tool: 'memlab_fake_pointer', args: {kind: 'c'}}],
+  });
+  assert.match(textOf(r), /step 1 `memlab_fake_pointer` — `kind`: got "c"/);
+  assert.match(textOf(r), pointer);
+});
