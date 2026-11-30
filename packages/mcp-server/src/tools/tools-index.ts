@@ -336,7 +336,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_leak_report',
-        'The ladder verdict: per-class growth across an ordered set of snapshots; SATURATING (warm-up) and STEP+LINEAR (post-step rate) rows are told apart from linear growth, and rows that grow by one shared unit are grouped. With `run_dir`, a round that sampled between rungs gets a "Between rungs" section that flags a heap rising with no requests, a request storm, or a runaway stop. `families` (or run.json `families_file`) labels the growth an earlier round already explained and counts what is NEW. `Object` growth is split by property shape, each shape with the module holding its newest instances. A `system / ExternalStringData` row that is mostly script source reads 📦 CODE LOADED (or bundle DUPLICATION) and is not a leak candidate.',
+        'The ladder verdict: per-class growth across an ordered set of snapshots; SATURATING (warm-up) and STEP+LINEAR (post-step rate) rows are told apart from linear growth, and rows that grow by one shared unit are grouped. With `run_dir`, a round that sampled between rungs gets a "Between rungs" section that flags a heap rising with no requests, a request storm, or a runaway stop. `families` (or run.json `families_file`) labels the growth an earlier round already explained and counts what is NEW. `Object` growth is split by property shape, each shape with the module holding its newest instances. A `system / ExternalStringData` row that is mostly script source reads 📦 CODE LOADED (or bundle DUPLICATION) and is not a leak candidate. "Specialist next calls" names the tool built for each growing family (DOM listeners, detached DOM, promises, timers, React update queues, collections, bound functions) with its arguments filled in.',
       ],
       [
         'memlab_growth_cohort',
@@ -746,7 +746,7 @@ const GROUPS: Group[] = [
     tools: [
       [
         'memlab_round_digest',
-        'The verdict table for a finished round and nothing else — the audit verdict, the ladder shape, and the per-metric rate/fit/verdict rows, without the ~30 KB of prose. `format: "doc_markdown"` gives a short write-up section instead, with `compare_to` for the previous round. `round: "r425"` reads a round from the shared round index, so it works from another host.',
+        'The verdict table for a finished round and nothing else — the audit verdict, the ladder shape, and the per-metric rate/fit/verdict rows, without the ~30 KB of prose. `format: "doc_markdown"` gives a short write-up section instead, with `compare_to` for the previous round; its Next line names the specialist calls for the leak candidates. `round: "r425"` reads a round from the shared round index, so it works from another host.',
       ],
       [
         'memlab_sweep_digest',

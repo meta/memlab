@@ -16,6 +16,12 @@ import path from 'path';
 import {auditManifest, withStanding} from './round-audit.js';
 import {rungMetricsSection} from '../rung-metrics.js';
 import {
+  callText,
+  rowFromLabel,
+  routesFor,
+  type RouteRow,
+} from '../specialist-routes.js';
+import {
   errorResult,
   toolResult,
   formatNumber,
@@ -323,7 +329,7 @@ export function registerRoundDigest(server: McpServer): void {
         .optional()
         .default('table')
         .describe(
-          '"table" (default) is the verdict table. "doc_markdown" is a short section for a team write-up: run, audit, heap and app_delta, detached DOM, leak candidates and settle from the battery output, with the interpretation lines left as TODO.',
+          '"table" (default) is the verdict table. "doc_markdown" is a short section for a team write-up: run, audit, heap and app_delta, detached DOM, leak candidates and settle from the battery output, a Next line naming the specialist calls for the leak candidates, and the interpretation left as TODO.',
         ),
       compare_to: z
         .string()
@@ -590,6 +596,8 @@ interface RoundFacts {
   detached: {from: string; to: string; delta: string} | null;
   settle: string | null;
   candidates: string[] | null;
+  /** Specialist calls for the leak candidates, filled in for this round. */
+  next: string | null;
   splitAfter: number[];
   ab: string | null;
 }
@@ -598,6 +606,34 @@ function appDeltaOf(dir: string, tool: string): string | null {
   const text = readToolOutput(dir, tool);
   const m = text != null ? /^\*\*app_delta:\s*([^*]+)\*\*/m.exec(text) : null;
   return m ? m[1].trim() : null;
+}
+
+function nextCalls(
+  dir: string,
+  m: RunManifest,
+  candidates: string[] | null,
+): string | null {
+  // A split ladder (a reload, or A/B arms) is compared within its last
+  // segment, by rung paths: `run_dir` alone would need a `segment`.
+  const splits = m.ladder_splits_after_rung ?? [];
+  const paths = (m.rungs ?? [])
+    .slice(splits.length > 0 ? Math.max(...splits) + 1 : 0)
+    .map(r => r.path)
+    .filter((p): p is string => typeof p === 'string');
+  const rows = (candidates ?? [])
+    .map(rowFromLabel)
+    .filter((r): r is RouteRow => r != null);
+  const routes = routesFor(rows, {
+    runDir: splits.length === 0 ? dir : undefined,
+    paths,
+  });
+  if (routes.length === 0) return null;
+  return routes
+    .map(
+      r =>
+        `${r.calls.map(c => `\`${callText(c)}\``).join(' → ')} (${r.label.toLowerCase()})`,
+    )
+    .join('; ');
 }
 
 function roundFacts(dir: string, m: RunManifest): RoundFacts {
@@ -674,6 +710,7 @@ function roundFacts(dir: string, m: RunManifest): RoundFacts {
         : null,
     settle: settle != null ? `${settle[0]} HELD / ${settle[1]} DRAINED` : null,
     candidates,
+    next: nextCalls(dir, m, candidates),
     splitAfter: m.ladder_splits_after_rung ?? [],
     ab,
   };
@@ -733,7 +770,7 @@ function docMarkdown(f: RoundFacts, prev: RoundFacts | null): string {
   }
   lines.push(
     '- **Reading:** TODO — what these numbers say about the surface.',
-    '- **Next:** TODO',
+    `- **Next:** ${f.next ?? 'TODO'}`,
   );
   return lines.join('\n');
 }

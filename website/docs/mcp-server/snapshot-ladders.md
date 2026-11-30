@@ -55,6 +55,16 @@ A typical ladder investigation, in conversation:
 explains how `memlab_leak_report` tells warm-up and one-time growth from a
 leak.
 
+`memlab_leak_report` ends with **Specialist next calls**: for each growing
+family it names the tool built for it, with the arguments filled in for this
+ladder. Native `EventListener` rows go to `memlab_duplicate_subscriptions`,
+`Detached …` rows to `memlab_detached_dom` and `memlab_island_doors`,
+`Promise` rows to `memlab_pending_promises`, timers and scheduler tasks to
+`memlab_timers`, React update records to `memlab_react_update_queues`,
+`Map`/`Set`/`Array` rows to `memlab_collection_diff`, and bound functions to
+`memlab_bound_functions`. `memlab_round_digest({format: "doc_markdown"})`
+puts the same calls on its Next line.
+
 ## Run Several Analyses at Once
 
 `memlab_analysis_battery` runs a set of ladder analyses over the same rungs,

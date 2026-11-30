@@ -84,6 +84,7 @@ import {
 } from '../dev-modules.js';
 import {makeProgressReporter} from '../progress.js';
 import {noteRecord, recordLabel} from '../session-record.js';
+import {renderRoutes, routesFor} from '../specialist-routes.js';
 
 // Nodes kept per candidate class for the retainer sample. Small on purpose: the
 // question is "what shape of thing holds these", and a handful of instances
@@ -1895,6 +1896,44 @@ export function registerLeakReport(server: McpServer): void {
           lines.push(
             '',
             '_No dev/automation roots were found in the final snapshot, so the dev-only column is omitted — nothing here is being attributed to the inspector._',
+          );
+        }
+
+        // Data, not an onboarding hint: printed even with suggestions off,
+        // since the battery loads that way and this is the routing it lacks.
+        const routes = routesFor(
+          [
+            ...candidates
+              .filter(r => r.artifact == null)
+              .map(r => {
+                const ev = evidence.get(r.key);
+                return {
+                  name: r.name,
+                  type: r.type,
+                  netCount: r.netCount,
+                  perCycle: perCycle ? r.netCount / (cycles as number) : null,
+                  exampleId: (ev?.example ?? ev?.anyExample)?.id,
+                };
+              }),
+            ...shapeRows.map(r => ({
+              name: 'Object',
+              type: 'object',
+              props: r.props,
+              netCount: r.delta,
+              perCycle: perCycle ? r.delta / (cycles as number) : null,
+            })),
+          ],
+          {
+            runDir:
+              run_dir != null && inputs.segmentCount <= 1 ? run_dir : undefined,
+            paths: inputs.paths,
+          },
+        );
+        if (routes.length > 0) {
+          lines.push(
+            '',
+            '**Specialist next calls** (a tool built for each growing family, arguments filled in):',
+            ...renderRoutes(routes),
           );
         }
 
