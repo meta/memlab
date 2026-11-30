@@ -55,6 +55,16 @@ A typical ladder investigation, in conversation:
 explains how `memlab_leak_report` tells warm-up and one-time growth from a
 leak.
 
+`memlab_collection_diff` adds a **Keys** column from the last rung: the
+newest keys of each growing collection, flagged `UNIQUE KEYS` when they look
+new per request (URLs with a query string, ids, timestamps, or keys that
+differ only in a number, such as a request counter), or `APPEND LOG`
+for an array of timestamped records of one shape. A memo keyed that way never
+hits twice for one key, so it grows until it is bounded or its keys are
+normalized. An append log is named apart: it needs a cap on its records, since
+its keys are only positions. Those rows are listed first among the ones that
+grew at every rung.
+
 `memlab_leak_report` ends with **Specialist next calls**: for each growing
 family it names the tool built for it, with the arguments filled in for this
 ladder. Native `EventListener` rows go to `memlab_duplicate_subscriptions`,

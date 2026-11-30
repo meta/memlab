@@ -40,6 +40,7 @@ import {ObjectGrowthTracker, formatObjectGrowth} from './object-growth.js';
 import {missingSnapshotMessage} from '../rung-select.js';
 import {armScanBudgetFor, scaledTimeoutMs} from '../snapshot-borrow.js';
 import {ScanTimeoutError} from '../analysis-budget.js';
+import {classifyKeys, keyCell, sampleKeys} from '../key-shapes.js';
 
 const {utils: memlabUtils} = memlabCore;
 const {getFullHeapFromFile} = memlabHeapAnalysis;
@@ -257,7 +258,11 @@ export interface CollectionStat {
   moduleLabel: string | null;
   // The `collection_trend` locator (`<Owner>.<prop>` / `<context>.<var>`).
   locator: string;
+  // The largest few instances, for the key profile.
+  ids: Array<{id: number; entries: number}>;
 }
+
+const PROFILED_INSTANCES = 3;
 
 /**
  * Census every JS collection in one snapshot, keyed by signature.
@@ -305,8 +310,14 @@ export function censusCollections(
         bytes: 0,
         moduleLabel,
         locator: sig,
+        ids: [],
       };
       out.set(key, s);
+    }
+    s.ids.push({id: node.id, entries: n});
+    if (s.ids.length > PROFILED_INSTANCES) {
+      s.ids.sort((a, b) => b.entries - a.entries);
+      s.ids.pop();
     }
     s.instances++;
     s.entries += n;
@@ -330,6 +341,81 @@ interface Row {
   locator: string;
   // Module-scope, grew at every rung, never shrank: an unbounded module cache.
   moduleCache: boolean;
+  // The `Keys` cell, whether the keys look unique per request, and whether
+  // it is an append log of timestamped records.
+  keys?: string;
+  uniqueKeys?: boolean;
+  appendLog?: boolean;
+}
+
+/**
+ * Profile the keys of each row's largest instances on the last rung: the
+ * newest keys of each, pooled. Keys unique per request (URLs with a query,
+ * ids, timestamps) mark a memo that never hits twice for one key.
+ */
+export function profileRowKeys(
+  rows: Array<{
+    sig: string;
+    keys?: string;
+    uniqueKeys?: boolean;
+    appendLog?: boolean;
+  }>,
+  last: Map<string, CollectionStat>,
+  snapshot: IHeapSnapshot,
+): void {
+  for (const r of rows) {
+    const stat = last.get(r.sig);
+    if (stat == null) continue;
+    const values: string[] = [];
+    let appendLog: string | null = null;
+    for (const {id} of stat.ids) {
+      const node = snapshot.getNodeById(id);
+      if (node == null) continue;
+      const k = sampleKeys(node);
+      values.push(...k.values);
+      appendLog = appendLog ?? k.appendLog;
+    }
+    const profile = classifyKeys(values);
+    r.keys = keyCell(profile, appendLog);
+    r.uniqueKeys = profile?.unique != null;
+    r.appendLog = appendLog != null;
+  }
+}
+
+/**
+ * The advice for flagged rows: a memo keyed by per-request values needs a
+ * bound or normalized keys; an append log needs a cap on its records, since
+ * its keys are only positions.
+ */
+export function keyAdviceLines(
+  shown: Array<{
+    sig: string;
+    moduleLabel: string | null;
+    uniqueKeys?: boolean;
+    appendLog?: boolean;
+  }>,
+): string[] {
+  const names = (rows: typeof shown) =>
+    rows
+      .slice(0, 4)
+      .map(r => `\`${r.moduleLabel ?? r.sig}\``)
+      .join(', ');
+  const lines: string[] = [];
+  const unique = shown.filter(r => r.uniqueKeys);
+  if (unique.length > 0) {
+    lines.push(
+      '',
+      `**${formatNumber(unique.length)} growing collection(s) keyed by per-request values** (${names(unique)}): a memo or cache keyed by a value that is new on every request never hits twice for one key; it needs a bound (LRU) or key normalization (drop the query string, key by the stable part).`,
+    );
+  }
+  const logs = shown.filter(r => r.appendLog);
+  if (logs.length > 0) {
+    lines.push(
+      '',
+      `**${formatNumber(logs.length)} growing append log(s)** (${names(logs)}): an array that gains a timestamped record per event and never drops one; it needs a cap (keep the newest N, or drop records once they are sent or read). Its keys are positions, so key normalization does not apply.`,
+    );
+  }
+  return lines;
 }
 
 /**
@@ -532,6 +618,13 @@ export function registerCollectionDiff(server: McpServer): void {
         .describe(
           "Scan budget PER RUNG in ms (default: scaled to the rung's file size, at least 60 s; 0 for none).",
         ),
+      key_profile: z
+        .boolean()
+        .optional()
+        .default(true)
+        .describe(
+          "Add a `Keys` column from the last rung: the newest 64 keys of each shown row's largest instances, flagged UNIQUE KEYS when they look new per request (URLs with a query string, ids, timestamps, or keys that differ only in a number), or APPEND LOG for an array of timestamped records of one shape. Default true.",
+        ),
     },
     async ({
       run_dir,
@@ -547,6 +640,7 @@ export function registerCollectionDiff(server: McpServer): void {
       object_min_edge_growth,
       object_min_retained_kb,
       timeout_ms,
+      key_profile,
     }) => {
       // The rung being read, for a scan that runs out of budget.
       let scanning = '';
@@ -574,6 +668,7 @@ export function registerCollectionDiff(server: McpServer): void {
           minRetained: object_min_retained_kb * 1024,
         };
         let objectLines: string[] = [];
+        let lastSnapshot: IHeapSnapshot | null = null;
         precheckFileSizes(resolved, max_file_size_mb);
         for (const p of resolved) {
           scanning = p.replace(/^.*\//, '');
@@ -621,6 +716,7 @@ export function registerCollectionDiff(server: McpServer): void {
                 }));
           labels.push(fetchedFrom ?? p.replace(/^.*\//, ''));
           perRung.push(censusCollections(snapshot));
+          if (perRung.length === resolved.length) lastSnapshot = snapshot;
           if (tracker != null) {
             tracker.addRung(snapshot);
             if (perRung.length === resolved.length) {
@@ -642,6 +738,17 @@ export function registerCollectionDiff(server: McpServer): void {
         let rows = buildRows(perRung, min_growth, rank_by);
         if (monotonic_only) rows = rows.filter(r => r.monotonic);
         const shown = rows.slice(0, limit);
+        if (key_profile && lastSnapshot != null) {
+          profileRowKeys(shown, perRung[perRung.length - 1], lastSnapshot);
+          // Unique-key rows first among those that grew at every rung.
+          shown.sort(
+            (a, b) =>
+              Number(b.monotonic) - Number(a.monotonic) ||
+              Number(b.monotonic && !!(b.uniqueKeys || b.appendLog)) -
+                Number(a.monotonic && !!(a.uniqueKeys || a.appendLog)),
+          );
+        }
+        const showKeys = shown.some(r => r.keys != null);
         for (const r of shown.slice(0, 15)) {
           recordLead(null, {
             label: r.moduleLabel ?? r.sig,
@@ -678,10 +785,12 @@ export function registerCollectionDiff(server: McpServer): void {
           ...(perCycle ? ['bytes/cycle'] : []),
           'Instances',
           'Largest',
+          ...(showKeys ? ['Keys'] : []),
           'Trend',
         ];
         const right = new Set<number>();
         for (let i = 2; i < headers.length - 1; i++) right.add(i);
+        if (showKeys) right.delete(headers.length - 2);
         const clip = (t: string) => (t.length > 52 ? t.slice(0, 49) + '…' : t);
         const table = shown.map(r => [
           r.moduleLabel != null
@@ -697,6 +806,7 @@ export function registerCollectionDiff(server: McpServer): void {
             : []),
           `${formatNumber(r.instances[0])} → ${formatNumber(r.instances[r.instances.length - 1])}`,
           formatNumber(r.maxEntries),
+          ...(showKeys ? [r.keys ?? '—'] : []),
           r.moduleCache
             ? '⚠ module cache, ↑ every rung'
             : r.monotonic
@@ -720,6 +830,7 @@ export function registerCollectionDiff(server: McpServer): void {
               )}). A module-level Map/Set that only ever grows is the classic unbounded cache, and it can matter at small counts when each entry is large. Check for an eviction or a clear() that has callers.`,
           );
         }
+        lines.push(...keyAdviceLines(shown));
         const mono = shown.filter(r => r.monotonic);
         lines.push(
           '',

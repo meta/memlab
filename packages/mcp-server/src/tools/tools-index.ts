@@ -588,7 +588,7 @@ const GROUPS: Group[] = [
     tools: [
       [
         'memlab_collection_diff',
-        'WHICH collections grew across a ladder, without being told their names — censuses every Map/Set/Array and keys each by a stable `<Owner>.<property>` signature.',
+        'WHICH collections grew across a ladder, without being told their names — censuses every Map/Set/Array and keys each by a stable `<Owner>.<property>` signature. Flags rows keyed by per-request values (URLs with a query, ids, timestamps, counters) and append logs of timestamped records.',
       ],
       [
         'memlab_weakref_census',

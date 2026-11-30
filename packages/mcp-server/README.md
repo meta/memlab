@@ -468,7 +468,7 @@ The main list and lookup tools (`memlab_query_objects`, `memlab_class_histogram`
 
 | Tool | Use it when |
 | --- | --- |
-| `memlab_collection_diff` | WHICH collections grew across a ladder, without being told their names — censuses every Map/Set/Array and keys each by a stable `<Owner>.<property>` signature. |
+| `memlab_collection_diff` | WHICH collections grew across a ladder, without being told their names — censuses every Map/Set/Array and keys each by a stable `<Owner>.<property>` signature. Flags rows keyed by per-request values (URLs with a query, ids, timestamps, counters) and append logs of timestamped records. |
 | `memlab_weakref_census` | Every WeakRef, split LIVE vs EMPTY, grouped by the shape of the holder. |
 | `memlab_cache_analysis` | Unbounded or oversized caches in one snapshot. |
 | `memlab_collection_census` | Every collection with at least N entries at any depth, with an element split (null, holes, no-op wrappers, detached DOM, cancelled Scheduler tasks, top shapes) that flags rows at least 25% dead. |
