@@ -1,0 +1,276 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+import {loadRunManifest} from './run-manifest.js';
+
+/**
+ * Parameter names that mean another parameter: `{alias: canonicals}`, read as
+ * the first canonical name the tool declares, when it does not declare the
+ * alias itself. Six calls of one sweep failed on the first three alone, and a
+ * later one lost round trips to `snapshot_path` on `memlab_retainer_trace`.
+ */
+const PARAM_ALIASES: Record<string, string[]> = {
+  path: ['file_path', 'snapshot'],
+  file: ['file_path', 'snapshot'],
+  snapshots: ['paths'],
+  snapshot_path: ['snapshot', 'file_path'],
+  snapshot_file: ['snapshot', 'file_path'],
+  file_path: ['snapshot'],
+  node: ['node_id'],
+  nodeId: ['node_id'],
+  id: ['node_id'],
+  className: ['class_name'],
+  runDir: ['run_dir'],
+  run_dir: ['run_json'],
+  expression: ['code'],
+  js: ['code'],
+  before: ['baseline'],
+  after: ['target'],
+  query: ['title'],
+  app: ['workstream'],
+};
+
+/**
+ * Aliases whose value changes shape on the way: one value read as a
+ * one-element list (`node_id` as `node_ids`, `snapshot` as `paths`), or a
+ * one-element list read as the one value a tool takes. Applied, like
+ * `PARAM_ALIASES`, only when the tool declares `to` and not the alias.
+ */
+const SHAPE_ALIASES: Array<{from: string[]; to: string; list: boolean}> = [
+  {from: ['node_id', 'node', 'nodeId', 'id'], to: 'node_ids', list: true},
+  {
+    from: ['seed_node_id', 'node_ids', 'node_id', 'node', 'nodeId'],
+    to: 'seed_node_ids',
+    list: true,
+  },
+  {from: ['node_ids'], to: 'node_id', list: false},
+  {
+    from: [
+      'snapshot',
+      'file_path',
+      'path',
+      'file',
+      'snapshot_path',
+      'snapshot_file',
+    ],
+    to: 'paths',
+    list: true,
+  },
+  {from: ['paths', 'snapshots'], to: 'snapshot', list: false},
+];
+
+/** Pairs read as `paths: [baseline, target]` on a tool that takes `paths`. */
+const PAIR_KEYS: Array<[string, string]> = [
+  ['baseline', 'target'],
+  ['before', 'after'],
+];
+
+function sameValue(a: unknown, b: unknown): boolean {
+  return a === b || JSON.stringify(a) === JSON.stringify(b);
+}
+
+function show(v: unknown): string {
+  const s = JSON.stringify(v) ?? String(v);
+  return s.length > 60 ? `${s.slice(0, 57)}…` : s;
+}
+
+const baseName = (p: string) => p.replace(/^.*\//, '');
+
+/**
+ * One rung of a run by selector: an index (negative from the end), or
+ * `"first"` / `"last"`. Null when the selector names none of them.
+ */
+function pickRung(paths: string[], sel: unknown): string | null {
+  if (sel === 'first') return paths[0] ?? null;
+  if (sel === 'last') return paths[paths.length - 1] ?? null;
+  if (typeof sel !== 'number' || !Number.isInteger(sel)) return null;
+  return paths[sel < 0 ? paths.length + sel : sel] ?? null;
+}
+
+function runPaths(runDir: string): string[] | {error: string} {
+  try {
+    return loadRunManifest(runDir).paths;
+  } catch (e) {
+    return {
+      error: `\`run_dir\`: ${e instanceof Error ? e.message : String(e)}`,
+    };
+  }
+}
+
+/**
+ * Read aliased parameters as the ones they mean, so one vocabulary works on
+ * every tool:
+ * - names in `PARAM_ALIASES` and `SHAPE_ALIASES` (`before` as `baseline`,
+ *   `node_id` as `node_ids: [id]`, `snapshot` as `paths: [snapshot]`);
+ * - `baseline` + `target` (or `before` + `after`) as `paths: [b, t]` on a
+ *   tool that takes `paths` but no `baseline`;
+ * - `run_dir` (+ `rungs`) as `baseline`/`target` (default first and last),
+ *   as `paths` (default every rung), or as `snapshot` (default the last
+ *   rung) on a tool that takes those but no `run_dir`;
+ * - `background` dropped, with a note, on a tool that has no background mode.
+ *
+ * Refuses only when the meaning is ambiguous: an alias and the name it means
+ * given different values, or several values for a parameter that takes one.
+ * Returns the rewritten arguments and what was read how, or an error message.
+ */
+export function translateAliases(
+  args: unknown,
+  shape: Record<string, unknown>,
+): {args: Record<string, unknown>; notes: string[]} | {error: string} | null {
+  if (args == null || typeof args !== 'object' || Array.isArray(args)) {
+    return null;
+  }
+  const out = {...(args as Record<string, unknown>)};
+  const notes: string[] = [];
+  const conflict = (alias: string, canon: string) => ({
+    error: `\`${alias}\` means \`${canon}\` here, and the two were given different values (${show(out[alias])} and ${show(out[canon])}). Pass one.`,
+  });
+  for (const [alias, canons] of Object.entries(PARAM_ALIASES)) {
+    if (!(alias in out) || alias in shape) continue;
+    const canon = canons.find(c => c in shape);
+    if (canon == null) continue;
+    if (canon in out) {
+      if (!sameValue(out[alias], out[canon])) return conflict(alias, canon);
+      delete out[alias];
+      continue;
+    }
+    out[canon] = out[alias];
+    delete out[alias];
+    notes.push(`\`${alias}\` as \`${canon}\``);
+  }
+  for (const {from, to, list} of SHAPE_ALIASES) {
+    if (!(to in shape)) continue;
+    for (const alias of from) {
+      if (!(alias in out) || alias in shape) continue;
+      const v = out[alias];
+      let value: unknown;
+      if (list) {
+        value = Array.isArray(v) ? v : [v];
+      } else if (!Array.isArray(v)) {
+        value = v;
+      } else if (v.length === 1) {
+        value = v[0];
+      } else {
+        return {
+          error: `\`${to}\` takes one value here, and \`${alias}\` has ${v.length}. Pass one, or call once per value.`,
+        };
+      }
+      if (to in out) {
+        if (!sameValue(value, out[to])) return conflict(alias, to);
+      } else {
+        out[to] = value;
+        notes.push(`\`${alias}\` as \`${to}: ${show(value)}\``);
+      }
+      delete out[alias];
+    }
+  }
+  if ('paths' in shape && !('baseline' in shape) && out.paths == null) {
+    for (const [b, t] of PAIR_KEYS) {
+      if (b in shape || t in shape) continue;
+      if (typeof out[b] !== 'string' || typeof out[t] !== 'string') continue;
+      out.paths = [out[b], out[t]];
+      delete out[b];
+      delete out[t];
+      notes.push(`\`${b}\` + \`${t}\` as \`paths: [${b}, ${t}]\``);
+      break;
+    }
+  }
+  const runDirOf = () =>
+    typeof out.run_dir === 'string' && !('run_dir' in shape)
+      ? out.run_dir
+      : null;
+  const ownRungs = 'rungs' in shape;
+  const rungsOf = (): unknown[] | null => {
+    if (ownRungs || out.rungs == null) return null;
+    return Array.isArray(out.rungs) ? out.rungs : [out.rungs];
+  };
+  const consumeRunDir = () => {
+    delete out.run_dir;
+    if (!ownRungs) delete out.rungs;
+  };
+  let runDir = runDirOf();
+  if (
+    runDir != null &&
+    'baseline' in shape &&
+    'target' in shape &&
+    out.baseline == null &&
+    out.target == null
+  ) {
+    const rungs = rungsOf() ?? [0, -1];
+    if (rungs.length !== 2) {
+      return {
+        error:
+          '`rungs` with `run_dir` here must be two rungs, [baseline, target] (indexes, or "first" / "last").',
+      };
+    }
+    const paths = runPaths(runDir);
+    if (!Array.isArray(paths)) return paths;
+    const [b, t] = rungs.map(r => pickRung(paths, r));
+    if (b == null || t == null || b === t) {
+      return {
+        error: `\`run_dir\` ${runDir} has ${paths.length} rung(s); rungs ${JSON.stringify(rungs)} do not name two of them.`,
+      };
+    }
+    out.baseline = b;
+    out.target = t;
+    consumeRunDir();
+    notes.push(
+      `\`run_dir\` as \`baseline: ${baseName(b)}\`, \`target: ${baseName(t)}\``,
+    );
+  }
+  runDir = runDirOf();
+  if (runDir != null && 'paths' in shape && out.paths == null) {
+    const paths = runPaths(runDir);
+    if (!Array.isArray(paths)) return paths;
+    const rungs = rungsOf();
+    const picked = rungs == null ? paths : rungs.map(r => pickRung(paths, r));
+    if (picked.some(p => p == null) || picked.length === 0) {
+      return {
+        error: `\`run_dir\` ${runDir} has ${paths.length} rung(s); rungs ${JSON.stringify(rungs)} do not name them.`,
+      };
+    }
+    out.paths = picked;
+    consumeRunDir();
+    notes.push(
+      `\`run_dir\` as \`paths\` (${picked.length} of ${paths.length} rung(s))`,
+    );
+  }
+  runDir = runDirOf();
+  if (runDir != null && 'snapshot' in shape && out.snapshot == null) {
+    const rungs = rungsOf() ?? ['last'];
+    if (rungs.length !== 1) {
+      return {
+        error: `This tool reads one snapshot, and \`rungs\` names ${rungs.length}. Pass one rung (an index, or "first" / "last"), or call once per rung.`,
+      };
+    }
+    const paths = runPaths(runDir);
+    if (!Array.isArray(paths)) return paths;
+    const p = pickRung(paths, rungs[0]);
+    if (p == null) {
+      return {
+        error: `\`run_dir\` ${runDir} has ${paths.length} rung(s); rung ${JSON.stringify(rungs[0])} is not one of them.`,
+      };
+    }
+    out.snapshot = p;
+    consumeRunDir();
+    notes.push(
+      `\`run_dir\` as \`snapshot: ${baseName(p)}\` (rung ${paths.indexOf(p)} of ${paths.length}; \`rungs: [i]\` picks another)`,
+    );
+  }
+  if ('background' in out && !('background' in shape)) {
+    if (out.background === true) {
+      notes.push(
+        '`background: true` as a foreground call (this tool has no background mode)',
+      );
+    }
+    delete out.background;
+  }
+  return {args: out, notes};
+}

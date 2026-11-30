@@ -45,7 +45,9 @@ import {
 import {errorResult, toolResult} from './utils.js';
 import {markdownToJson, terseText} from './terse-output.js';
 import {getRegisteredTool, recordToolHandler} from './tool-registry.js';
-import {loadRunManifest} from './run-manifest.js';
+import {translateAliases} from './param-aliases.js';
+
+export {translateAliases};
 
 type AnyFn = (...a: unknown[]) => unknown;
 
@@ -152,96 +154,6 @@ function editDistance(a: string, b: string): number {
     prev = cur;
   }
   return prev[b.length];
-}
-
-/**
- * Parameter names that mean another parameter: `{alias: canonicals}`, read as
- * the first canonical name the tool declares, when it does not declare the
- * alias itself. Six calls of one sweep failed on the first three alone, and a
- * later one lost round trips to `snapshot_path` on `memlab_retainer_trace`.
- */
-const PARAM_ALIASES: Record<string, string[]> = {
-  path: ['file_path', 'snapshot'],
-  file: ['file_path', 'snapshot'],
-  snapshots: ['paths'],
-  snapshot_path: ['snapshot', 'file_path'],
-  snapshot_file: ['snapshot', 'file_path'],
-  file_path: ['snapshot'],
-  node: ['node_id'],
-  nodeId: ['node_id'],
-  id: ['node_id'],
-  className: ['class_name'],
-  runDir: ['run_dir'],
-  run_dir: ['run_json'],
-  expression: ['code'],
-  js: ['code'],
-};
-
-/**
- * Read aliased parameters as the ones they mean, and `run_dir` (+ `rungs`,
- * default first and last) as `baseline`/`target` on a tool that takes those
- * two but no `run_dir`. Returns the rewritten arguments and what was read how,
- * or an error message.
- */
-export function translateAliases(
-  args: unknown,
-  shape: Record<string, unknown>,
-): {args: Record<string, unknown>; notes: string[]} | {error: string} | null {
-  if (args == null || typeof args !== 'object' || Array.isArray(args)) {
-    return null;
-  }
-  const out = {...(args as Record<string, unknown>)};
-  const notes: string[] = [];
-  for (const [alias, canons] of Object.entries(PARAM_ALIASES)) {
-    if (!(alias in out) || alias in shape) continue;
-    const canon = canons.find(c => c in shape);
-    if (canon == null || canon in out) continue;
-    out[canon] = out[alias];
-    delete out[alias];
-    notes.push(`\`${alias}\` as \`${canon}\``);
-  }
-  if (
-    typeof out.run_dir === 'string' &&
-    !('run_dir' in shape) &&
-    'baseline' in shape &&
-    'target' in shape &&
-    out.baseline == null &&
-    out.target == null
-  ) {
-    const runDir = out.run_dir;
-    const rungs =
-      !('rungs' in shape) && Array.isArray(out.rungs) ? out.rungs : [0, -1];
-    if (rungs.length !== 2 || !rungs.every(r => Number.isInteger(r))) {
-      return {
-        error:
-          '`rungs` with `run_dir` here must be two rung indexes, [baseline, target].',
-      };
-    }
-    let paths: string[];
-    try {
-      paths = loadRunManifest(runDir).paths;
-    } catch (e) {
-      return {
-        error: `\`run_dir\`: ${e instanceof Error ? e.message : String(e)}`,
-      };
-    }
-    const pick = (i: number) => paths[i < 0 ? paths.length + i : i];
-    const [b, t] = (rungs as number[]).map(pick);
-    if (b == null || t == null || b === t) {
-      return {
-        error: `\`run_dir\` ${runDir} has ${paths.length} rung(s); rungs ${JSON.stringify(rungs)} do not name two of them.`,
-      };
-    }
-    out.baseline = b;
-    out.target = t;
-    delete out.run_dir;
-    if (!('rungs' in shape)) delete out.rungs;
-    const base = (p: string) => p.replace(/^.*\//, '');
-    notes.push(
-      `\`run_dir\` as \`baseline: ${base(b)}\`, \`target: ${base(t)}\``,
-    );
-  }
-  return {args: out, notes};
 }
 
 /**

@@ -84,7 +84,11 @@ These conventions hold across the tools:
   filters that applied and a `pagination` object, so a client can use the
   results without parsing tables.
 - **Forgiving parameter names.** A tool refuses a parameter it doesn't
-  declare, and names the closest one it does. A few common names are read as
-  the one they mean, and the reply says so: for example `path` and
-  `snapshot_path` as `file_path` or `snapshot`, `snapshots` as `paths`, and
-  `id` as `node_id`.
+  declare, and names the closest one it does. Common names are read as the
+  one they mean, on every tool, and the reply says so: for example `path` and
+  `snapshot_path` as `file_path` or `snapshot`, `snapshots` as `paths`, `id`
+  as `node_id`, `before`/`after` as `baseline`/`target`, `node_id` as
+  `node_ids: [id]`, `snapshot` as `paths: [snapshot]`, and `run_dir` (with
+  optional `rungs`: indexes, or `"first"` / `"last"`) as the rung paths a tool
+  without `run_dir` takes. A call is refused only when the meaning is
+  ambiguous, such as an alias and the name it means given different values.

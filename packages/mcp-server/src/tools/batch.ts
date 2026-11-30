@@ -13,6 +13,7 @@ import {z} from 'zod';
 import {getRegisteredTool, listToolNames} from '../tool-registry.js';
 import {errorResult, toolResult} from '../utils.js';
 import {runWithReadScope} from '../read-scope.js';
+import {translateAliases} from '../param-aliases.js';
 
 interface StepResult {
   tool: string;
@@ -177,11 +178,24 @@ export function registerBatch(server: McpServer): void {
         // parse twice in one session (`weakmap_entries` and `retainer_layers`,
         // both missing `node_id`) before the batch reported anything. The
         // information needed to refuse was available before any work started.
-        const planned: Array<{tool: string; parsed: unknown}> = [];
+        const planned: Array<{tool: string; parsed: unknown; note: string}> =
+          [];
         const argErrors: string[] = [];
-        plan.forEach(({tool, args}, i) => {
+        plan.forEach(({tool, args: given}, i) => {
           const entry = getRegisteredTool(tool);
           if (entry == null) return;
+          // The same parameter vocabulary as a direct call.
+          const translated =
+            entry.shape != null ? translateAliases(given, entry.shape) : null;
+          if (translated != null && 'error' in translated) {
+            argErrors.push(`step ${i + 1} \`${tool}\` — ${translated.error}`);
+            return;
+          }
+          const args = translated?.args ?? given;
+          const note =
+            translated != null && translated.notes.length > 0
+              ? `_Read ${translated.notes.join('; ')}._\n\n`
+              : '';
           try {
             // Apply the tool's own zod shape so `.default()` values are
             // materialized exactly as they are for a direct MCP call. Without
@@ -189,6 +203,7 @@ export function registerBatch(server: McpServer): void {
             // gated on e.g. `min_count` silently returns nothing.
             planned.push({
               tool,
+              note,
               parsed:
                 entry.shape != null
                   ? z.object(entry.shape as never).parse(args)
@@ -226,7 +241,7 @@ export function registerBatch(server: McpServer): void {
         const deadline =
           timeout_ms != null && timeout_ms > 0 ? Date.now() + timeout_ms : null;
         let skippedForBudget = 0;
-        for (const {tool, parsed} of planned) {
+        for (const {tool, parsed, note} of planned) {
           const entry = getRegisteredTool(tool);
           if (entry == null) continue;
           if (deadline != null && Date.now() > deadline) {
@@ -244,7 +259,7 @@ export function registerBatch(server: McpServer): void {
               entry.handler(parsed, {}),
             );
             const ok = !isErrorResult(res);
-            results.push({tool, ok, text: renderToolText(res)});
+            results.push({tool, ok, text: note + renderToolText(res)});
             if (!ok && stop_on_error) break;
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);

@@ -36,6 +36,7 @@ export const AUTO_JOB_TOOLS = new Set([
   'memlab_native_pin_cost',
   'memlab_rendered_text_audit',
   'memlab_eval',
+  'memlab_detached_dom',
 ]);
 
 /** Parse plus a first pass, per MB of snapshot file not already in memory. */
