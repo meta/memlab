@@ -228,7 +228,11 @@ export function issueLines(
     let text: string;
     switch (iss.code) {
       case 'invalid_enum_value':
-        text = `got ${show(given)}; expected one of ${(iss.options ?? enumValues(top) ?? []).map(String).join(' | ')}`;
+        // A schema's own message (an errorMap) says more than the value list,
+        // e.g. which parameter the value belongs to instead.
+        text = iss.message.startsWith('Invalid enum value')
+          ? `got ${show(given)}; expected one of ${(iss.options ?? enumValues(top) ?? []).map(String).join(' | ')}`
+          : `got ${show(given)}; ${iss.message}`;
         break;
       case 'invalid_type': {
         const expected =

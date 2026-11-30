@@ -223,7 +223,19 @@ memlab_finding_index({action: 'record', kind: 'update-queue', round: 'r12',
 
 Other useful actions:
 
-- `list` filters by `round`, `since_round`, `status`, `title` and `kind`.
+- `list` filters by `round`, `since_round`, `status`, `title`, `kind` and
+  `dev_only`.
+- `search` takes a free-text `query` and looks for its words in each
+  finding's title, note, signature, key values, growing classes and
+  retraction reason. A word of five or more characters also matches a word
+  one edit away, so a typo still finds the finding. Findings that contain at least half
+  of the words are listed best first, with a Score column, up to 20; the
+  `list` filters apply too.
+- `dev_only: true` marks a finding that only a development build has (for
+  example dev-only code or a dev-only cache). It is separate from
+  `status: "artifact"`, which means the population belongs to the test
+  harness, not the app. `kind` is not a category: `kind: "artifact"` is
+  refused with a pointer to `status: "artifact"`.
 - When a `check` finds no exact match, it lists likely matches. Attach the new
   sighting to one with `action: "reconfirm"`.
 - `action: "batch"` runs several actions in one call, and returns one line

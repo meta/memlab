@@ -22,6 +22,7 @@ import {
   toolResult,
 } from '../utils.js';
 import {noteRecord, recordLabel} from '../session-record.js';
+import {FUZZY_MIN_LENGTH, searchScore, searchTokens} from '../text-search.js';
 
 /**
  * A cross-round index of leak findings, keyed by a normalized retainer-path
@@ -162,6 +163,14 @@ interface Finding {
   /** Short human name for the finding, e.g. "chat-list contextMenuOpened queue". */
   title?: string;
   note?: string;
+  /**
+   * The population exists only in a development build (dev-only code, a
+   * dev-only cache). Separate from `status: "artifact"`, which says the
+   * population is the harness's: a dev-only finding can still be a real leak
+   * in dev, and the next round needs to know a production build will not show
+   * it.
+   */
+  dev_only?: boolean;
   seen_count: number;
   /** Absent for a retainer-path finding; otherwise `keys` is its identity. */
   kind?: FindingKind;
@@ -218,6 +227,30 @@ const FINDING_KINDS = [
   'optimization',
 ] as const;
 type FindingKind = (typeof FINDING_KINDS)[number];
+
+/**
+ * `kind` names what identifies a finding, and two values callers reach for
+ * are not kinds at all; say where they go instead of listing the enum.
+ */
+const NOT_A_KIND: Readonly<Record<string, string>> = {
+  artifact: 'is a `status`, not a `kind`: pass `status: "artifact"`',
+  dev_only: 'is a flag, not a `kind`: pass `dev_only: true`',
+  'dev-only': 'is a flag, not a `kind`: pass `dev_only: true`',
+};
+
+/** `search` lists findings containing at least this fraction of the query's words. */
+const SEARCH_MIN_SCORE = 0.5;
+const SEARCH_MAX_ROWS = 20;
+
+const kindErrorMap: z.ZodErrorMap = (issue, ctx) => {
+  const received =
+    issue.code === 'invalid_enum_value' ? String(issue.received) : '';
+  // Own keys only: `toString` or `constructor` is not a hint.
+  const hint = Object.prototype.hasOwnProperty.call(NOT_A_KIND, received)
+    ? NOT_A_KIND[received]
+    : null;
+  return {message: hint != null ? `"${received}" ${hint}` : ctx.defaultError};
+};
 
 /** Per kind, the keys it needs: one key from each group. */
 const KIND_KEYS: Record<Exclude<FindingKind, 'retainer-path'>, string[][]> = {
@@ -367,7 +400,8 @@ const IMPORTED_FINDING_SCHEMA = z.object({
   // Accepted as an alias so the same JSON object works in `import` and
   // `record`; a team doc that writes `notes` lost them silently before.
   notes: z.string().optional(),
-  kind: z.enum(FINDING_KINDS).optional(),
+  dev_only: z.boolean().optional(),
+  kind: z.enum(FINDING_KINDS, {errorMap: kindErrorMap}).optional(),
   keys: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
   example_path: z.string().optional(),
   first_seen_round: z.string().optional(),
@@ -425,6 +459,7 @@ export function importFindings(
       retraction_reason: raw.retraction_reason ?? existing?.retraction_reason,
       title: raw.title ?? existing?.title,
       note: raw.note ?? raw.notes ?? existing?.note,
+      dev_only: raw.dev_only ?? existing?.dev_only,
       // An import is history, not a sighting: it must not inflate seen_count
       // for a finding this operator has never actually observed.
       seen_count: existing?.seen_count ?? 1,
@@ -620,6 +655,7 @@ interface RecordInput {
   retraction_reason?: string;
   title?: string;
   note?: string;
+  dev_only?: boolean;
 }
 
 interface RecordOutcome {
@@ -666,6 +702,7 @@ function recordFinding(index: FindingIndex, r: RecordInput): RecordOutcome {
     retraction_reason: r.retraction_reason ?? existing?.retraction_reason,
     title: r.title ?? existing?.title,
     note: r.note ?? existing?.note,
+    dev_only: r.dev_only ?? existing?.dev_only,
     seen_count: (existing?.seen_count ?? 0) + 1,
     ...identityFields(r.identity, existing),
   };
@@ -688,6 +725,7 @@ function describeRecorded({finding: f, requested}: RecordOutcome): string {
   if (fixRefs.length > 0) extras.push(`fixed by ${fixRefs.join(', ')}`);
   if (abVerified(f.verified_by_ab)) extras.push(abLabel(f.verified_by_ab));
   if (f.explainer != null) extras.push(`explainer ${f.explainer}`);
+  if (f.dev_only === true) extras.push('dev-only');
   if (f.fix_outcome != null) {
     extras.push(
       `outcome ${f.fix_outcome}${f.fix_outcome_on != null ? ` (${f.fix_outcome_on})` : ''}`,
@@ -1501,9 +1539,10 @@ export function registerFindingIndex(server: McpServer): void {
           'reconfirm',
           'stale',
           'batch',
+          'search',
         ])
         .describe(
-          '"check" (fingerprint + look up, no write), "record" (add/update), "amend" (edit an EXISTING entry in place, without counting a sighting), "delete" (remove an entry), "import" (bulk-seed history), "export" (write the whole index to a file so it can be checked in), "list", "cover" (log combos driven in a round). `amend` and `delete` address an entry by `fingerprint` — which is how a bad entry is repaired, since a wrong signature cannot be re-derived from a path. "reconfirm" adds a sighting (`round`, optional `rate` and `note`) to an EXISTING entry by `fingerprint`: the way to attach a re-sighting whose path or class set came out slightly different, instead of minting a second entry for the same finding. "stale" lists FIXED findings whose outcome was never settled: no `fix_outcome` (or "pending") and nothing confirmed in the last `max_age_days` (default 60), or a gate that is no longer serving. Those are the fixes that may never have shipped, or were removed after shipping. "batch" runs the calls in `batch` and returns one line each.',
+          '"check" (fingerprint + look up, no write), "record" (add/update), "amend" (edit an EXISTING entry in place, without counting a sighting), "delete" (remove an entry), "import" (bulk-seed history), "export" (write the whole index to a file so it can be checked in), "list", "search" (free-text `query` over title, note, signature, key values, growing classes and retraction reason, ranked; takes the `list` filters), "cover" (log combos driven in a round). `amend` and `delete` address an entry by `fingerprint` — which is how a bad entry is repaired, since a wrong signature cannot be re-derived from a path. "reconfirm" adds a sighting (`round`, optional `rate` and `note`) to an EXISTING entry by `fingerprint`: the way to attach a re-sighting whose path or class set came out slightly different, instead of minting a second entry for the same finding. "stale" lists FIXED findings whose outcome was never settled: no `fix_outcome` (or "pending") and nothing confirmed in the last `max_age_days` (default 60), or a gate that is no longer serving. Those are the fixes that may never have shipped, or were removed after shipping. "batch" runs the calls in `batch` and returns one line each.',
         ),
       retainer_path: z
         .string()
@@ -1512,7 +1551,7 @@ export function registerFindingIndex(server: McpServer): void {
           "The finding's retainer path, as printed by memlab_retainer_summary / memlab_retainer_trace. Required for check and record unless `kind` + `keys` identify the finding (then it is stored as an example only). VALIDATED: one line, at most 400 characters, no tool-call/XML markup — the index is shared, and a malformed path is fingerprinted into it permanently.",
         ),
       kind: z
-        .enum(FINDING_KINDS)
+        .enum(FINDING_KINDS, {errorMap: kindErrorMap})
         .optional()
         .describe(
           'What identifies the finding (default "retainer-path"). For populations whose path changes run to run, key by `keys` instead: "update-queue" needs `component` and `hook_ordinal` or `setter`; "collection" needs `class` (add `probe` for the probe that counts it); "probe" needs `probe` (add `set`); "optimization" (memory a fix gives back at a steady size, not a leak) needs `owner` and `waste_kind`, e.g. {owner: "QPLLoomProviderInst._markerStartTimes", waste_kind: "sparse-elements", module: "WebLoom"}. Works with check, record, import, amend and delete.',
@@ -1635,7 +1674,19 @@ export function registerFindingIndex(server: McpServer): void {
         .string()
         .optional()
         .describe(
-          'Short human name for the finding, shown by `check` and `list`. With `list`: only findings whose title, signature or note contains this (case-insensitive).',
+          'Short human name for the finding, shown by `check` and `list`. With `list` or `search`: only findings whose title, signature or note contains this (case-insensitive).',
+        ),
+      query: z
+        .string()
+        .optional()
+        .describe(
+          `For action "search": words to look for in each finding's title, note, signature, key values, growing classes and retraction reason. A finding scores the fraction of the words it contains (a word of ${FUZZY_MIN_LENGTH}+ characters also matches one edit away, so a typo still finds it; a word under 3 characters matches whole words only); those scoring at least half are listed, best first, up to 20. With \`list\`: the same as \`title\` (with both, both apply).`,
+        ),
+      dev_only: z
+        .boolean()
+        .optional()
+        .describe(
+          'The population exists only in a development build (dev-only code or cache), so a production build will not show it. Set with record, amend or import; with `list` / `search`: only findings with this value. Different from `status: "artifact"` (the population belongs to the harness, not the app).',
         ),
       note: z
         .string()
@@ -1721,6 +1772,8 @@ export function registerFindingIndex(server: McpServer): void {
         max_age_days,
         retraction_reason,
         title,
+        query,
+        dev_only,
         note,
         notes,
         combos,
@@ -1764,7 +1817,8 @@ export function registerFindingIndex(server: McpServer): void {
           run_dir != null &&
           run_dir !== '' &&
           action !== 'cover' &&
-          action !== 'list'
+          action !== 'list' &&
+          action !== 'search'
         ) {
           round = path.basename(run_dir.replace(/\/+$/, ''));
         }
@@ -2075,7 +2129,15 @@ export function registerFindingIndex(server: McpServer): void {
           );
         }
 
-        if (action === 'list') {
+        if (action === 'list' || action === 'search') {
+          const searching = action === 'search';
+          const queryText = query ?? title;
+          const queryTokens = searching ? searchTokens(queryText ?? '') : [];
+          if (searching && queryTokens.length === 0) {
+            return errorResult(
+              'action "search" needs a `query`: the words to look for in titles, notes and signatures.',
+            );
+          }
           const all = Object.values(index.findings);
           if (!hasAppHistory(index)) {
             return result(
@@ -2130,7 +2192,30 @@ export function registerFindingIndex(server: McpServer): void {
               detail: `- \`${f.fingerprint}\` fixed behind: ${behind}`,
             };
           };
-          const needle = title?.toLowerCase();
+          // `title` filters a search too when `query` gives the words; on
+          // `list`, `query` is the title filter (with `title`, both apply).
+          const needles = (
+            searching
+              ? [query != null ? title : undefined]
+              : [title ?? query, title != null ? query : undefined]
+          ).filter((x): x is string => x != null && x !== '');
+          const scores = new Map<string, number>();
+          const scoreOf = (f: Finding): number => {
+            // Key values only: a key name (`owner`, `class`) is in every
+            // finding of its kind and would match them all, and a kind's
+            // signature is just `kind: name=value …`.
+            const structured = (f.kind ?? 'retainer-path') !== 'retainer-path';
+            const score = searchScore(queryTokens, [
+              f.title,
+              f.note,
+              structured ? undefined : f.signature,
+              ...Object.values(f.keys ?? {}).map(v => String(v)),
+              ...f.growing_classes,
+              f.retraction_reason,
+            ]);
+            scores.set(f.fingerprint, score);
+            return score;
+          };
           const matching = all.filter(
             f =>
               (round == null ||
@@ -2150,10 +2235,13 @@ export function registerFindingIndex(server: McpServer): void {
                       numeric: true,
                     },
                   ) >= 0)) &&
-              (needle == null ||
+              (dev_only == null || (f.dev_only === true) === dev_only) &&
+              needles.every(n =>
                 [f.title, f.signature, f.note].some(
-                  t => t?.toLowerCase().includes(needle) === true,
-                )),
+                  t => t?.toLowerCase().includes(n.toLowerCase()) === true,
+                ),
+              ) &&
+              (!searching || scoreOf(f) >= SEARCH_MIN_SCORE),
           );
           const filters = [
             round != null ? `round \`${round}\`` : null,
@@ -2162,7 +2250,9 @@ export function registerFindingIndex(server: McpServer): void {
             since_round != null
               ? `last seen at or after \`${since_round}\``
               : null,
-            title != null ? `title contains "${title}"` : null,
+            dev_only != null ? `dev_only ${dev_only}` : null,
+            searching ? `query "${queryText}"` : null,
+            ...needles.map(n => `title contains "${n}"`),
           ].filter((x): x is string => x != null);
           // Sort by round id rather than trusting object insertion order: a
           // re-recorded round moves in the object and "the last 8" silently
@@ -2185,16 +2275,23 @@ export function registerFindingIndex(server: McpServer): void {
                   : ''),
             );
           }
+          const scoreFor = (f: Finding): number =>
+            scores.get(f.fingerprint) ?? 0;
           const listed = matching
-            .sort((a, b) => b.seen_count - a.seen_count)
-            .slice(0, 40)
+            .sort(
+              (a, b) =>
+                (searching ? scoreFor(b) - scoreFor(a) : 0) ||
+                b.seen_count - a.seen_count,
+            )
+            .slice(0, searching ? SEARCH_MAX_ROWS : 40)
             .map(f => ({finding: f, status: statusCell(f)}));
           const fixedDetails = listed
             .map(r => r.status.detail)
             .filter((d): d is string => d != null);
           const rows = listed.map(({finding: f, status}) => [
+            ...(searching ? [`${Math.round(scoreFor(f) * 100)}%`] : []),
             f.fingerprint,
-            status.cell,
+            f.dev_only === true ? `${status.cell} (dev-only)` : status.cell,
             f.growing_classes.slice(0, 3).join(', ') || '—',
             `${f.first_seen_round}${f.last_seen_round !== f.first_seen_round ? `→${f.last_seen_round}` : ''}`,
             String(f.seen_count),
@@ -2211,12 +2308,13 @@ export function registerFindingIndex(server: McpServer): void {
               '',
               ...(listed.length < matching.length
                 ? [
-                    `_Showing the ${formatNumber(listed.length)} most-seen of ${formatNumber(matching.length)}; narrow with \`round\`, \`since_round\`, \`status\`, \`title\` or \`kind\`._`,
+                    `_Showing the ${formatNumber(listed.length)} ${searching ? 'best-matching' : 'most-seen'} of ${formatNumber(matching.length)}; narrow with \`round\`, \`since_round\`, \`status\`, \`title\` or \`kind\`._`,
                     '',
                   ]
                 : []),
               markdownTable(
                 [
+                  ...(searching ? ['Score'] : []),
                   'Fingerprint',
                   'Status',
                   'Classes',
@@ -2225,7 +2323,7 @@ export function registerFindingIndex(server: McpServer): void {
                   'Title / signature',
                 ],
                 rows,
-                new Set([4]),
+                new Set(searching ? [0, 5] : [4]),
               ),
               // Each block contributes its heading only when it has rows;
               // pushing an empty string unconditionally leaves a stray blank
@@ -2408,6 +2506,7 @@ export function registerFindingIndex(server: McpServer): void {
           set('retraction_reason', retraction_reason);
           set('title', title);
           set('note', note);
+          set('dev_only', dev_only);
           set('last_seen_round', round);
           if (changed.length === 0) {
             return result(
@@ -2481,6 +2580,7 @@ export function registerFindingIndex(server: McpServer): void {
                     fix_outcome_on: f.fix_outcome_on ?? fix_outcome_on,
                     retraction_reason: f.retraction_reason ?? retraction_reason,
                     note: f.note ?? f.notes,
+                    dev_only: f.dev_only ?? dev_only,
                   }),
                 ),
             );
@@ -2695,6 +2795,9 @@ export function registerFindingIndex(server: McpServer): void {
               `First seen: ${existing.first_seen_round}; last seen: ${existing.last_seen_round}; seen ${existing.seen_count}×.`,
               indexPathLine,
               existing.note ? `Note: ${existing.note}` : '',
+              existing.dev_only === true
+                ? 'Dev-only: a production build does not have this population.'
+                : '',
               '',
               fixReferences(existing).length > 0
                 ? `Fixed by: ${fixReferences(existing).join(', ')}${abVerified(existing.verified_by_ab) ? ` (${abLabel(existing.verified_by_ab)})` : ' (NOT A/B verified — the fix is a claim, not a measured result)'}`
@@ -2744,6 +2847,7 @@ export function registerFindingIndex(server: McpServer): void {
           retraction_reason,
           title,
           note: note ?? notes,
+          dev_only,
         });
         saveIndex(indexPath, index);
         return result(
