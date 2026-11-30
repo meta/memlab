@@ -360,6 +360,29 @@ test('summarize: an over-budget array keeps its count, top rows and leading rows
   assert.equal(plain.summary, undefined);
 });
 
+test('summarize: a result under budget compact but over it printed is summarized', () => {
+  const rows = Array.from({length: 300}, (_, i) => ({a: i, b: {c: i}}));
+  assert.ok(Buffer.byteLength(JSON.stringify(rows)) <= 8192);
+  assert.ok(Buffer.byteLength(JSON.stringify(rows, null, 2)) > 8192);
+  const out = shrinkResult(rows, 8192, {summarize: true});
+  assert.equal(out.truncated, true);
+  assert.equal(out.summary.count, 300);
+  assert.ok(Buffer.byteLength(JSON.stringify(out.value, null, 2)) <= 8192);
+  // Without `summarize`, the compact size decides, as before.
+  assert.equal(shrinkResult(rows, 8192).truncated, false);
+});
+
+test('summarize: a very long result is summarized to the same budget', () => {
+  const rows = Array.from({length: 1_000_000}, (_, i) => ({
+    name: `c${i}`,
+    retainedSize: i % 9973,
+  }));
+  const out = shrinkResult(rows, 8192, {summarize: true});
+  assert.equal(out.summary.count, 1_000_000);
+  assert.ok(out.value.__sample.length > 5);
+  assert.ok(Buffer.byteLength(JSON.stringify(out.value, null, 2)) <= 8192);
+});
+
 test('summarize: a census map ranks by value; sorted leading rows need no top', () => {
   const census = Object.fromEntries(
     Array.from({length: 5000}, (_, i) => [`Class${i}`, i]),

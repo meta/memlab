@@ -232,7 +232,17 @@ export function shrinkResult(
         .replace(/\uFFFD$/, '') + '…'
     );
   };
-  if (size(value) <= maxBytes) {
+  // A summarized result is printed indented, so every check is made on
+  // that size.
+  const printed = (v: unknown): number => {
+    try {
+      return Buffer.byteLength(JSON.stringify(v, null, 2) ?? '', 'utf8');
+    } catch {
+      return size(v);
+    }
+  };
+  const measure = opts.summarize === true ? printed : size;
+  if (measure(value) <= maxBytes) {
     return {value, truncated: false, droppedEntries: 0, keptEntries: -1};
   }
 
@@ -262,7 +272,7 @@ export function shrinkResult(
     return v;
   };
   let shrunk = abbreviate(value);
-  if (size(shrunk) <= maxBytes) {
+  if (measure(shrunk) <= maxBytes) {
     return {
       value: shrunk,
       truncated: false,
@@ -293,15 +303,6 @@ export function shrinkResult(
     return {value: shrunk, truncated: true, droppedEntries: 0, keptEntries: -1};
   }
   if (opts.summarize === true) {
-    // Measured as printed (indented), so the summary fits the budget on
-    // screen, not only as compact JSON.
-    const printed = (v: unknown): number => {
-      try {
-        return Buffer.byteLength(JSON.stringify(v, null, 2) ?? '', 'utf8');
-      } catch {
-        return size(v);
-      }
-    };
     const s = summarizeEntries(shrunk as object, maxBytes, printed);
     if (s != null) {
       return {
@@ -317,7 +318,7 @@ export function shrinkResult(
   let hi = entries.length;
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
-    if (size(entries.take(mid)) <= maxBytes) lo = mid;
+    if (measure(entries.take(mid)) <= maxBytes) lo = mid;
     else hi = mid - 1;
   }
   if (lo > 0) {
@@ -533,7 +534,9 @@ function summarizeEntries(
   };
   for (let topN = top.length; topN >= 0; topN = topN > 3 ? 3 : topN - 1) {
     let lo = 0;
-    let hi = count;
+    // Every sampled entry prints at least one byte, so at most `maxBytes`
+    // of them fit.
+    let hi = Math.min(count, Math.max(0, Math.floor(maxBytes)));
     while (lo < hi) {
       const mid = Math.ceil((lo + hi) / 2);
       if (size(build(mid, topN)) <= maxBytes) lo = mid;
