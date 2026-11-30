@@ -264,6 +264,7 @@ export function translateAliases(
       `\`run_dir\` as \`snapshot: ${baseName(p)}\` (rung ${paths.indexOf(p)} of ${paths.length}; \`rungs: [i]\` picks another)`,
     );
   }
+  clampBudgets(out, shape, notes);
   if ('background' in out && !('background' in shape)) {
     if (out.background === true) {
       notes.push(
@@ -273,4 +274,52 @@ export function translateAliases(
     delete out.background;
   }
   return {args: out, notes};
+}
+
+/**
+ * Numeric parameters whose bound is a budget (how long to wait, how many rows
+ * to print), where a larger value can only mean "as many as allowed". A bound
+ * that encodes meaning, such as a fraction's `max(1)`, is not one of them.
+ */
+const BUDGET_PARAM =
+  /^(wait_ms|limit|top|page_size|context_lines|around)$|^(max|top)_/;
+
+/** The inclusive `.max()` of a zod number, through optional/default/nullable. */
+function numberMax(raw: unknown): number | null {
+  let def = (raw as {_def?: Record<string, unknown>})?._def;
+  for (let i = 0; i < 6 && def != null; i++) {
+    const tn = String(def.typeName ?? '');
+    if (tn === 'ZodNumber') {
+      const checks = Array.isArray(def.checks) ? def.checks : [];
+      const max = checks.find(
+        (c: {kind?: string; inclusive?: boolean}) =>
+          c.kind === 'max' && c.inclusive !== false,
+      ) as {value?: unknown} | undefined;
+      return typeof max?.value === 'number' ? max.value : null;
+    }
+    if (tn !== 'ZodOptional' && tn !== 'ZodDefault' && tn !== 'ZodNullable') {
+      return null;
+    }
+    def = (def.innerType as {_def?: Record<string, unknown>})?._def;
+  }
+  return null;
+}
+
+/**
+ * Read a budget past its maximum as the maximum, instead of the schema
+ * refusing the whole call over a number that could only mean "the most".
+ */
+function clampBudgets(
+  out: Record<string, unknown>,
+  shape: Record<string, unknown>,
+  notes: string[],
+): void {
+  for (const [key, raw] of Object.entries(shape)) {
+    const v = out[key];
+    if (typeof v !== 'number' || !BUDGET_PARAM.test(key)) continue;
+    const max = numberMax(raw);
+    if (max == null || v <= max) continue;
+    out[key] = max;
+    notes.push(`\`${key}: ${v}\` as ${max} (its maximum)`);
+  }
 }

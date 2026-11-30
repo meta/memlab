@@ -92,3 +92,5 @@ These conventions hold across the tools:
   optional `rungs`: indexes, or `"first"` / `"last"`) as the rung paths a tool
   without `run_dir` takes. A call is refused only when the meaning is
   ambiguous, such as an alias and the name it means given different values.
+  A budget past its maximum, such as `wait_ms` or `limit`, is read as the
+  maximum, with a note.

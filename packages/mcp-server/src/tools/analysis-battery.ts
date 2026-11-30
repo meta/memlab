@@ -2435,10 +2435,10 @@ export function registerAnalysisBattery(server: McpServer): void {
         .number()
         .int()
         .min(0)
-        .max(110000)
+        .max(MAX_STATUS_WAIT_MS)
         .optional()
         .describe(
-          `Wait up to this long for a running battery to finish before answering, instead of returning RUNNING at once. Capped at ${MAX_STATUS_WAIT_MS} so the call stays under the client tool timeout; a larger value is accepted and clamped. Returns as soon as it finishes. Without \`battery_id\`, waits on the one running battery (if exactly one is).`,
+          `Wait up to this long for a running battery to finish before answering, instead of returning RUNNING at once. Capped at ${MAX_STATUS_WAIT_MS} so the call stays under the client tool timeout; a larger value is read as the cap. Returns as soon as it finishes. Without \`battery_id\`, waits on the one running battery (if exactly one is).`,
         ),
     },
     async ({battery_id: requested, wait_ms}) => {

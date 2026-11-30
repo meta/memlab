@@ -304,10 +304,10 @@ export function registerJobs(server: McpServer): void {
         .number()
         .int()
         .min(0)
-        .max(110000)
+        .max(MAX_STATUS_WAIT_MS)
         .optional()
         .describe(
-          `Wait up to this long for a running job to finish before answering, instead of returning its progress at once. Capped at ${MAX_STATUS_WAIT_MS} so the call stays under the client tool timeout.`,
+          `Wait up to this long for a running job to finish before answering, instead of returning its progress at once. Capped at ${MAX_STATUS_WAIT_MS} so the call stays under the client tool timeout; a larger value is read as the cap.`,
         ),
     },
     async ({job_id, wait_ms}) => {

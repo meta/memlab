@@ -238,7 +238,8 @@ Ladder analyses can take longer than the assistant waits for a tool call.
   `memlab_eval_across({async: true})` run in the background too.
 - **Waiting.** `memlab_job_status` and `memlab_battery_status` take `wait_ms`,
   up to 90 seconds, so the call returns before a client gives up on it. A
-  RUNNING reply says when it was written, so a late reply reads as stale.
+  larger value is read as 90 seconds, with a note. A RUNNING reply says when
+  it was written, so a late reply reads as stale.
 - **Time limit.** Every call runs under a 90-second limit by default, longer
   on heaps over 10 million nodes (9 µs per node). Every tool takes `timeout_ms`
   to change it for one call, and `MEMLAB_ANALYSIS_TIMEOUT_MS` changes it for

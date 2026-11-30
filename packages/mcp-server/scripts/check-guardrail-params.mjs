@@ -187,6 +187,25 @@ test('background on a tool without a background mode is dropped with a note', ()
   );
 });
 
+test('a budget past its maximum is read as the maximum', () => {
+  const shape = {
+    wait_ms: z.number().int().min(0).max(90000).optional(),
+    limit: z.number().max(100).default(20),
+    threshold: z.number().max(1).optional(),
+  };
+  const r = translateAliases({wait_ms: 200000, limit: 500}, shape);
+  assert.deepEqual(r.args, {wait_ms: 90000, limit: 100});
+  assert.deepEqual(r.notes, [
+    '`wait_ms: 200000` as 90000 (its maximum)',
+    '`limit: 500` as 100 (its maximum)',
+  ]);
+  // Within range, and a bound that encodes meaning, are left to the schema.
+  assert.deepEqual(translateAliases({wait_ms: 5, threshold: 5}, shape).args, {
+    wait_ms: 5,
+    threshold: 5,
+  });
+});
+
 /**
  * A fake server through the real guardrail: `tools/call` requests go through
  * the request-level wrapper, then the SDK-style handler below parses the
@@ -230,4 +249,18 @@ test('a direct call reads the aliases and says so', async () => {
   const r = await call('memlab_fake_node_ids', {node_id: 42});
   assert.match(textOf(r), /_Read `node_id` as `node_ids: \[42\]`\._/);
   assert.match(textOf(r), /got \[42\]/);
+});
+
+test('job_status wait_ms over the cap is clamped, not refused', async () => {
+  const {server, call} = fakeServer();
+  const {registerJobs, MAX_STATUS_WAIT_MS} = await load('tools/jobs.js');
+  registerJobs(server);
+  const r = await call('memlab_job_status', {job_id: 'nope', wait_ms: 200000});
+  assert.match(
+    textOf(r),
+    new RegExp(
+      `\`wait_ms: 200000\` as ${MAX_STATUS_WAIT_MS} \\(its maximum\\)`,
+    ),
+  );
+  assert.match(textOf(r), /no job `nope`/);
 });
