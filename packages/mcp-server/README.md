@@ -162,7 +162,7 @@ Two flags, placed right after the command, are for a program that wraps the CLI:
 
 With either flag, the exit status is 1 when any call reports `is_error`, a refusal included. Without them it stays 0 for a tool error, as before, and is 1 only when the CLI could not run a call at all.
 
-A third flag, **`--record <file>`** (`call` and `script` only, not with `--socket`), empties `<file>` and has the server append one JSON line to it per recording tool call: `memlab_round_audit`, `memlab_leak_report`, `memlab_verify_fix`, `memlab_finding_index` (`check`), `memlab_duplicated_strings` and `memlab_largest_objects`. Each line is `{"contract", "tool", "kind", "at", "data"}`, where `data` holds the tool's verdicts, counts and class names, never snapshot paths or string contents (see `src/session-record.ts`). Answers, output and exit status are the same with or without it.
+A third flag, **`--record <file>`** (`call` and `script` only, not with `--socket`), empties `<file>` and has the server append one JSON line to it per recording tool call: `memlab_round_audit`, `memlab_leak_report`, `memlab_verify_fix`, `memlab_finding_index` (`check`), `memlab_duplicated_strings` and `memlab_largest_objects`. Each line is `{"contract", "tool", "kind", "at", "data"}`, where `data` holds the tool's verdicts, counts and class names, never snapshot paths or string contents (see `src/session-record.ts`). Answers, output and exit status are the same with or without it. `doctor` also reports the last upload of those records when a status file is there (see `MEMLAB_UPLOAD_STATUS_FILE`).
 
 ```bash
 memlab-cli call --json --read-only memlab_load_snapshot '{"file_path":"/tmp/a.heapsnapshot"}' \
@@ -681,6 +681,7 @@ The server keeps a few small files so that work survives a restart:
 | `MEMLAB_FINDINGS_INDEX`, `MEMLAB_JUDGE_LEDGER`, `MEMLAB_STATE_DIR` | Relocate state files (see [State and Cache Files](#state-and-cache-files)) |
 | `MEMLAB_FIX_STATUS_CMD` | Shell command with `{diff}` in it; `memlab_finding_index` prints its first output line for each fix diff a finding records (whether it landed) |
 | `MEMLAB_FIX_STATUS_TIMEOUT_MS` | Timeout for one `MEMLAB_FIX_STATUS_CMD` lookup (default 20000). A failed lookup prints why (timeout, exit code, first stderr line); `memlab_server_status` shows the last result |
+| `MEMLAB_UPLOAD_STATUS_FILE` | JSON file in which a wrapper that uploads session records writes its last attempt: `{at, exit, rounds: [{round_key, label, status, error}], error, fix, log}`, plus `skipped` when it chose not to run the upload (default `upload-status.json` in the install directory, next to `dist/`). `memlab_server_status` and `memlab-cli doctor` then show "N of M round(s) not recorded — last error: …; fix: …", "upload not attempted: <reason>; fix: …" or "all M round(s) recorded" |
 | `MEMLAB_SOURCE_LOOKUP_CMD` | Shell command with `{module}` in it that prints file paths; `memlab_source_for_finding` runs it for each module name on a finding's retainer path |
 | `MEMLAB_SOURCE_ROOT` | Directory the paths it prints are read from, to find the lines that assign the path's fields (default: the working directory). A printed path outside it is not read |
 

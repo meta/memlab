@@ -49,7 +49,7 @@ import fs from 'fs';
 import net from 'net';
 import os from 'os';
 import path from 'path';
-import {fileURLToPath} from 'url';
+import {fileURLToPath, pathToFileURL} from 'url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -361,6 +361,37 @@ class Client {
   }
 }
 
+/**
+ * The last session-record upload, from the status file the server's
+ * `upload-status.js` reads (see src/upload-status.ts), or null when there is
+ * none or the built server is not there to read it.
+ */
+async function uploadsReport(serverPath) {
+  try {
+    const mod = await import(
+      pathToFileURL(path.join(path.dirname(serverPath), 'upload-status.js'))
+        .href
+    );
+    const status = mod.readUploadStatus();
+    if (status == null) {
+      return null;
+    }
+    return {
+      summary: mod.uploadStatusLine(status),
+      at: status.at,
+      failed: status.rounds.filter(r => r.status === 'failed').length,
+      rounds: status.rounds.length,
+      last_error:
+        status.rounds.filter(r => r.status === 'failed').at(-1)?.error ??
+        status.error,
+      fix: status.fix,
+      skipped: status.skipped ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function doctor(serverPath, json) {
   const major = Number(process.versions.node.split('.')[0]);
   const nodeBin = resolveNodeBin();
@@ -372,6 +403,7 @@ async function doctor(serverPath, json) {
     handshake: null,
     server_version: null,
     tools_registered: null,
+    uploads: await uploadsReport(serverPath),
     fix: null,
   };
   const print = () => {
@@ -391,6 +423,9 @@ async function doctor(serverPath, json) {
       lines.push(`tools registered: ${report.tools_registered}`);
     } else if (report.handshake != null) {
       lines.push(`handshake: FAILED — ${report.handshake}`);
+    }
+    if (report.uploads != null) {
+      lines.push(`session-record uploads: ${report.uploads.summary}`);
     }
     if (report.fix != null) {
       lines.push(`Fix: ${report.fix}`);

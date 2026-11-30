@@ -199,3 +199,11 @@ To show the status of the code change that fixed each finding, set
 Answers are cached for ten minutes per change, a lookup that fails says why
 (a timeout, the exit code, or the first line of its error output), and
 `memlab_server_status` shows the last lookup's result.
+
+A wrapper that uploads the session records `--record` writes can report each
+attempt in a JSON status file, `MEMLAB_UPLOAD_STATUS_FILE`:
+`{at, exit, rounds: [{round_key, label, status, error}], error, fix, log}`,
+plus `skipped` (and `exit: null`) when the wrapper chose not to run the upload.
+`memlab_server_status` and `memlab-cli doctor` then say how many rounds were
+not recorded, with the last error and the fix, that the upload was not
+attempted and why, or that all were recorded.

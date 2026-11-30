@@ -15,6 +15,7 @@ import {z} from 'zod';
 import {perfSnapshot} from '../perf-stats.js';
 import {SERVER_VERSION} from '../server-version.js';
 import {fixStatusCommand, lastFixStatusOutcome} from '../fix-status.js';
+import {uploadStatusLine} from '../upload-status.js';
 import {reaperEvents, reaperSettings} from '../memory-reaper.js';
 import {listSnapshots, getCurrentHandle} from '../heap-state.js';
 import {
@@ -170,6 +171,8 @@ export function registerServerStatus(server: McpServer): void {
                   : `; last lookup (${last.diff}) FAILED: ${last.detail}`),
           );
         }
+        const uploads = uploadStatusLine();
+        if (uploads != null) lines.push(`- Session-record uploads: ${uploads}`);
         const perf = perfSnapshot();
         lines.push(
           '',
