@@ -1,0 +1,254 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+/**
+ * Unit tests for the session-record upload trigger (`MEMLAB_RECORD_UPLOAD_CMD`):
+ * debounce, one run at a time, retry with backoff, and the final attempt on
+ * shutdown. The command is a stub that appends a line to a file.
+ *
+ *   npm run build-pkg && node scripts/check-record-upload.mjs
+ *
+ * Runs against the BUILT dist/.
+ */
+import assert from 'assert/strict';
+import {spawn} from 'child_process';
+import fs from 'fs';
+import {after, beforeEach, test} from 'node:test';
+import os from 'os';
+import path from 'path';
+import {fileURLToPath, pathToFileURL} from 'url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const dist = path.join(here, '..', 'dist');
+if (!fs.existsSync(path.join(dist, 'record-upload.js'))) {
+  console.error(
+    'check-record-upload: dist/record-upload.js is missing; build first.',
+  );
+  process.exit(1);
+}
+const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
+const {noteRecord} = await load('session-record.js');
+const {recordUploadLine, recordUploadState, resetRecordUploadForTests} =
+  await load('record-upload.js');
+
+const ENV = [
+  'MEMLAB_RECORD_FILE',
+  'MEMLAB_RECORD_UPLOAD_CMD',
+  'MEMLAB_RECORD_UPLOAD_DEBOUNCE_MS',
+  'MEMLAB_RECORD_UPLOAD_BACKOFF_MS',
+  'MEMLAB_UPLOAD_RUNS',
+];
+const saved = Object.fromEntries(ENV.map(k => [k, process.env[k]]));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'memlab-record-upload-'));
+const calls = path.join(tmp, 'calls');
+
+const quote = s => `'${s.replace(/'/g, "'\\''")}'`;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const lines = () =>
+  fs.existsSync(calls)
+    ? fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean)
+    : [];
+async function waitFor(pred, ms = 3000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (pred()) {
+      return true;
+    }
+    // eslint-disable-next-line no-await-in-loop
+    await sleep(10);
+  }
+  return pred();
+}
+
+beforeEach(() => {
+  resetRecordUploadForTests();
+  for (const k of ENV) {
+    delete process.env[k];
+  }
+  fs.rmSync(calls, {force: true});
+  process.env.MEMLAB_RECORD_FILE = path.join(tmp, 'records.jsonl');
+  process.env.MEMLAB_RECORD_UPLOAD_CMD = `echo x >> ${quote(calls)}`;
+  process.env.MEMLAB_RECORD_UPLOAD_DEBOUNCE_MS = '30';
+});
+after(() => {
+  resetRecordUploadForTests();
+  for (const k of ENV) {
+    if (saved[k] == null) {
+      delete process.env[k];
+    } else {
+      process.env[k] = saved[k];
+    }
+  }
+  fs.rmSync(tmp, {recursive: true, force: true});
+});
+
+test('two reports inside the debounce window run the command once', async () => {
+  noteRecord('memlab_leak_report', 'leak_report', {});
+  noteRecord('memlab_round_audit', 'round_audit', {});
+  assert.equal(lines().length, 0, 'debounced, not run at once');
+  assert.ok(await waitFor(() => lines().length === 1));
+  await sleep(150);
+  assert.equal(lines().length, 1);
+  assert.ok(await waitFor(() => recordUploadState().last != null));
+  assert.match(recordUploadLine(), /^1 run\(s\), last \d+ s ago \(exit 0\)$/);
+});
+
+test('tool_call records alone, an unset command and MEMLAB_UPLOAD_RUNS=0 run nothing', async () => {
+  noteRecord('memlab_eval', 'tool_call', {});
+  process.env.MEMLAB_UPLOAD_RUNS = '0';
+  noteRecord('memlab_leak_report', 'leak_report', {});
+  assert.equal(recordUploadLine(), null);
+  delete process.env.MEMLAB_UPLOAD_RUNS;
+  delete process.env.MEMLAB_RECORD_UPLOAD_CMD;
+  noteRecord('memlab_leak_report', 'leak_report', {});
+  assert.equal(recordUploadState(), null);
+  await sleep(150);
+  assert.equal(lines().length, 0);
+});
+
+test('a failing command is retried after each backoff delay, then left alone', async () => {
+  process.env.MEMLAB_RECORD_UPLOAD_CMD = `echo f >> ${quote(calls)}; exit 3`;
+  process.env.MEMLAB_RECORD_UPLOAD_BACKOFF_MS = '20,40';
+  noteRecord('memlab_leak_report', 'leak_report', {});
+  assert.ok(await waitFor(() => lines().length === 1));
+  assert.ok(await waitFor(() => recordUploadState().next_at != null));
+  assert.match(recordUploadLine(), /\(exit 3\); retry 1 in \d+ s/);
+  assert.ok(await waitFor(() => recordUploadState().gave_up));
+  await sleep(150);
+  assert.equal(lines().length, 3, '1 run + 2 retries');
+  assert.match(recordUploadLine(), /^3 run\(s\).*gave up after the last retry/);
+  process.env.MEMLAB_RECORD_UPLOAD_CMD = `echo x >> ${quote(calls)}`;
+  noteRecord('memlab_leak_report', 'leak_report', {});
+  assert.ok(await waitFor(() => lines().length === 4));
+  assert.ok(await waitFor(() => recordUploadState().last?.exit === 0));
+  assert.doesNotMatch(recordUploadLine(), /gave up/);
+});
+
+test('a report written while a run is in flight gets its own run afterwards', async () => {
+  process.env.MEMLAB_RECORD_UPLOAD_CMD = `sleep 0.2; echo x >> ${quote(calls)}`;
+  noteRecord('memlab_leak_report', 'leak_report', {});
+  assert.ok(await waitFor(() => recordUploadState().running));
+  noteRecord('memlab_round_audit', 'round_audit', {});
+  assert.ok(await waitFor(() => lines().length === 2));
+  assert.equal(recordUploadState().runs, 2);
+});
+
+test('a steady stream of reports still runs within 5 debounce windows', async () => {
+  const end = Date.now() + 300;
+  while (Date.now() < end && lines().length === 0) {
+    noteRecord('memlab_leak_report', 'leak_report', {});
+    // eslint-disable-next-line no-await-in-loop
+    await sleep(15);
+  }
+  assert.ok(lines().length >= 1, 'no run while reports kept arriving');
+});
+
+test('the final attempt waits for the run in flight, not beside it', async () => {
+  const script = `
+    const {noteRecord} = await import(${JSON.stringify(pathToFileURL(path.join(dist, 'session-record.js')).href)});
+    const {recordUploadState} = await import(${JSON.stringify(pathToFileURL(path.join(dist, 'record-upload.js')).href)});
+    noteRecord('memlab_leak_report', 'leak_report', {});
+    while (!recordUploadState().running) await new Promise(r => setTimeout(r, 5));
+    noteRecord('memlab_round_audit', 'round_audit', {});
+  `;
+  const proc = spawn(process.execPath, ['--input-type=module', '-e', script], {
+    env: {
+      ...process.env,
+      MEMLAB_RECORD_UPLOAD_DEBOUNCE_MS: '0',
+      MEMLAB_RECORD_UPLOAD_CMD: `echo start >> ${quote(calls)}; sleep 0.3; echo end >> ${quote(calls)}`,
+    },
+    stdio: ['pipe', 'ignore', 'inherit'],
+  });
+  await new Promise(resolve => proc.on('exit', resolve));
+  assert.ok(await waitFor(() => lines().length === 4, 5000), lines().join());
+  assert.deepEqual(lines(), ['start', 'end', 'start', 'end']);
+});
+
+test('a run in flight at shutdown gets one more run after it, so a late failure is not stranded', async () => {
+  const script = `
+    const {noteRecord} = await import(${JSON.stringify(pathToFileURL(path.join(dist, 'session-record.js')).href)});
+    const {recordUploadState} = await import(${JSON.stringify(pathToFileURL(path.join(dist, 'record-upload.js')).href)});
+    noteRecord('memlab_leak_report', 'leak_report', {});
+    while (!recordUploadState().running) await new Promise(r => setTimeout(r, 5));
+  `;
+  const proc = spawn(process.execPath, ['--input-type=module', '-e', script], {
+    env: {
+      ...process.env,
+      MEMLAB_RECORD_UPLOAD_DEBOUNCE_MS: '0',
+      MEMLAB_RECORD_UPLOAD_CMD: `echo start >> ${quote(calls)}; sleep 0.3; echo end >> ${quote(calls)}; exit 1`,
+    },
+    stdio: ['pipe', 'ignore', 'inherit'],
+  });
+  await new Promise(resolve => proc.on('exit', resolve));
+  assert.ok(await waitFor(() => lines().length === 4, 5000), lines().join());
+  assert.deepEqual(lines(), ['start', 'end', 'start', 'end']);
+});
+
+test('a final attempt whose spawn fails asynchronously does not crash the exit', async () => {
+  const script = `
+    const {noteRecord} = await import(${JSON.stringify(pathToFileURL(path.join(dist, 'session-record.js')).href)});
+    noteRecord('memlab_leak_report', 'leak_report', {});
+  `;
+  const proc = spawn(process.execPath, ['--input-type=module', '-e', script], {
+    env: {
+      ...process.env,
+      MEMLAB_RECORD_UPLOAD_DEBOUNCE_MS: '600000',
+      PATH: path.join(tmp, 'no-such-dir'),
+    },
+    stdio: ['pipe', 'ignore', 'pipe'],
+  });
+  let stderr = '';
+  proc.stderr.on('data', d => (stderr += d));
+  const code = await new Promise(resolve => proc.on('exit', resolve));
+  assert.equal(code, 0, stderr);
+});
+
+/** A server process that writes one report and is then stopped. */
+function child(stop) {
+  const script = `
+    const {noteRecord} = await import(${JSON.stringify(pathToFileURL(path.join(dist, 'session-record.js')).href)});
+    noteRecord('memlab_leak_report', 'leak_report', {});
+    ${stop}
+  `;
+  const proc = spawn(process.execPath, ['--input-type=module', '-e', script], {
+    env: {...process.env, MEMLAB_RECORD_UPLOAD_DEBOUNCE_MS: '600000'},
+    stdio: ['pipe', 'ignore', 'inherit'],
+  });
+  return new Promise(resolve =>
+    proc.on('exit', (code, signal) => resolve({code, signal})),
+  );
+}
+
+test('shutdown sends the owed upload once: SIGTERM keeps its default exit, and an empty event loop', async () => {
+  const term = await child(
+    `process.kill(process.pid, 'SIGTERM'); setTimeout(() => {}, 5000);`,
+  );
+  assert.equal(term.signal, 'SIGTERM');
+  assert.ok(
+    await waitFor(() => lines().length === 1),
+    'final attempt after SIGTERM',
+  );
+  const idle = await child('');
+  assert.equal(idle.code, 0);
+  assert.ok(
+    await waitFor(() => lines().length === 2),
+    'final attempt at beforeExit',
+  );
+  await sleep(150);
+  assert.equal(lines().length, 2, 'one final attempt each');
+});
+
+test('nothing owed at shutdown, nothing sent', async () => {
+  delete process.env.MEMLAB_RECORD_UPLOAD_CMD;
+  const idle = await child('');
+  assert.equal(idle.code, 0);
+  await sleep(150);
+  assert.equal(lines().length, 0);
+});

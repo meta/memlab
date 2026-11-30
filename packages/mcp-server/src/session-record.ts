@@ -15,6 +15,7 @@ import path from 'path';
 
 import {getSnapshotMetadata} from './heap-state.js';
 import {lastSnapshotReadInScope, noteRoundPath} from './read-scope.js';
+import {scheduleRecordUpload} from './record-upload.js';
 import {SERVER_VERSION} from './server-version.js';
 
 /**
@@ -95,6 +96,9 @@ export function noteRecord(
   };
   try {
     fs.appendFileSync(file, JSON.stringify(record) + '\n');
+    // A report closes a round's analysis; per-call lines alone are not worth
+    // an upload.
+    if (kind !== 'tool_call') scheduleRecordUpload();
   } catch (err) {
     console.error(
       `memlab: could not write the ${tool} record to ${file}: ${err instanceof Error ? err.message : String(err)}`,

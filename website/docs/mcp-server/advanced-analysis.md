@@ -239,3 +239,11 @@ plus `skipped` (and `exit: null`) when the wrapper chose not to run the upload.
 `memlab_server_status` and `memlab-cli doctor` then say how many rounds were
 not recorded, with the last error and the fix, that the upload was not
 attempted and why, or that all were recorded.
+
+To have the server run that upload itself, set `MEMLAB_RECORD_UPLOAD_CMD` to
+a shell command. The server runs it 30 seconds after a report-type record
+(`MEMLAB_RECORD_UPLOAD_DEBOUNCE_MS`), one run at a time and detached from the
+server. A run that exits non-zero is retried after 1, 5 and 15 minutes
+(`MEMLAB_RECORD_UPLOAD_BACKOFF_MS`). An upload still owed when the server
+exits is attempted once more. `MEMLAB_UPLOAD_RUNS=0` turns it off, and
+`memlab_server_status` shows the last run and the next retry.
