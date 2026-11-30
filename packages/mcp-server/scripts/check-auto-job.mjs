@@ -156,3 +156,39 @@ test('a .gz rung is priced at its inflated size', () => {
   });
   assert.equal(g.ms, p.ms);
 });
+
+test('cached rungs a whole-heap scan reads are priced by node count', () => {
+  hs.clearAllSnapshots();
+  process.env.MEMLAB_AUTO_JOB_MS = '90000';
+  try {
+    for (const p of [a, b]) {
+      const m = hs.setSnapshot(
+        {},
+        p,
+        {
+          fileName: path.basename(p),
+          nodeCount: 20e6,
+          edgeCount: 0,
+          totalSize: 0,
+          env: 'browser',
+        },
+        {replace: false},
+      );
+      hs.setCachedHandle(m.handle, true);
+    }
+    const est = shouldAutoJob('memlab_collection_diff', {paths: [a, b]});
+    assert.notEqual(est, null);
+    assert.equal(est.toParse, 0);
+    assert.equal(est.cached, 2);
+    assert.ok(est.scanMs > 90000, `scan ${est.scanMs}`);
+    assert.match(
+      autoJobReply('memlab_collection_diff', 'cd01', est, false),
+      /0 rung\(s\) to parse, 2 cached \(~\d+ s to scan\)/,
+    );
+    // A tool without a fixed whole-heap scan still prices them at 0.
+    assert.equal(shouldAutoJob('memlab_ladder_probe', {paths: [a, b]}), null);
+  } finally {
+    process.env.MEMLAB_AUTO_JOB_MS = '150';
+    hs.clearAllSnapshots();
+  }
+});

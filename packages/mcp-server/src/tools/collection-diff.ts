@@ -38,6 +38,8 @@ import {findResidentByPath, getSnapshotByHandle} from '../heap-state.js';
 import memlabHeapAnalysis from '@memlab/heap-analysis';
 import {ObjectGrowthTracker, formatObjectGrowth} from './object-growth.js';
 import {missingSnapshotMessage} from '../rung-select.js';
+import {armScanBudgetFor, scaledTimeoutMs} from '../snapshot-borrow.js';
+import {ScanTimeoutError} from '../analysis-budget.js';
 
 const {utils: memlabUtils} = memlabCore;
 const {getFullHeapFromFile} = memlabHeapAnalysis;
@@ -450,7 +452,7 @@ export function registerCollectionDiff(server: McpServer): void {
       'This is the discovery half of memlab_collection_trend, which is excellent but requires a locator you must already know — so every accumulating collection had to be found first by hand-tracing a retainer path, and the ones nobody thought to trace were never found at all. ' +
       'It is also the answer to the case the single-snapshot tools structurally cannot see: memlab_cache_analysis and memlab_growth_signals rank by SIZE on one rung, so they surface big-and-static collections and miss the small-but-unbounded one. This tool applies NO size floor — growth is the filter — because the store that matters most may hold 2 entries at the baseline. ' +
       'The signatures it emits are valid memlab_collection_trend locators: confirm a candidate, and later verify a fix, by pasting one straight in. ' +
-      'Loads each rung transiently in LIGHT mode (one graph resident at a time), so it is safe on ladders too large to hold in memory at once. ' +
+      'Loads each rung transiently in LIGHT mode (one graph resident at a time), so it is safe on ladders too large to hold in memory at once; a rung already parsed is read from memory. Each rung gets its own scan budget, and a call whose rungs predict more than 90 s (parse, or scan of cached rungs) runs as a background job. ' +
       'Pass include_objects:true to also list same-id objects of ANY class whose edge count or retained size grew at every rung (record buffers on plugin objects, linked-list holders with their chain length) — growth the Map/Set/Array view does not name.',
     {
       run_dir: z
@@ -524,6 +526,12 @@ export function registerCollectionDiff(server: McpServer): void {
         .describe(
           'include_objects: retained growth in KB that qualifies (default 50).',
         ),
+      timeout_ms: z
+        .number()
+        .optional()
+        .describe(
+          "Scan budget PER RUNG in ms (default: scaled to the rung's file size, at least 60 s; 0 for none).",
+        ),
     },
     async ({
       run_dir,
@@ -538,7 +546,10 @@ export function registerCollectionDiff(server: McpServer): void {
       include_objects,
       object_min_edge_growth,
       object_min_retained_kb,
+      timeout_ms,
     }) => {
+      // The rung being read, for a scan that runs out of budget.
+      let scanning = '';
       try {
         const {paths: resolved, cyclesPerRung} = resolveRunOrPaths({
           run_dir,
@@ -565,6 +576,7 @@ export function registerCollectionDiff(server: McpServer): void {
         let objectLines: string[] = [];
         precheckFileSizes(resolved, max_file_size_mb);
         for (const p of resolved) {
+          scanning = p.replace(/^.*\//, '');
           let local: string;
           let fetchedFrom: string | null = null;
           try {
@@ -588,6 +600,9 @@ export function registerCollectionDiff(server: McpServer): void {
             fetchedFrom != null,
           );
           if (refusal != null) return errorResult(refusal);
+          // Per rung: one budget for the whole ladder let four cached rungs
+          // of 5M+ nodes run out of it on the third.
+          armScanBudgetFor(scaledTimeoutMs(sizeMB, timeout_ms));
           const resident = findResidentByPath(local);
           const residentSnapshot =
             resident != null ? getSnapshotByHandle(resident.handle) : null;
@@ -734,6 +749,11 @@ export function registerCollectionDiff(server: McpServer): void {
         );
         return toolResult(lines.join('\n'), pathsHeader(labels));
       } catch (error) {
+        if (error instanceof ScanTimeoutError) {
+          return errorResult(
+            `Failed to diff collections: the scan of ${scanning} ran out of its ${Math.round(error.timeoutMs / 1000)} s budget. Pass a larger \`timeout_ms\` (per rung, 0 for none), or \`background: true\` to run it as a job.`,
+          );
+        }
         return errorResult(
           `Failed to diff collections: ${error instanceof Error ? error.message : String(error)}`,
         );

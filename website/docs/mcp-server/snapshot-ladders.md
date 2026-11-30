@@ -261,7 +261,11 @@ Ladder analyses can take longer than the assistant waits for a tool call.
 
 - **Background jobs.** Start a tool with `memlab_start_job` and collect the
   result with `memlab_job_status`. `memlab_load_snapshot({async: true})` and
-  `memlab_eval_across({async: true})` run in the background too. A job runs
+  `memlab_eval_across({async: true})` run in the background too. A ladder
+  tool whose rungs predict more than 90 seconds (the parses, and for
+  `memlab_collection_diff` the scan of rungs already in memory) starts as a
+  job on its own and returns the job id; `background: false` keeps it in the
+  foreground. A job runs
   in the server's own process, and a snapshot parse or heap scan is one
   synchronous step, so other calls wait until it returns, even ones that read
   no snapshot. A call that waited ends with "_Waited up to ~N s before it
@@ -277,7 +281,10 @@ Ladder analyses can take longer than the assistant waits for a tool call.
   to change it for one call, and `MEMLAB_ANALYSIS_TIMEOUT_MS` changes it for
   all calls. A scan that runs past it returns "analysis stopped" instead of
   blocking the server. `memlab_sweep` gives each section its own limit and
-  lists the sections that ran out.
+  lists the sections that ran out. `memlab_collection_diff`,
+  `memlab_eval_across`, `memlab_ab_compare` and `memlab_ladder_probe` give
+  each rung its own limit, scaled to the rung's file size, so a long ladder
+  does not run out on its last rungs.
 - **Jobs survive restarts.** Job handles are written to `~/.memlab/jobs/`
   (`MEMLAB_STATE_DIR`), so a restarted server, or a second one, still answers
   for them: with the result, "running in another memlab server", or ORPHANED

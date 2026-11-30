@@ -43,6 +43,19 @@ export const AUTO_JOB_TOOLS = new Set([
 /** Parse plus a first pass, per MB of snapshot file not already in memory. */
 const MS_PER_MB = 55;
 
+/**
+ * Whole-heap scan per node of a rung ALREADY in memory, for the tools whose
+ * every rung costs a full scan. A cached rung used to be priced at 0, so a
+ * call over cached rungs never went to the background and ran out of the
+ * foreground budget instead: `memlab_collection_diff` over four cached rungs
+ * of a large web app (5-6M nodes each) stopped after ~56M scanned nodes in 90
+ * s. Measured at 3.9 µs per node on an idle host; priced at 5 µs for a busy
+ * one.
+ */
+export const SCAN_MS_PER_NODE: Readonly<Record<string, number>> = {
+  memlab_collection_diff: 0.005,
+};
+
 export function autoJobThresholdMs(): number {
   const raw = process.env.MEMLAB_AUTO_JOB_MS;
   const n = raw == null || raw.trim() === '' ? NaN : Number(raw);
@@ -62,6 +75,8 @@ export interface RungEstimate {
   ms: number;
   toParse: number;
   cached: number;
+  /** The part of `ms` that scans cached rungs. */
+  scanMs: number;
 }
 
 function sizeMB(p: string): number | null {
@@ -120,13 +135,19 @@ export function rungFilesOf(params: Record<string, unknown>): string[] {
   return out;
 }
 
-export function estimateRungReads(files: readonly string[]): RungEstimate {
+export function estimateRungReads(
+  files: readonly string[],
+  scanMsPerNode = 0,
+): RungEstimate {
   let ms = 0;
   let toParse = 0;
   let cached = 0;
+  let scanMs = 0;
   for (const f of new Set(files)) {
-    if (findResidentByPath(f) != null) {
+    const resident = findResidentByPath(f);
+    if (resident != null) {
       cached++;
+      scanMs += resident.nodeCount * scanMsPerNode;
       continue;
     }
     const mb = sizeMB(f);
@@ -134,7 +155,12 @@ export function estimateRungReads(files: readonly string[]): RungEstimate {
     toParse++;
     ms += mb * MS_PER_MB;
   }
-  return {ms: Math.round(ms), toParse, cached};
+  return {
+    ms: Math.round(ms + scanMs),
+    toParse,
+    cached,
+    scanMs: Math.round(scanMs),
+  };
 }
 
 /**
@@ -151,7 +177,7 @@ export function shouldAutoJob(
   if (p.background === false || p.async === false) return null;
   // A tool with its own `async` starts its own job.
   if (p.async === true) return null;
-  const est = estimateRungReads(rungFilesOf(p));
+  const est = estimateRungReads(rungFilesOf(p), SCAN_MS_PER_NODE[name] ?? 0);
   if (p.background === true) return est;
   const threshold = autoJobThresholdMs();
   return threshold > 0 && est.ms > threshold ? est : null;
@@ -168,7 +194,7 @@ export function autoJobReply(
     `Started \`${name}\` as background job \`${jobId}\`` +
       (forced
         ? ' (`background: true`).'
-        : `: ${est.toParse} rung(s) to parse${est.cached > 0 ? `, ${est.cached} cached` : ''}, predicted ~${eta} s, over the ${Math.round(autoJobThresholdMs() / 1000)} s foreground budget.`),
+        : `: ${est.toParse} rung(s) to parse${est.cached > 0 ? `, ${est.cached} cached${est.scanMs > 0 ? ` (~${Math.max(1, Math.round(est.scanMs / 1000))} s to scan)` : ''}` : ''}, predicted ~${eta} s, over the ${Math.round(autoJobThresholdMs() / 1000)} s foreground budget.`),
     '',
     `Collect it with \`memlab_job_status({job_id: "${jobId}", wait_ms: 90000})\`, which also shows the progress notes the job has written so far. Pass \`background: false\` to run in the foreground instead.`,
     '',
