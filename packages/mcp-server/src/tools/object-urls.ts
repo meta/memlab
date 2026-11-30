@@ -13,8 +13,20 @@ import type {IHeapSnapshot} from '@memlab/core';
 import fs from 'fs';
 import path from 'path';
 import {z} from 'zod';
-import {getSnapshot} from '../heap-state.js';
+import {findResidentByPath, getSnapshot} from '../heap-state.js';
 import {mapResidentFirst, withSnapshotAt} from '../snapshot-borrow.js';
+import memlabCore from '@memlab/core';
+import {prewarmSidecars} from '../sidecar-prewarm.js';
+import {
+  ensureSidecar,
+  flushSidecarWrites,
+  normalizeClassName,
+  readSidecarAsync,
+  type SnapshotIndex,
+} from '../snapshot-index.js';
+import {resolveSnapshotPath} from './load-snapshot.js';
+
+const {utils: memlabUtils} = memlabCore;
 import {loadRunManifest} from '../run-manifest.js';
 import {resolveLadderPaths} from './ladder.js';
 import {linearFit} from './ladder-probe.js';
@@ -105,6 +117,56 @@ export function countObjectUrls(snapshot: IHeapSnapshot): ObjectUrlCounts {
       out.registerEntries += entries;
     }
   });
+  out.uniqueBlobUrls = unique.size;
+  return out;
+}
+
+const STRING_TYPES = new Set([
+  'string',
+  'concatenated string',
+  'sliced string',
+]);
+
+/**
+ * The counts a rung's sidecar index answers without its graph: `blob:`
+ * strings (a string node's class is its content), Blob/File wrappers, and
+ * register entries (holders of a `property` edge named by a `blob:` URL).
+ * The holder edges and the register objects need the graph, so they are
+ * empty here.
+ */
+export function objectUrlCountsFromIndex(
+  index: SnapshotIndex,
+): ObjectUrlCounts {
+  const out: ObjectUrlCounts = {
+    blobStrings: 0,
+    uniqueBlobUrls: 0,
+    registers: 0,
+    registerEntries: 0,
+    registerByType: new Map(),
+    blobs: 0,
+    files: 0,
+    holders: new Map(),
+  };
+  const unique = new Set<string>();
+  for (const [key, [count]] of Object.entries(index.classes)) {
+    const sep = key.indexOf('::');
+    if (sep < 0) continue;
+    const type = key.slice(0, sep);
+    const name = key.slice(sep + 2);
+    if (STRING_TYPES.has(type)) {
+      if (!name.startsWith(BLOB_PREFIX)) continue;
+      out.blobStrings += count;
+      if (unique.size < MAX_UNIQUE) unique.add(name);
+    } else if (type === 'object' || type === 'native') {
+      if (name === 'Blob') out.blobs += count;
+      else if (name === 'File') out.files += count;
+    }
+  }
+  for (const [name, byType] of Object.entries(index.edgeNames)) {
+    if (name.startsWith(BLOB_PREFIX)) {
+      out.registerEntries += byType.property ?? 0;
+    }
+  }
   out.uniqueBlobUrls = unique.size;
   return out;
 }
@@ -276,7 +338,7 @@ export function registerObjectUrls(server: McpServer): void {
     'memlab_object_urls',
     'Unrevoked `blob:` object URLs — a leak that every heap-size metric misses, because each live URL pins its Blob in the browser blob registry, OFF the V8 heap. ' +
       'Counts `blob:` URL strings, the entries of an instrumented `URL.createObjectURL` register (grouped by File/Blob/MediaSource), live Blob/File wrappers, and which property edges hold the URLs. ' +
-      'With `run_dir` (or `paths`) it counts every rung and reports per-cycle rates, plus the in-page register byte totals the leak-hunt runner records per rung (`object_url_bytes`). When the round traced `URL.createObjectURL` (runner `--trace-object-urls`), it also ranks the CREATORS of the live URLs (calling frame, count per rung, rate, bytes) and prints the stack of the fastest-growing one. Without either it reads the loaded snapshot.',
+      'With `run_dir` (or `paths`) it counts every rung and reports per-cycle rates, plus the in-page register byte totals the leak-hunt runner records per rung (`object_url_bytes`). Only the last rung is parsed (for the holder edges and register types); the others are counted from their sidecar index, or from memory when already parsed (`detail: "all"` parses every rung). When the round traced `URL.createObjectURL` (runner `--trace-object-urls`), it also ranks the CREATORS of the live URLs (calling frame, count per rung, rate, bytes) and prints the stack of the fastest-growing one. Without either it reads the loaded snapshot.',
     {
       run_dir: z
         .string()
@@ -290,8 +352,15 @@ export function registerObjectUrls(server: McpServer): void {
         .describe(
           'Ordered snapshot paths, oldest first (or ["ladder:<name>"]), instead of run_dir.',
         ),
+      detail: z
+        .enum(['last', 'all'])
+        .optional()
+        .default('last')
+        .describe(
+          'Which rungs are read from their graph: `last` (default) parses only the last rung, for the holder edges and register types, and counts the others from their sidecar index (or from memory when already parsed); `all` parses every rung.',
+        ),
     },
-    async ({run_dir, paths}) => {
+    async ({run_dir, paths, detail}) => {
       try {
         if (run_dir == null && (paths == null || paths.length === 0)) {
           return toolResult(singleReport(countObjectUrls(getSnapshot())));
@@ -316,11 +385,45 @@ export function registerObjectUrls(server: McpServer): void {
         }
         const visits =
           settlePath != null ? [...rungPaths, settlePath] : rungPaths;
+        const lastAt = rungPaths.length - 1;
+        // Only the last rung needs its graph (holders, register types); a
+        // rung already in memory is counted from it, the rest from their
+        // sidecar index, built in parallel workers when missing.
+        const fromIndex = visits.map(
+          (p, i) =>
+            detail !== 'all' && i !== lastAt && findResidentByPath(p) == null,
+        );
+        // A compressed rung is left to the inline path, which decompresses it.
+        const prewarm = await prewarmSidecars(
+          visits
+            .filter((p, i) => fromIndex[i] && fs.existsSync(p))
+            .map(p => ({sidecarBase: p, localPath: p})),
+        );
+        let parsedForIndex = prewarm.built;
         const counted = await mapResidentFirst(
           visits,
           p => p,
-          p => withSnapshotAt(p, snap => countObjectUrls(snap)),
+          async (p, i) => {
+            if (!fromIndex[i]) {
+              return withSnapshotAt(p, snap => countObjectUrls(snap));
+            }
+            const index = await readSidecarAsync(p);
+            if (index != null) return objectUrlCountsFromIndex(index);
+            // No sidecar: one light parse counts the rung from its graph and
+            // leaves a sidecar for the next call.
+            parsedForIndex++;
+            const snap = await memlabUtils.getSnapshotFromFile(
+              resolveSnapshotPath(p).localPath,
+              {buildNodeIdIndex: true, verbose: false},
+            );
+            ensureSidecar(snap, p, normalizeClassName);
+            return countObjectUrls(snap);
+          },
         );
+        const indexed = fromIndex.filter(Boolean).length;
+        // Written before the reply, so a server that exits right after it
+        // (a one-shot CLI call) still leaves the sidecars for the next call.
+        if (parsedForIndex > 0) await flushSidecarWrites();
         const rows = rungPaths.map((p, i) => ({
           label: p.replace(/^.*\//, ''),
           c: counted[i],
@@ -436,6 +539,12 @@ export function registerObjectUrls(server: McpServer): void {
         if (!haveBytes && run_dir != null) {
           lines.push(
             '_No `object_url_bytes` in this run.json: the page has no instrumented register, or the round predates the runner recording it. The counts above are still the trend; the pinned BYTES are not visible from the heap._',
+            '',
+          );
+        }
+        if (indexed > 0) {
+          lines.push(
+            `_${indexed} of ${visits.length} rung(s) were counted without a full parse, from their sidecar index${parsedForIndex > 0 ? ` (${parsedForIndex} had none and got one from a light parse)` : ''}; the holders and register types are the last rung's. \`detail: "all"\` parses every rung._`,
             '',
           );
         }

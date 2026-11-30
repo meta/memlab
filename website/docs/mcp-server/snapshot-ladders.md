@@ -189,7 +189,9 @@ Some leaks are invisible in every heap figure. These tools find them:
   Blob bytes in the browser process.
 - **`memlab_object_urls`** counts `blob:` URLs that were never revoked. When
   the run traced `URL.createObjectURL`, it also ranks the calling code by
-  growth and prints the stack of the fastest-growing caller.
+  growth and prints the stack of the fastest-growing caller. It parses only
+  the last rung, for the edges that hold the URLs, and counts the other rungs
+  from their sidecar index; `detail: "all"` parses every rung.
 - **`memlab_pending_promises`** shows the native memory behind promises that
   never settle. Chrome keeps task-attribution state for every `.then`
   reaction, about 1 KB each, which no JavaScript retainer path shows.
