@@ -714,12 +714,43 @@ function isHeapObject(v: object): boolean {
   }
 }
 
+/** Deeper than this, a value prints as `[Too deep]` instead of overflowing the stack. */
+const JSON_SAFE_MAX_DEPTH = 512;
+/**
+ * `toJSON` calls that may return an object, per result. One that builds a
+ * fresh instance of its own class each call never repeats an object, so
+ * neither the cycle check nor `fromToJSON` stops it; past this, objects are
+ * walked by their own properties.
+ */
+const JSON_SAFE_MAX_TOJSON_OBJECTS = 100_000;
+/**
+ * Objects walked per result. Getters and Proxy traps run outside the vm
+ * timeout, and two that each return a fresh object branch below the depth
+ * cap; past this, a value prints as `[Too many objects]`.
+ */
+const JSON_SAFE_MAX_OBJECTS = 1_000_000;
+
+/** A thrown value as text, even one with no usable string conversion. */
+export function describeThrown(err: unknown): string {
+  try {
+    return err instanceof Error ? err.message : String(err);
+  } catch {
+    try {
+      return Object.prototype.toString.call(err);
+    } catch {
+      return `[unprintable thrown ${typeof err}]`;
+    }
+  }
+}
+
 export function jsonSafeResult(value: unknown): unknown {
   const onPath = new Set<object>();
   // What a `toJSON` returned is not passed to its own `toJSON` again (as in
   // JSON.stringify), so one that returns a fresh object cannot recurse.
   const fromToJSON = new Set<object>();
-  const walk = (v: unknown): unknown => {
+  let toJSONObjects = 0;
+  let objects = 0;
+  const walk = (v: unknown, depth: number): unknown => {
     if (typeof v === 'bigint') return v.toString();
     if (v == null || typeof v !== 'object') return v;
     const raw = unwrapNode(v) as Record<string, unknown>;
@@ -731,26 +762,30 @@ export function jsonSafeResult(value: unknown): unknown {
       // Not a heap node after all; fall through to the generic walk.
     }
     if (onPath.has(v)) return '[Circular]';
+    if (depth >= JSON_SAFE_MAX_DEPTH) return '[Too deep]';
+    if (++objects > JSON_SAFE_MAX_OBJECTS) return '[Too many objects]';
+    const next = (x: unknown) => walk(x, depth + 1);
     onPath.add(v);
     try {
       // `instanceof` does not work across the vm realm the code ran in.
       const tag = Object.prototype.toString.call(v);
-      if (Array.isArray(v)) return v.map(walk);
+      if (Array.isArray(v)) return v.map(next);
       if (tag === '[object Map]') {
         const out: Record<string, unknown> = {};
         for (const [k, x] of v as Map<unknown, unknown>) {
           out[
             typeof k === 'object' && k != null
-              ? JSON.stringify(walk(k))
+              ? JSON.stringify(next(k))
               : String(k)
-          ] = walk(x);
+          ] = next(x);
         }
         return out;
       }
-      if (tag === '[object Set]') return [...(v as Set<unknown>)].map(walk);
-      const toJSON = fromToJSON.has(v)
-        ? undefined
-        : (v as {toJSON?: unknown}).toJSON;
+      if (tag === '[object Set]') return [...(v as Set<unknown>)].map(next);
+      const toJSON =
+        fromToJSON.has(v) || toJSONObjects >= JSON_SAFE_MAX_TOJSON_OBJECTS
+          ? undefined
+          : (v as {toJSON?: unknown}).toJSON;
       if (typeof toJSON === 'function') {
         // Walked too: what `toJSON` returns can itself hold a BigInt.
         let j: unknown = v;
@@ -760,23 +795,24 @@ export function jsonSafeResult(value: unknown): unknown {
           return v;
         }
         if (j !== v) {
-          if (j == null || typeof j !== 'object') return walk(j);
+          if (j == null || typeof j !== 'object') return next(j);
+          toJSONObjects++;
           fromToJSON.add(j);
           try {
-            return walk(j);
+            return next(j);
           } finally {
             fromToJSON.delete(j);
           }
         }
       }
       const out: Record<string, unknown> = {};
-      for (const [k, x] of Object.entries(v)) out[k] = walk(x);
+      for (const [k, x] of Object.entries(v)) out[k] = next(x);
       return out;
     } finally {
       onPath.delete(v);
     }
   };
-  return walk(value);
+  return walk(value, 0);
 }
 
 /**
@@ -6577,7 +6613,12 @@ export async function runEval({
 
     onResult?.(sandbox.result);
     const budgetBytes = max_result_bytes ?? MAX_OUTPUT_SIZE;
-    const safeResult = jsonSafeResult(sandbox.result);
+    let safeResult: unknown;
+    try {
+      safeResult = jsonSafeResult(sandbox.result);
+    } catch (err) {
+      safeResult = `[result could not be serialized: ${describeThrown(err)}]`;
+    }
     const shrunk = shrinkResult(safeResult, budgetBytes, {
       summarize: spill != null,
     });

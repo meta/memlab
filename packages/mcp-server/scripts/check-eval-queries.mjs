@@ -36,6 +36,7 @@ const {
   composeQueries,
   protoKeyTrap,
   jsonSafeResult,
+  describeThrown,
   implausibleByteFields,
   SANDBOX_JSON,
   savedIds,
@@ -277,6 +278,65 @@ test('a toJSON that returns a fresh object with toJSON is called once', () => {
     jsonSafeResult({toJSON: () => ({inner: {toJSON: () => 7}})}),
     {inner: 7},
   );
+});
+
+test('a toJSON nesting a fresh instance of its class ends instead of overflowing', () => {
+  class Nest {
+    toJSON() {
+      return {inner: new Nest()};
+    }
+  }
+  let out = jsonSafeResult(new Nest());
+  let depth = 0;
+  while (out != null && typeof out === 'object') {
+    out = out.inner;
+    depth++;
+  }
+  assert.equal(out, '[Too deep]');
+  assert.ok(depth > 100, `stopped after ${depth} levels`);
+  class Fan {
+    toJSON() {
+      return {a: new Fan(), b: new Fan()};
+    }
+  }
+  const started = Date.now();
+  assert.equal(typeof jsonSafeResult(new Fan()), 'object');
+  assert.ok(Date.now() - started < 30_000);
+});
+
+test('getters that each return a fresh object end instead of branching forever', () => {
+  const mk = () => ({
+    get a() {
+      return mk();
+    },
+    get b() {
+      return mk();
+    },
+  });
+  const started = Date.now();
+  const out = JSON.stringify(jsonSafeResult(mk()));
+  assert.ok(out.includes('[Too many objects]'));
+  assert.ok(Date.now() - started < 30_000);
+});
+
+test('a thrown value with no string conversion is still described', () => {
+  assert.equal(describeThrown(new Error('boom')), 'boom');
+  assert.equal(describeThrown(Object.create(null)), '[object Object]');
+  assert.equal(describeThrown(7), '7');
+  const hostile = {
+    [Symbol.toPrimitive]() {
+      throw 1;
+    },
+    get [Symbol.toStringTag]() {
+      throw 2;
+    },
+  };
+  assert.equal(describeThrown(hostile), '[unprintable thrown object]');
+  const trap = () => {
+    throw 3;
+  };
+  const proxy = new Proxy({}, {getPrototypeOf: trap, get: trap});
+  assert.equal(describeThrown(proxy), '[unprintable thrown object]');
 });
 
 test('summarize: an over-budget array keeps its count, top rows and leading rows', () => {
