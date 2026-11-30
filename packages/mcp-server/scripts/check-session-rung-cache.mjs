@@ -40,6 +40,9 @@ const {withRungLine} = await import(
 );
 const {mapResidentFirst, residentFirst, runWithRungStats, withSnapshotAt} =
   await import(pathToFileURL(path.join(dist, 'snapshot-borrow.js')).href);
+const {perfSnapshot} = await import(
+  pathToFileURL(path.join(dist, 'perf-stats.js')).href
+);
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rung-cache-'));
 const file = name => {
@@ -177,8 +180,12 @@ test('a rung pinned by another call is kept, and evicted once released', async (
 });
 
 test('a result that read rungs says how many were cached', () => {
+  hs.clearAllSnapshots();
   const r = withRungLine({content: [{type: 'text', text: 'done'}]}, 1, 3);
-  assert.equal(r.content[0].text, 'done\n\n_rungs: 3 cached / 1 parsed_');
+  assert.match(
+    r.content[0].text,
+    /^done\n\n_rungs: 3 cached \/ 1 parsed · server RSS [\d.]+ GB \(peak [\d.]+ GB\) · 0 resident \(rung cache 0\/\d+\)_$/,
+  );
   const none = {content: [{type: 'text', text: 'done'}]};
   assert.equal(withRungLine(none, 0, 0), none);
 });
@@ -292,4 +299,39 @@ test('the cache keeps a rung while the next parse fits the headroom', async () =
     withSnapshotAt(p, () => null),
   );
   assert.equal(hs.findResidentByPath(p), null);
+});
+
+test('a rung evicted during a call is named with its reason', async () => {
+  hs.clearAllSnapshots();
+  await withEnv({MEMLAB_SESSION_RUNGS: '1'}, async () => {
+    const snap = name => v8.writeHeapSnapshot(path.join(dir, name));
+    const rungs = ['e0', 'e1', 'e2'].map(n => snap(`${n}.heapsnapshot`));
+    const {stats, evicted} = await runWithRungStats(async () => {
+      for (const p of rungs) await withSnapshotAt(p, () => null);
+    });
+    assert.deepEqual(stats, {parsed: 3, cached: 0});
+    assert.equal(evicted.count, 2);
+    assert.deepEqual(
+      evicted.recent.map(e => [e.file, e.reason]),
+      [
+        ['e0.heapsnapshot', 'cap'],
+        ['e1.heapsnapshot', 'cap'],
+      ],
+    );
+    assert.ok(
+      perfSnapshot().evictions.some(
+        e => e.file === 'e1.heapsnapshot' && e.reason === 'cap',
+      ),
+    );
+    const r = withRungLine(
+      {content: [{type: 'text', text: 'done'}]},
+      stats.parsed,
+      stats.cached,
+      evicted,
+    );
+    assert.match(
+      r.content[0].text,
+      / · 1 resident \(rung cache 1\/1\) · evicted e0\.heapsnapshot \(cap\), e1\.heapsnapshot \(cap\)_$/,
+    );
+  });
 });

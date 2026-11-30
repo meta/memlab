@@ -163,6 +163,16 @@ test('memlab_server_status shows the line', async () => {
   }
 });
 
+test('memlab_server_status counts every eviction, not the kept log', async () => {
+  const {recordEviction} = await load('perf-stats.js');
+  for (let i = 0; i < 25; i++) recordEviction(`h${i}`, `/r/e${i}`, 'cap');
+  let handler = null;
+  const {registerServerStatus} = await load('tools/server-status.js');
+  registerServerStatus({tool: (...a) => (handler = a.at(-1))});
+  const text = (await handler({}, {})).content.map(c => c.text).join('\n');
+  assert.match(text, /; 25 snapshot\(s\) evicted \(last 20: h5 cap, h6 cap/);
+});
+
 test('memlab-cli doctor reports the uploads', () => {
   const cli = path.join(here, '..', 'bin', 'memlab-cli.js');
   const env = {

@@ -32,9 +32,27 @@ interface CallStats {
   lastMs: number;
 }
 
+/**
+ * Why a resident snapshot was dropped: the session rung cache was over its
+ * count (`cap`) or short of room for the next parse (`memory`), the idle
+ * unloader (`idle`), the RSS soft cap (`rss-cap`), or a load that needed the
+ * headroom (`load-headroom`).
+ */
+export type EvictionReason =
+  'cap' | 'memory' | 'idle' | 'rss-cap' | 'load-headroom';
+
+export interface EvictionRecord {
+  seq: number;
+  handle: string;
+  file: string;
+  reason: EvictionReason;
+  at: number;
+}
+
 const MAX_LOADS = 20;
 const loads: LoadRecord[] = [];
-const evictions: Array<{handle: string; at: number}> = [];
+const evictions: EvictionRecord[] = [];
+let lastEvictionSeq = 0;
 const calls = new Map<string, CallStats>();
 
 export function recordLoad(entry: LoadRecord): void {
@@ -42,9 +60,38 @@ export function recordLoad(entry: LoadRecord): void {
   if (loads.length > MAX_LOADS) loads.shift();
 }
 
-export function recordEviction(handle: string): void {
-  evictions.push({handle, at: Date.now()});
+export function recordEviction(
+  handle: string,
+  file: string,
+  reason: EvictionReason,
+): void {
+  evictions.push({
+    seq: ++lastEvictionSeq,
+    handle,
+    file: file.replace(/^.*\//, ''),
+    reason,
+    at: Date.now(),
+  });
   if (evictions.length > MAX_LOADS) evictions.shift();
+}
+
+/** Sequence number of the latest eviction; pass it to `evictionsSince`. */
+export function evictionSeq(): number {
+  return lastEvictionSeq;
+}
+
+/**
+ * Evictions after `seq`: `count` is exact, `recent` keeps only the ones
+ * still in the bounded log.
+ */
+export function evictionsSince(seq: number): {
+  count: number;
+  recent: EvictionRecord[];
+} {
+  return {
+    count: lastEvictionSeq - seq,
+    recent: evictions.filter(e => e.seq > seq),
+  };
 }
 
 export function recordCall(tool: string, ms: number): void {
@@ -98,7 +145,7 @@ export function peakRss(): number {
 export interface PerfSnapshot {
   peakRss: number;
   loads: LoadRecord[];
-  evictions: Array<{handle: string; at: number}>;
+  evictions: EvictionRecord[];
   slowestTools: Array<{tool: string} & CallStats>;
 }
 

@@ -16,7 +16,7 @@ import {
   snapshotRefConflict,
   withSnapshotRef,
 } from './snapshot-ref.js';
-import {runWithRungStats} from './snapshot-borrow.js';
+import {runWithRungStats, sessionRungCap} from './snapshot-borrow.js';
 import {
   AUTO_JOB_TOOLS,
   autoJobReply,
@@ -32,9 +32,20 @@ import {
 } from './loop-stall.js';
 import {trackSdkTool} from './toolsets.js';
 import {toolsetsOf} from './tools/tools-index.js';
-import {recordCall} from './perf-stats.js';
+import {
+  evictionSeq,
+  evictionsSince,
+  peakRss,
+  recordCall,
+} from './perf-stats.js';
 import {toolAnnotations} from './tool-annotations.js';
-import {getSnapshotMetadata, isTerse, shouldEmitNote} from './heap-state.js';
+import {
+  getSnapshotMetadata,
+  isCachedHandle,
+  isTerse,
+  listSnapshots,
+  shouldEmitNote,
+} from './heap-state.js';
 import {makeProgressReporter, runWithProgress} from './progress.js';
 import {runWithReadScope} from './read-scope.js';
 import {withToolCallRecord} from './session-record.js';
@@ -468,11 +479,47 @@ function timeoutParam() {
     );
 }
 
+type Evicted = ReturnType<typeof evictionsSince>;
+
+/**
+ * The server's memory and cache state: RSS (and peak), resident snapshots
+ * with how many are cached rungs against the cache cap, and the snapshots
+ * evicted during the call with the reason. Terse mode keeps the evictions.
+ */
+export function serverMemoryLine(evicted: Evicted): string {
+  const parts: string[] = [];
+  if (!isTerse()) {
+    const rssGB = (b: number) => (b / 1024 ** 3).toFixed(1);
+    parts.push(
+      `server RSS ${rssGB(process.memoryUsage().rss)} GB (peak ${rssGB(peakRss())} GB)`,
+    );
+    const resident = listSnapshots({includeCached: true});
+    const cachedRungs = resident.filter(m => isCachedHandle(m.handle)).length;
+    parts.push(
+      `${resident.length} resident (rung cache ${cachedRungs}/${sessionRungCap()})`,
+    );
+  }
+  if (evicted.count > 0) {
+    const shown = evicted.recent.slice(-3).map(e => `${e.file} (${e.reason})`);
+    const more = evicted.count - shown.length;
+    parts.push(
+      `evicted ${shown.join(', ')}${more > 0 ? ` +${more} more` : ''}`,
+    );
+  }
+  return parts.join(' · ');
+}
+
 /**
  * `rungs: k cached / n parsed` under a result that read snapshot files, so a
- * slow call says whether it paid for parsing.
+ * slow call says whether it paid for parsing, followed by the server's memory
+ * and cache state (`serverMemoryLine`), which says why.
  */
-export function withRungLine<T>(result: T, parsed: number, cached: number): T {
+export function withRungLine<T>(
+  result: T,
+  parsed: number,
+  cached: number,
+  evicted: Evicted = {count: 0, recent: []},
+): T {
   if (parsed + cached === 0) return result;
   const content = (result as {content?: Array<{type: string; text?: string}>})
     ?.content;
@@ -485,7 +532,7 @@ export function withRungLine<T>(result: T, parsed: number, cached: number): T {
       ...content.slice(0, -1),
       {
         ...last,
-        text: `${last.text}\n\n_rungs: ${cached} cached / ${parsed} parsed_`,
+        text: `${last.text}\n\n_${[`rungs: ${cached} cached / ${parsed} parsed`, serverMemoryLine(evicted)].filter(Boolean).join(' · ')}_`,
       },
     ],
   };
@@ -582,6 +629,7 @@ export function installAnalysisGuardrail(server: McpServer): void {
         beginAnalysisBudget(timeoutMs, typeof override !== 'number');
         // Timed in `finally`, so calls that time out or throw count too.
         const started = Date.now();
+        const startEvictionSeq = evictionSeq();
         try {
           // `extra` is the second argument for a schema tool, the first
           // otherwise.
@@ -600,6 +648,7 @@ export function installAnalysisGuardrail(server: McpServer): void {
           const finish = (
             result: unknown,
             rungs: {parsed: number; cached: number},
+            evicted: Evicted,
           ): unknown =>
             wantsJson(name, params)
               ? jsonOutput(name, params, result)
@@ -607,11 +656,12 @@ export function installAnalysisGuardrail(server: McpServer): void {
                   trimStandingNotes(terseOutput(name, result)),
                   rungs.parsed,
                   rungs.cached,
+                  evicted,
                 );
           const est = shouldAutoJob(name, params);
           if (est != null) {
             const job = startJob(name, async jobExtra => {
-              const {result, stats} = await runWithRungStats(() =>
+              const {result, stats, evicted} = await runWithRungStats(() =>
                 withFileSizeLimit(fileLimitOf(params), () =>
                   runWithReadScope(() =>
                     withToolCallRecord(name, params, async () =>
@@ -622,7 +672,7 @@ export function installAnalysisGuardrail(server: McpServer): void {
                   ),
                 ),
               );
-              return finish(result, stats);
+              return finish(result, stats, evicted);
             });
             if (typeof job !== 'string') {
               return toolResult(
@@ -637,7 +687,11 @@ export function installAnalysisGuardrail(server: McpServer): void {
             }
             // No free job slot: run in the foreground as before.
           }
-          const {result, stats: rungs} = await runWithRungStats(() =>
+          const {
+            result,
+            stats: rungs,
+            evicted,
+          } = await runWithRungStats(() =>
             runWithProgress(
               makeProgressReporter(extra, name.replace(/^memlab_/, '')),
               () =>
@@ -652,18 +706,21 @@ export function installAnalysisGuardrail(server: McpServer): void {
                 ),
             ),
           );
-          return finish(result, rungs);
+          return finish(result, rungs, evicted);
         } catch (e) {
           if (e instanceof ScanTimeoutError) {
             const ran = Math.round(activeElapsedMs() / 1000);
             const limit = Math.round((activeTimeoutMs_() || timeoutMs) / 1000);
+            const memory = serverMemoryLine(evictionsSince(startEvictionSeq));
+            const memoryTail = memory !== '' ? `\n\n_${memory}_` : '';
             return toolResult(
               `⚠ Analysis stopped: \`${name}\` exceeded the ${limit}s guardrail (ran ~${ran}s) and was halted to keep the MCP server responsive. No complete result was produced.\n\n` +
                 `This usually means the heap is very large. Options:\n` +
                 `- Narrow the query with filters (min_count / min_self_size / min_retained_size / a specific name or type).\n` +
                 `- For memlab_class_histogram, pass include_retained_size:false for an instant count + self-size histogram.\n` +
                 `- Prefer targeted node-id tools (memlab_object_shape, memlab_trace_dominators, memlab_retainer_trace) or memlab_auto_investigate over whole-heap scans.\n` +
-                `- Raise the limit for this call where supported (timeout_ms) or globally via the MEMLAB_ANALYSIS_TIMEOUT_MS env var (current default ${limit}s; set 0 to disable).`,
+                `- Raise the limit for this call where supported (timeout_ms) or globally via the MEMLAB_ANALYSIS_TIMEOUT_MS env var (current default ${limit}s; set 0 to disable).` +
+                memoryTail,
             );
           }
           throw e;

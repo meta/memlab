@@ -10,6 +10,7 @@
 
 import {evictLeastRecentlyUsed, unloadIdleSnapshots} from './heap-state.js';
 import {releaseMemory} from './memory-release.js';
+import {recordEviction} from './perf-stats.js';
 
 /**
  * Keeps a long-lived server from holding memory nobody is using.
@@ -50,6 +51,7 @@ export function reaperSettings(): {idleMin: number; rssCapMb: number | null} {
 function record(reason: ReaperEvent['reason'], handle: string, file: string) {
   events.push({at: Date.now(), reason, handle, file});
   if (events.length > 50) events.shift();
+  recordEviction(handle, file, reason);
   process.stderr.write(
     `[memlab] unloaded ${handle} (${file}): ${reason === 'idle' ? 'idle' : 'RSS over the soft cap'}\n`,
   );

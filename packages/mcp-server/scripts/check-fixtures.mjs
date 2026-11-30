@@ -905,7 +905,7 @@ await shapeCheck(
     });
     assert(
       /## Retained errors/.test(text) &&
-        /_rungs: \d+ cached \/ \d+ parsed_/.test(text),
+        /_rungs: \d+ cached \/ \d+ parsed · server RSS [\d.]+ GB/.test(text),
       `job result: ${text.slice(-400)}`,
     );
   },

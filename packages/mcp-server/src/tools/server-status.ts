@@ -12,7 +12,7 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {execFile} from 'child_process';
 import fs from 'fs';
 import {z} from 'zod';
-import {perfSnapshot} from '../perf-stats.js';
+import {evictionSeq, perfSnapshot} from '../perf-stats.js';
 import {SERVER_VERSION} from '../server-version.js';
 import {fixStatusCommand, lastFixStatusOutcome} from '../fix-status.js';
 import {recordUploadLine} from '../record-upload.js';
@@ -181,11 +181,14 @@ export function registerServerStatus(server: McpServer): void {
           );
         }
         const perf = perfSnapshot();
+        // The log keeps only the latest evictions; the sequence is the total.
+        const evicted = evictionSeq();
+        const kept = perf.evictions.map(e => `${e.handle} ${e.reason}`);
         lines.push(
           '',
           `**Peak RSS:** ${formatBytes(perf.peakRss)} since start` +
-            (perf.evictions.length > 0
-              ? `; ${formatNumber(perf.evictions.length)} snapshot(s) evicted to make room (${perf.evictions.map(e => e.handle).join(', ')})`
+            (evicted > 0
+              ? `; ${formatNumber(evicted)} snapshot(s) evicted (${evicted > kept.length ? `last ${kept.length}: ` : ''}${kept.join(', ')})`
               : ''),
         );
         if (perf.loads.length > 0) {

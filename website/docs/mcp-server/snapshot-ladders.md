@@ -76,8 +76,20 @@ Outside a battery, the server keeps up to 6 rungs parsed between calls
 (`MEMLAB_SESSION_RUNGS`), as long as the next parse still fits in memory
 (`MEMLAB_SESSION_RUNG_HEADROOM`). The ladder tools read the rungs already
 parsed first, so a repeat call over a ladder longer than the cache still
-reuses every cached rung. Each result that read rungs ends with
-`rungs: k cached / n parsed`.
+reuses every cached rung. Each result that read rungs ends with a line that
+says what the call cost and why:
+
+```text
+rungs: 3 cached / 1 parsed · server RSS 5.1 GB (peak 7.9 GB) · 4 resident (rung cache 3/6) · evicted rung_00.heapsnapshot (memory)
+```
+
+- `resident` counts every snapshot in memory; the rung cache part is the cached
+  rungs against `MEMLAB_SESSION_RUNGS`.
+- `evicted` lists the snapshots dropped while the call ran, with the reason:
+  `cap` (the cache was full), `memory` (no room for the next parse), `idle`
+  (the idle unloader), `rss-cap` (`MEMLAB_RSS_SOFT_CAP_MB`) or `load-headroom`
+  (a load needed the room).
+- A call stopped by the time limit ends with the same memory part.
 
 ### Follow a Battery's Progress
 

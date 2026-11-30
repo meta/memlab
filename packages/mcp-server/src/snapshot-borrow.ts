@@ -8,7 +8,12 @@
  * @oncall memory_lab
  */
 
-import {timedLoad} from './perf-stats.js';
+import {
+  evictionSeq,
+  evictionsSince,
+  recordEviction,
+  timedLoad,
+} from './perf-stats.js';
 import {currentProgress} from './progress.js';
 import {releaseMemory} from './memory-release.js';
 import {detectEnv} from './tools/load-snapshot.js';
@@ -92,6 +97,11 @@ interface RungCallStats {
   parsed: number;
   cached: number;
 }
+
+/** The session rung cache's count cap (`MEMLAB_SESSION_RUNGS`). */
+export function sessionRungCap(): number {
+  return sessionRetention.cap();
+}
 const rungStatsStore = new AsyncLocalStorage<RungCallStats>();
 /**
  * Rungs a call already counted. A nested borrow of a rung the call is
@@ -106,13 +116,20 @@ export function noteRungCached(): void {
   if (stats != null) stats.cached++;
 }
 
-/** Count the rungs `fn` borrows: parsed for it, or already resident. */
-export async function runWithRungStats<T>(
-  fn: () => Promise<T>,
-): Promise<{result: T; stats: RungCallStats}> {
+/**
+ * Count the rungs `fn` borrows: parsed for it, or already resident. Also
+ * returns the snapshots evicted while it ran (by it or by anything else in
+ * the process), which is what explains a re-parse on the next call.
+ */
+export async function runWithRungStats<T>(fn: () => Promise<T>): Promise<{
+  result: T;
+  stats: RungCallStats;
+  evicted: ReturnType<typeof evictionsSince>;
+}> {
   const stats: RungCallStats = {parsed: 0, cached: 0};
+  const seq = evictionSeq();
   const result = await rungStatsStore.run(stats, fn);
-  return {result, stats};
+  return {result, stats, evicted: evictionsSince(seq)};
 }
 
 /**
@@ -250,10 +267,10 @@ function retain(
   r.handles.push(handle);
   if (session) setCachedHandle(handle, true);
   const pinnedVictims: string[] = [];
-  while (
-    r.handles.length > 0 &&
-    (r.handles.length + pinnedVictims.length > cap || !roomForAnother(snapshot))
-  ) {
+  for (;;) {
+    if (r.handles.length === 0) break;
+    const overCap = r.handles.length + pinnedVictims.length > cap;
+    if (!overCap && roomForAnother(snapshot)) break;
     const victim = r.handles.shift() as string;
     if (victim === callerHandle || victim === getSessionHandle()) {
       if (session) setCachedHandle(victim, false);
@@ -263,7 +280,9 @@ function retain(
       pinnedVictims.push(victim);
       continue;
     }
+    const file = getMetadataByHandle(victim)?.fileName ?? victim;
     removeSnapshot(victim);
+    recordEviction(victim, file, overCap ? 'cap' : 'memory');
     r.evicted++;
     releaseMemory(1);
     if (victim === handle) break;

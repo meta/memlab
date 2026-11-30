@@ -1714,7 +1714,7 @@ export function registerLoadSnapshot(server: McpServer): void {
             const victim = evictLeastRecentlyUsed();
             if (victim == null) break;
             evicted.push(victim.handle);
-            recordEviction(victim.handle);
+            recordEviction(victim.handle, victim.fileName, 'load-headroom');
             headroomMB = getHeapHeadroomMB();
           }
           if (
