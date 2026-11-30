@@ -78,25 +78,37 @@ export function recordFile(): string | null {
   return file != null && file !== '' ? file : null;
 }
 
-let ownFile: {dir: string; file: string | null} | null = null;
+let ownFile: {dir: string; file: string} | null = null;
+/**
+ * The last creation failure reported (directory, call and error code), so a
+ * retry that fails alike stays quiet although the file name it tried differs.
+ */
+let ownFileError: string | null = null;
 
-/** This process's file in the records directory, created owner-only once. */
+/**
+ * This process's file in the records directory, created owner-only once.
+ * A failed creation is retried on the next record, so one transient error
+ * (ENOSPC, a network filesystem hiccup) does not end recording.
+ */
 function ownRecordFile(dir: string): string | null {
   if (ownFile?.dir === dir) return ownFile.file;
-  let file: string | null = null;
   try {
     fs.mkdirSync(dir, {recursive: true, mode: 0o700});
     const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15);
-    file = path.join(dir, `${stamp}Z-${process.pid}.jsonl`);
+    const file = path.join(dir, `${stamp}Z-${process.pid}.jsonl`);
     fs.closeSync(fs.openSync(file, 'a', 0o600));
+    ownFile = {dir, file};
+    ownFileError = null;
+    return file;
   } catch (err) {
-    console.error(
-      `memlab: could not create a session-record file in ${dir}: ${err instanceof Error ? err.message : String(err)}`,
-    );
-    file = null;
+    const message = `could not create a session-record file in ${dir}: ${err instanceof Error ? err.message : String(err)}`;
+    const {syscall, code} = (err ?? {}) as NodeJS.ErrnoException;
+    const key =
+      code != null ? `${dir}\0${syscall ?? ''}\0${code}` : `${dir}\0${message}`;
+    if (key !== ownFileError) console.error(`memlab: ${message}`);
+    ownFileError = key;
+    return null;
   }
-  ownFile = {dir, file};
-  return file;
 }
 
 function isInside(file: string, dir: string): boolean {
@@ -125,6 +137,7 @@ export function recordFiles(): string[] {
 /** For tests: forget this process's records file. */
 export function resetRecordFilesForTests(): void {
   ownFile = null;
+  ownFileError = null;
 }
 
 /**

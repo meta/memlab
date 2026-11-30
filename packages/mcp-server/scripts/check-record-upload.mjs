@@ -138,6 +138,48 @@ test('with no command, a meta on the PATH uploads the records directory', async 
   assert.match(recordUploadState().command, /^meta memlab\.run upload --dir=/);
 });
 
+test('a `meta` that is a directory or a Node script is not taken for the uploader', async () => {
+  delete process.env.MEMLAB_RECORD_UPLOAD_CMD;
+  const dirBin = path.join(tmp, 'dir-bin');
+  fs.mkdirSync(path.join(dirBin, 'meta'), {recursive: true});
+  const nodeBin = path.join(tmp, 'node-bin');
+  fs.mkdirSync(nodeBin, {recursive: true});
+  const npmMeta = path.join(nodeBin, 'meta');
+  fs.writeFileSync(npmMeta, `#!/usr/bin/env node\nrequire('fs');\n`);
+  fs.chmodSync(npmMeta, 0o755);
+  const shimBin = path.join(tmp, 'shim-bin');
+  fs.mkdirSync(shimBin, {recursive: true});
+  const shim = path.join(shimBin, 'meta');
+  fs.writeFileSync(
+    shim,
+    [
+      '#!/bin/sh',
+      `basedir=$(dirname "$(echo "$0" | sed -e 's,\\\\,/,g')")`,
+      'if [ -x "$basedir/node" ]; then',
+      '  exec "$basedir/node"  "$basedir/../meta/bin/meta" "$@"',
+      'else',
+      '  exec node  "$basedir/../meta/bin/meta" "$@"',
+      'fi',
+      '',
+    ].join('\n'),
+  );
+  fs.chmodSync(shim, 0o755);
+  for (const bin of [dirBin, nodeBin, shimBin]) {
+    resetRecordUploadForTests();
+    process.env.PATH = `${bin}${path.delimiter}/bin${path.delimiter}/usr/bin`;
+    assert.equal(recordUploadState(), null, bin);
+  }
+  // A directory named `meta` is skipped, as `sh` skips it, for the next one.
+  const realBin = path.join(tmp, 'real-bin');
+  fs.mkdirSync(realBin, {recursive: true});
+  const fake = path.join(realBin, 'meta');
+  fs.writeFileSync(fake, '#!/bin/sh\nexit 0\n');
+  fs.chmodSync(fake, 0o755);
+  resetRecordUploadForTests();
+  process.env.PATH = [dirBin, realBin, '/bin', '/usr/bin'].join(path.delimiter);
+  assert.match(recordUploadState().command, /^meta memlab\.run upload --dir=/);
+});
+
 test('a failing command is retried after each backoff delay, then left alone', async () => {
   process.env.MEMLAB_RECORD_UPLOAD_CMD = `echo f >> ${quote(calls)}; exit 3`;
   process.env.MEMLAB_RECORD_UPLOAD_BACKOFF_MS = '20,40';

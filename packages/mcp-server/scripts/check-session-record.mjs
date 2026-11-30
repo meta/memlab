@@ -146,6 +146,60 @@ test('on a host with an uploader, records go to this process file in the records
   assert.deepEqual(record.data, {a: 1});
 });
 
+test('a records file that cannot be opened is reported once across retries in later seconds', async () => {
+  const dir = tmp();
+  fs.chmodSync(dir, 0o500);
+  const errors = [];
+  const consoleError = console.error;
+  console.error = (...a) => errors.push(a.join(' '));
+  try {
+    await withUploader(dir, async () => {
+      await withRecordFile(null, () => noteRecord('t', 'leak_report', {a: 1}));
+      await new Promise(r => setTimeout(r, 1100));
+      await withRecordFile(null, () => noteRecord('t', 'leak_report', {a: 2}));
+    });
+  } finally {
+    console.error = consoleError;
+    fs.chmodSync(dir, 0o700);
+  }
+  const creation = errors.filter(e =>
+    /could not create a session-record file/.test(e),
+  );
+  assert.equal(creation.length, 1, creation.join('\n'));
+});
+
+test('a records directory that could not be created is retried on the next record', async () => {
+  const parent = tmp();
+  const dir = path.join(parent, 'records');
+  // A file where the directory should be: mkdir fails with EEXIST/ENOTDIR.
+  fs.writeFileSync(dir, '');
+  const errors = [];
+  const consoleError = console.error;
+  console.error = (...a) => errors.push(a.join(' '));
+  try {
+    await withUploader(dir, async () => {
+      await withRecordFile(null, () => {
+        noteRecord('t', 'leak_report', {a: 1});
+        noteRecord('t', 'leak_report', {a: 2});
+      });
+      fs.rmSync(dir);
+      await withRecordFile(null, () => noteRecord('t', 'leak_report', {a: 3}));
+    });
+  } finally {
+    console.error = consoleError;
+  }
+  const creation = errors.filter(e =>
+    /could not create a session-record file/.test(e),
+  );
+  assert.equal(creation.length, 1, 'the same failure is reported once');
+  const files = jsonlIn(dir);
+  assert.equal(files.length, 1);
+  assert.deepEqual(
+    readRecords(path.join(dir, files[0])).map(r => r.data),
+    [{a: 3}],
+  );
+});
+
 test('a MEMLAB_RECORD_FILE outside the records directory gets a copy there; one inside gets the only copy', async () => {
   const dir = tmp();
   const outside = path.join(tmp(), 'gate.jsonl');

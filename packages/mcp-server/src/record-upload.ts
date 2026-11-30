@@ -87,20 +87,60 @@ export function recordsDir(): string {
 
 let uploaderCache: {path: string; found: boolean} | null = null;
 
-/** Whether the records uploader CLI is on the PATH (looked up once per PATH). */
+/** An executable regular file: what `sh` would run for a PATH entry. */
+function isExecutableFile(file: string): boolean {
+  try {
+    if (!fs.statSync(file).isFile()) return false;
+    fs.accessSync(file, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A script run by Node, which is what an npm package's `meta` bin is: a
+ * `#!…node` script, or the `#!/bin/sh` shim some package managers (pnpm,
+ * cmd-shim) write, which execs node on a file under `node_modules`.
+ */
+function isNodeScript(file: string): boolean {
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const head = Buffer.alloc(4096);
+      const n = fs.readSync(fd, head, 0, head.length, 0);
+      const text = head.subarray(0, n).toString('latin1');
+      const first = text.split('\n')[0];
+      if (/^#!.*[/\s]node(?:js)?(?:\s|$)/.test(first)) return true;
+      return (
+        /^#!.*[/\s](?:ba|da)?sh(?:\s|$)/.test(first) &&
+        /\bexec\s+(?:"\$basedir\/node(?:\.exe)?"|node)\s/.test(text) &&
+        /node_modules|\$basedir\//.test(text)
+      );
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the records uploader CLI is on the PATH (looked up once per PATH):
+ * the `meta` that `sh` would run, unless it is a Node script. The CLI is not
+ * run to tell, so any other `meta` is trusted: a Meta CLI taken for
+ * something else would stop recording on that host.
+ */
 export function uploaderOnPath(): boolean {
   const searchPath = process.env.PATH ?? '';
   if (uploaderCache?.path === searchPath) return uploaderCache.found;
   let found = false;
   for (const dir of searchPath.split(path.delimiter)) {
     if (dir === '') continue;
-    try {
-      fs.accessSync(path.join(dir, UPLOADER_BIN), fs.constants.X_OK);
-      found = true;
-      break;
-    } catch {
-      // Not in this directory.
-    }
+    const file = path.join(dir, UPLOADER_BIN);
+    if (!isExecutableFile(file)) continue;
+    found = !isNodeScript(file);
+    break;
   }
   uploaderCache = {path: searchPath, found};
   return found;
