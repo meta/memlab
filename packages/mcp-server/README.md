@@ -153,7 +153,7 @@ memlab-cli script --socket /tmp/memlab.sock steps.jsonl
 memlab-cli stop --socket /tmp/memlab.sock
 ```
 
-`script` output is terse, with no "Next:" suggestions. Set `MEMLAB_CLI_VERBOSE=1` for the full text. The CLI runs `dist/index.js` next to itself unless `MEMLAB_MCP_SERVER` points at a different server entry point.
+`script` output, and every call against a `serve` socket, is terse, with no "Next:" suggestions. Tables, verdicts, warnings, retainer paths, data results and the calls a line names are kept. Set `MEMLAB_CLI_VERBOSE=1` for the full text; on a socket client it applies to that client's calls. The CLI runs `dist/index.js` next to itself unless `MEMLAB_MCP_SERVER` points at a different server entry point.
 
 Two flags, placed right after the command, are for a program that wraps the CLI:
 

@@ -16,7 +16,7 @@
  * Runs against the BUILT dist/.
  */
 import assert from 'assert/strict';
-import {spawnSync} from 'child_process';
+import {spawn, spawnSync} from 'child_process';
 import fs from 'fs';
 import {test} from 'node:test';
 import os from 'os';
@@ -174,4 +174,96 @@ test('on a host with an uploader, the server records into the records directory 
     .filter(Boolean)
     .map(line => JSON.parse(line).kind);
   assert.ok(kinds.includes('round_audit'), kinds.join(','));
+});
+
+/** Start `serve` on `sock`; resolves once it listens. */
+async function startServe(sock, serverPath) {
+  const env = {
+    ...process.env,
+    MEMLAB_MCP_SERVER: serverPath,
+    PATH: PATH_WITHOUT_UPLOADER,
+    MEMLAB_RECORDS_DIR: tmp(),
+  };
+  delete env.MEMLAB_CLI_VERBOSE;
+  delete env.MEMLAB_RECORD_FILE;
+  delete env.MEMLAB_RECORD_UPLOAD_CMD;
+  const serve = spawn(process.execPath, [cli, 'serve', '--socket', sock], {
+    env,
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  await new Promise((resolve, reject) => {
+    let err = '';
+    serve.stderr.on('data', d => {
+      err += d;
+      if (err.includes('serving')) resolve();
+    });
+    serve.on('exit', code => reject(new Error(`serve exited ${code}: ${err}`)));
+  });
+  return serve;
+}
+
+test('a failed switch back to terse after a verbose call is retried before the next terse call', async () => {
+  const dir = tmp();
+  // Answers `probe` with its current mode; refuses the second switch to terse.
+  const fake = path.join(dir, 'fake-server.mjs');
+  fs.writeFileSync(
+    fake,
+    [
+      "import readline from 'readline';",
+      'let terse = false;',
+      'let switchesOn = 0;',
+      'const send = m => process.stdout.write(JSON.stringify({jsonrpc: "2.0", ...m}) + "\\n");',
+      'readline.createInterface({input: process.stdin}).on("line", line => {',
+      '  const {id, method, params} = JSON.parse(line);',
+      '  if (id == null) return;',
+      '  if (method === "initialize") return send({id, result: {protocolVersion: "2024-11-05", capabilities: {}, serverInfo: {name: "fake", version: "1"}}});',
+      '  if (method === "tools/list") return send({id, result: {tools: [{name: "probe", annotations: {readOnlyHint: true}}]}});',
+      '  const {name, arguments: args} = params;',
+      '  if (name === "memlab_snapshots") {',
+      '    if (args.terse && ++switchesOn === 2) return send({id, error: {code: -1, message: "busy"}});',
+      '    terse = args.terse;',
+      '    return send({id, result: {content: [{type: "text", text: "ok"}]}});',
+      '  }',
+      '  send({id, result: {content: [{type: "text", text: terse ? "MODE terse" : "MODE verbose"}]}});',
+      '});',
+    ].join('\n'),
+  );
+  const steps = path.join(dir, 'steps.jsonl');
+  fs.writeFileSync(steps, JSON.stringify({tool: 'probe', args: {}}));
+  const sock = path.join(tmp(), 's.sock');
+  const serve = await startServe(sock, fake);
+  try {
+    const run = verbose =>
+      runCli(['script', '--socket', sock, steps], {
+        MEMLAB_CLI_VERBOSE: verbose ? '1' : '',
+      }).stdout;
+    assert.match(run(false), /MODE terse/);
+    assert.match(run(true), /MODE verbose/);
+    assert.match(run(false), /MODE terse/);
+  } finally {
+    runCli(['stop', '--socket', sock]);
+    serve.kill();
+  }
+});
+
+test('a client with MEMLAB_CLI_VERBOSE=1 gets the full text from a terse `serve`', async () => {
+  const steps = roundScript();
+  const sock = path.join(tmp(), 's.sock');
+  const serve = await startServe(sock, server);
+  try {
+    const run = verbose =>
+      runCli(['script', '--socket', sock, steps], {
+        MEMLAB_CLI_VERBOSE: verbose ? '1' : '',
+      });
+    const terse = run(false);
+    assert.equal(terse.status, 0, terse.stderr);
+    assert.match(terse.stdout, /^\|\|Check\|Finding\|$/m);
+    const full = run(true);
+    assert.equal(full.status, 0, full.stderr);
+    assert.match(full.stdout, /^\| +\| Check +\| Finding +\|$/m);
+    assert.match(run(false).stdout, /^\|\|Check\|Finding\|$/m);
+  } finally {
+    runCli(['stop', '--socket', sock]);
+    serve.kill();
+  }
 });

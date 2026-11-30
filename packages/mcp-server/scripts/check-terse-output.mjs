@@ -196,3 +196,67 @@ test('a cell ending in a backslash keeps its column', () => {
     n: 1,
   });
 });
+
+test('a retainer trace keeps its path, as a tree and as a ladder', async () => {
+  const {formatRetainerTree} = await import(
+    pathToFileURL(path.join(here, '..', 'dist', 'utils.js')).href
+  );
+  const steps = [
+    ['Window / https://app.example.com', 'object', null],
+    ['requireDynamic', 'closure', 'requireDynamic'],
+    ['FontLoaderImpl', 'object', 'FontLoader'],
+    ['Array', 'object', 'loadingPromises'],
+    ['Promise', 'object', '0'],
+  ].map(([name, type, edgeName], i) => ({
+    id: 7879 + i,
+    name,
+    type,
+    selfSize: 32,
+    retainedSize: 4096 >> i,
+    ...(edgeName != null ? {edgeName} : {rootLabel: 'GC root'}),
+  }));
+  for (const maxTreeDepth of [8, 2]) {
+    const tree = formatRetainerTree(steps, {maxTreeDepth});
+    assert.ok(tree.length >= 160);
+    const text = [
+      'Retainer trace for @7883 (5 nodes):',
+      tree,
+      '⚠ **This is ONE path of 2 independent reference(s) to @7883.**',
+    ].join('\n\n');
+    assert.ok(terseText(text).includes(tree), terseText(text));
+  }
+});
+
+test('a long string eval result is kept whole', () => {
+  const value = JSON.stringify(
+    `mapEntries: @79 is a hidden class (system / Map, native): ${prose}`,
+  );
+  const text = `> Snapshot: s.heapsnapshot\n\n${value}\n\n--- nodes_visited: 40`;
+  assert.ok(terseText(text).includes(value));
+  assert.doesNotMatch(terseText(`> Snapshot: s\n\n"${prose}`), /Plain prose/);
+});
+
+test('a bold bullet that names a call keeps the call', () => {
+  const call =
+    '`memlab_collection_diff({run_dir: "/data/users/someone/sweep/r494-idle"})`';
+  const text = [
+    '**Specialist next calls** (a tool built for each growing family, arguments filled in):',
+    `- **Collections** (Array +16.11/cycle): ${call} — collections grew; it names each one by owner and property, with entries added per rung.`,
+    '- **Bound functions** (native_bind +4.96/cycle): `memlab_bound_functions({run_dir: "/data/users/someone/sweep/r494-idle"})` — bound functions grew; it groups them by target function and bound receiver.',
+  ].join('\n');
+  const out = terseText(`## R\n\n${text}`);
+  assert.ok(
+    out.includes(`- **Collections** (Array +16.11/cycle): ${call}\n`),
+    out,
+  );
+  assert.match(out, /memlab_bound_functions\(\{run_dir: "[^"]+"\}\)`$/m);
+  assert.doesNotMatch(out, /names each one/);
+});
+
+test('prose with parentheses between two code spans is not taken for a call', () => {
+  const call = '`memlab_trace({node_id: 42})`';
+  const line = `- **Leak** \`Foo\` grew because 2 reference(s) kept it alive across every rung of the ladder, see ${call} for the path, then fix the owner.`;
+  const out = terseText(`## R\n\n${line}`);
+  assert.ok(out.includes(`see ${call}\n`) || out.endsWith(`see ${call}`), out);
+  assert.doesNotMatch(out, /see `$/m);
+});

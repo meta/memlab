@@ -34,6 +34,9 @@ if (!fs.existsSync(built)) {
 const {summarizeSamples, samplesSection} = await import(
   pathToFileURL(built).href
 );
+const {terseText} = await import(
+  pathToFileURL(path.join(here, '..', 'dist', 'terse-output.js')).href
+);
 
 const series = (n, f) => Array.from({length: n}, (_, i) => f(i * 2));
 
@@ -229,10 +232,25 @@ test('samplesSection reads samples.jsonl and leads with the runaway', () => {
   );
   const lines = samplesSection(dir, 'heap 300 MB passed baseline 10 + 200 MB');
   assert.equal(lines[0], '### Between rungs (samples.jsonl)');
-  assert.match(lines[2], /^2 samples over 2s: heap 10\.0 MB → max 12\.0 MB/);
+  assert.match(lines[2], /^- 2 samples over 2s: heap 10\.0 MB → max 12\.0 MB/);
   assert.equal(
     lines[4],
     '- ⚠ **RUNAWAY: heap 300 MB passed baseline 10 + 200 MB**',
   );
+  fs.rmSync(dir, {recursive: true});
+});
+
+test('the samples summary survives terse output', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'run-samples-'));
+  fs.writeFileSync(
+    path.join(dir, 'samples.jsonl'),
+    '{"t_s": 0, "heap_mb": 10}\n{"t_s": 2, "heap_mb": 12}\n',
+  );
+  const lines = samplesSection(dir, null);
+  const out = terseText(
+    ['## Leak report', '', ...lines, '| A |', '|---|', '| 1 |'].join('\n'),
+  );
+  assert.match(out, /2 samples over 2s: heap 10\.0 MB → max 12\.0 MB/);
+  assert.match(out, /XHR\/fetch/);
   fs.rmSync(dir, {recursive: true});
 });

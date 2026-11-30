@@ -543,33 +543,42 @@ function printResult(json, result) {
   }
 }
 
-/**
- * A scripted session is read by an agent end to end: explanatory notes are
- * cut to their first sentence, and the "Next:" suggestions every tool repeats
- * are dropped.
- */
-async function enableTerse(client) {
-  if (process.env.MEMLAB_CLI_VERBOSE === '1') {
-    return;
-  }
+function wantsVerbose() {
+  return process.env.MEMLAB_CLI_VERBOSE === '1';
+}
+
+/** Turn the session's terse output on or off; false when the switch failed. */
+async function setTerse(client, on) {
   try {
     await client.callTool('memlab_snapshots', {
-      terse: true,
-      suppress_suggestions: true,
+      terse: on,
+      suppress_suggestions: on,
     });
+    return true;
   } catch (err) {
     console.error(
-      `(could not enable terse notes, continuing verbose: ${err?.message ?? err})`,
+      `(could not turn terse notes ${on ? 'on, continuing verbose' : 'off, continuing terse'}: ${err?.message ?? err})`,
     );
+    return false;
   }
 }
 
 /**
+ * A scripted session is read by an agent end to end: explanatory notes are
+ * cut to their first sentence, and the "Next:" suggestions every tool repeats
+ * are dropped. True when the session is terse.
+ */
+function enableTerse(client) {
+  return wantsVerbose() ? Promise.resolve(false) : setTerse(client, true);
+}
+
+/**
  * One resident server behind a Unix socket. Each connection sends one
- * `{"tool":..,"args":{..},"read_only":..}` per line and gets one
+ * `{"tool":..,"args":{..},"read_only":..,"verbose":..}` per line and gets one
  * `{"text":..,"is_error":..}` or `{"error":..}` per line back; calls from all
  * connections run one at a time, in arrival order, because the server is
- * stateful.
+ * stateful. The session is terse as `serve` was started; a call with
+ * `verbose: true` (a client with MEMLAB_CLI_VERBOSE=1) gets the full text.
  */
 async function serve(serverPath, socketPath) {
   if (fs.existsSync(socketPath)) {
@@ -616,7 +625,15 @@ async function serve(serverPath, socketPath) {
     client.close();
     throw err;
   }
-  await enableTerse(client);
+  const terse = await enableTerse(client);
+  // The session's mode as last switched; a failed switch back leaves it
+  // verbose, so the next call that wants terse switches again first.
+  let sessionTerse = terse;
+  const switchTo = async on => {
+    if (sessionTerse !== on && (await setTerse(client, on))) {
+      sessionTerse = on;
+    }
+  };
   let chain = Promise.resolve();
   let shuttingDown = false;
   const server = net.createServer(conn => {
@@ -667,8 +684,16 @@ async function serve(serverPath, socketPath) {
             if (refusal != null) {
               reply = {text: refusal, is_error: true};
             } else {
-              const res = await client.callTool(spec.tool, spec.args ?? {});
-              reply = {text: res.text, is_error: res.isError};
+              const verbose = terse && spec.verbose === true;
+              await switchTo(terse && !verbose);
+              try {
+                const res = await client.callTool(spec.tool, spec.args ?? {});
+                reply = {text: res.text, is_error: res.isError};
+              } finally {
+                if (verbose) {
+                  await switchTo(true);
+                }
+              }
             }
           } catch (err) {
             reply = {error: err?.message ?? String(err)};
@@ -793,8 +818,12 @@ async function callViaSocket(socketPath, specs, flags) {
         let reply;
         try {
           reply = await send(
-            flags.readOnly && spec.tool != null
-              ? {...spec, read_only: true}
+            spec.tool != null
+              ? {
+                  ...spec,
+                  ...(flags.readOnly ? {read_only: true} : {}),
+                  ...(wantsVerbose() ? {verbose: true} : {}),
+                }
               : spec,
           );
         } catch (err) {
@@ -909,7 +938,8 @@ async function main() {
         '  schema <tool>               print a tool input schema as JSON',
         '  call <tool> <json> [...]    call one or more tools in ONE server session',
         '  script <file.jsonl>         run {"tool":..,"args":{..}} lines in ONE session',
-        '                              (terse notes, no "Next:" suggestions; MEMLAB_CLI_VERBOSE=1 for the full text)',
+        '                              (terse notes, no "Next:" suggestions; MEMLAB_CLI_VERBOSE=1 for the full text,',
+        '                              also against a `serve` process)',
         '  serve --socket <path>       keep ONE server resident across invocations',
         '  call|script --socket <path> ...   run against a `serve` process (snapshots stay loaded)',
         '  stop --socket <path>        shut a `serve` process down',

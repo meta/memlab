@@ -301,8 +301,8 @@ export function samplesSection(
   const lines = [
     '### Between rungs (samples.jsonl)',
     '',
-    `${s.count} samples over ${s.spanS.toFixed(0)}s: heap ${mb(s.heapFirstMB)} → max ${mb(s.heapMaxMB)} → ${mb(s.heapLastMB)}, steepest rise ${s.maxRiseMBPerS.toFixed(2)} MB/s over ≥${RISE_WINDOW_S}s. ${s.reloads} reload(s), ${s.failedSamples} failed sample(s).`,
-    `${s.requests} XHR/fetch, ${s.rejections} unhandled rejection(s), ${s.errors} error event(s), ${s.consoleErrors} console.error call(s), ${(s.longTaskMs / 1000).toFixed(1)}s of long tasks.` +
+    `- ${s.count} samples over ${s.spanS.toFixed(0)}s: heap ${mb(s.heapFirstMB)} → max ${mb(s.heapMaxMB)} → ${mb(s.heapLastMB)}, steepest rise ${s.maxRiseMBPerS.toFixed(2)} MB/s over ≥${RISE_WINDOW_S}s. ${s.reloads} reload(s), ${s.failedSamples} failed sample(s).`,
+    `- ${s.requests} XHR/fetch, ${s.rejections} unhandled rejection(s), ${s.errors} error event(s), ${s.consoleErrors} console.error call(s), ${(s.longTaskMs / 1000).toFixed(1)}s of long tasks.` +
       (s.topPaths.length > 0
         ? ` Top paths: ${s.topPaths.map(([p, n]) => `\`${p}\` ×${n}`).join(', ')}.`
         : ''),

@@ -72,12 +72,19 @@ function blocks(text: string): Block[] {
   return out;
 }
 
+/**
+ * A line of a retainer path (`formatRetainerTree`): a node `@123 Name (type)`,
+ * a connector `└─ .prop → @456 …`, or a ladder step `↓ .prop`.
+ */
+const PATH_LINE = /^(@\d+\s|[└├│]|↓)/;
+
 function isStructural(line: string): boolean {
   const t = line.trim();
   return (
     /^(#|\||[-*+] |\d+\. |⚠|> ⚠|> Snapshot)/.test(t) ||
     t.includes('**') ||
-    /^\[\d+\]/.test(t)
+    /^\[\d+\]/.test(t) ||
+    PATH_LINE.test(t)
   );
 }
 
@@ -85,11 +92,26 @@ function headingLevel(line: string): number {
   return /^(#{1,6})\s/.exec(line.trim())?.[1].length ?? 0;
 }
 
-/** `**Verdict.** a long explanation …` → `**Verdict.** first sentence.` */
+/** Code spans, paired from the start of the line. */
+const CODE_SPAN = /`[^`\n]*`/g;
+/** A code span's text that is a call, such as `memlab_collection_diff({…})`. */
+const CALL = /\w\(.*\)/;
+
+/**
+ * `**Verdict.** a long explanation …` → `**Verdict.** first sentence.` A tail
+ * that names a call keeps everything up to the end of its last call, which is
+ * what the line is for.
+ */
 function cutVerdictTail(line: string): string {
   const m = /^(\s*(?:[-*] |⚠️?\s*|> ⚠\s*)?\*\*[^*]+\*\*)(.*)$/.exec(line);
   if (m == null || m[2].length <= VERDICT_TAIL_MAX) return line;
   const rest = m[2];
+  const lastCall = [...line.matchAll(CODE_SPAN)]
+    .filter(s => s.index >= m[1].length && CALL.test(s[0]))
+    .pop();
+  if (lastCall != null) {
+    return line.slice(0, lastCall.index + lastCall[0].length);
+  }
   const first = /^(.*?[.!?])(?=\s+[A-Z`*(_]|$)/.exec(rest.trim())?.[1];
   const colon = rest.trimEnd().endsWith(':') ? ':' : '';
   if (first != null && first.length <= VERDICT_TAIL_MAX) {
@@ -111,15 +133,15 @@ function cutVerdictTail(line: string): string {
 }
 
 /**
- * A block that parses as a JSON object or array is data — a `memlab_eval`
- * result, for one — and is kept whole. It has no markdown structure, so the
- * prose rule below would otherwise drop it outright once it reached
- * PROSE_MAX characters, or cut its long lines.
+ * A block that parses as a JSON object, array or string is data — a
+ * `memlab_eval` result, for one — and is kept whole. It has no markdown
+ * structure, so the prose rule below would otherwise drop it outright once it
+ * reached PROSE_MAX characters, or cut its long lines.
  */
 function isJsonBlock(b: Block): boolean {
   if (b.fenced) return false;
   const text = b.lines.join('\n').trim();
-  if (!/^[[{]/.test(text) || !/[\]}]$/.test(text)) return false;
+  if (!/^\{[^]*\}$|^\[[^]*\]$|^"[^]*"$/.test(text)) return false;
   try {
     JSON.parse(text);
     return true;
