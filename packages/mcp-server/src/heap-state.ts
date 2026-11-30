@@ -629,14 +629,7 @@ export function clearAllSnapshots(): void {
  */
 export function findResidentByPath(filePath: string): SnapshotMetadata | null {
   for (const hit of residentsByPath(filePath)) {
-    if (hit.fileStat == null) return hit;
-    const now = statOrNull(hit.filePath);
-    if (
-      now == null ||
-      (now.size === hit.fileStat.size && now.mtimeMs === hit.fileStat.mtimeMs)
-    ) {
-      return hit;
-    }
+    if (isUnchangedOnDisk(hit)) return hit;
     // A file rewritten since it was parsed (a round re-driven into the same
     // directory) is a different capture under the same name. A cached rung
     // is dropped; a snapshot the user loaded stays, but is not served.
@@ -645,6 +638,16 @@ export function findResidentByPath(filePath: string): SnapshotMetadata | null {
     }
   }
   return null;
+}
+
+/** The file was not rewritten since the snapshot was parsed (or is gone). */
+function isUnchangedOnDisk(m: SnapshotMetadata): boolean {
+  if (m.fileStat == null) return true;
+  const now = statOrNull(m.filePath);
+  return (
+    now == null ||
+    (now.size === m.fileStat.size && now.mtimeMs === m.fileStat.mtimeMs)
+  );
 }
 
 function* residentsByPath(filePath: string): Generator<SnapshotMetadata> {
@@ -720,53 +723,43 @@ export function getCurrentHandle(): string | null {
  * `endsWith` and removes a whole class of retry that, in CLI mode, is paid for
  * with a full reload.
  *
- * Only exact matches, equivalent spellings of the same path, and an
- * unambiguous basename are accepted. Fuzzy/prefix matching is deliberately not
- * done: silently resolving to the wrong rung would be far worse than an error,
- * because the analysis would still produce a number.
+ * A reference that carries a directory names one file, and resolves only to a
+ * resident parsed from that file and not rewritten since (`resolvePathRef`).
+ * Only a bare name is matched against handles. Fuzzy/prefix matching is
+ * deliberately not done: silently resolving to the wrong rung would be far
+ * worse than an error, because the analysis would still produce a number.
  */
 export function resolveHandle(ref: string): string | null {
   if (loaded.has(ref)) return ref;
-  // An exact FILE PATH match beats every name-based guess. Handles come from
-  // `uniqueHandle`, which disambiguates a collision with a suffix, so two
-  // rounds whose snapshots share a basename (`r29/snapshots/rung_00_c0` and
-  // `r30/snapshots/rung_00_c0`) get different handles — and resolving the
-  // second one's FULL PATH by basename silently returned the first round's
-  // snapshot. That is exactly the wrong-rung outcome this function's contract
-  // says it will not produce.
+  if (path.dirname(ref) !== '.') return resolvePathRef(ref);
   for (const [handle, {metadata}] of loaded) {
     if (metadata.filePath === ref) return handle;
   }
   const base = ref.replace(SNAPSHOT_SUFFIX, '');
   if (base !== ref && loaded.has(base)) return base;
-  // A reference that carries a DIRECTORY names one file even when another
-  // resident shares its basename — but only if the two spellings compare
-  // equal. The byte-identical check above misses a relative path, a `./`
-  // prefix, and a path written without the `.heapsnapshot` suffix, all of
-  // which then fell through to the ambiguity refusal below for a snapshot
-  // that is resident and unambiguously identified.
-  if (path.dirname(ref) !== '.') {
-    const pathMatches = [...loaded.entries()]
-      .filter(([, {metadata}]) =>
-        samePathIgnoringSuffix(metadata.filePath, ref),
-      )
-      .map(([handle]) => handle);
-    // Exactly one spelling of the same path is the answer; more than one means
-    // the CWD-independent suffix match below was satisfied by several residents,
-    // so refuse rather than return the first — the same coin-flip the basename
-    // branch declines.
-    if (pathMatches.length === 1) return pathMatches[0];
-    if (pathMatches.length > 1) return null;
-  }
-  // A full path whose basename is a handle: `/tmp/run/snapshots/rung_01.heapsnapshot`.
-  // Only when it is UNAMBIGUOUS: if several residents share that basename, the
-  // caller has to say which, because picking one would be a coin flip.
-  const leaf = base.split(/[/\\]/).pop();
-  if (leaf != null && leaf !== base && loaded.has(leaf)) {
-    if (handlesSharingBasename(ref).length <= 1) return leaf;
-    return null;
-  }
   return null;
+}
+
+/**
+ * The resident parsed from the file `ref` names. Every round names its rungs
+ * `rung_00_c0…`, so a basename shared with a resident of another directory is
+ * the normal case, and resolving `r495/snapshots/rung_00_c0.heapsnapshot` to
+ * r494's resident of that name diffed one round against another.
+ */
+function resolvePathRef(ref: string): string | null {
+  const spellings = SNAPSHOT_SUFFIX.test(ref)
+    ? [ref]
+    : [ref, `${ref}.heapsnapshot`];
+  const onDisk = spellings.find(p => fs.existsSync(p));
+  if (onDisk != null) return findResidentByPath(onDisk)?.handle ?? null;
+  // Not a file from this CWD: a relative path typed against another CWD, or
+  // the path of a file deleted since it was parsed.
+  const matches = [...loaded.values()]
+    .map(l => l.metadata)
+    .filter(m => samePathIgnoringSuffix(m.filePath, ref));
+  return matches.length === 1 && isUnchangedOnDisk(matches[0])
+    ? matches[0].handle
+    : null;
 }
 
 /** Two spellings of the same file, `.heapsnapshot` suffix optional on either. */

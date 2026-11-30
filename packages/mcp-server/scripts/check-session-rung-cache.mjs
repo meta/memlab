@@ -99,6 +99,39 @@ test('a loaded snapshot whose file was rewritten is kept, not served', () => {
   assert.equal(hs.findResidentByPath(rung)?.handle, b.handle);
 });
 
+test("a rung path resolves to that file, not another round's rung of that name", () => {
+  hs.clearAllSnapshots();
+  const round = name => {
+    const d = path.join(dir, name, 'snapshots');
+    fs.mkdirSync(d, {recursive: true});
+    const p = path.join(d, 'rung_00_c0.heapsnapshot');
+    fs.writeFileSync(p, name);
+    return p;
+  };
+  const r494 = round('r494');
+  const r495 = round('r495');
+  const a = hs.setSnapshot({}, r494, meta('rung_00_c0.heapsnapshot'));
+  hs.setCachedHandle(a.handle, true);
+  assert.equal(hs.resolveHandle(r495), null);
+  assert.equal(hs.getSnapshotByHandle(r495), null);
+  assert.equal(hs.resolveHandle(r495.replace(/\.heapsnapshot$/, '')), null);
+  assert.equal(hs.resolveHandle(r494), a.handle);
+  assert.equal(hs.resolveHandle('rung_00_c0.heapsnapshot'), a.handle);
+  const b = hs.setSnapshot({}, r495, meta('rung_00_c0.heapsnapshot'), {
+    replace: false,
+  });
+  assert.equal(hs.resolveHandle(r495), b.handle);
+  assert.equal(hs.resolveHandle(r494), a.handle);
+});
+
+test('a rung path whose file was rewritten does not resolve to the old parse', () => {
+  hs.clearAllSnapshots();
+  const p = file('redriven.heapsnapshot');
+  hs.setSnapshot({}, p, meta('redriven.heapsnapshot'));
+  fs.writeFileSync(p, 'the capture of the retried round');
+  assert.equal(hs.resolveHandle(p), null);
+});
+
 test('switching to a cached rung makes it a listed snapshot', () => {
   hs.clearAllSnapshots();
   const a = hs.setSnapshot({}, file('one.heapsnapshot'), meta('one'));

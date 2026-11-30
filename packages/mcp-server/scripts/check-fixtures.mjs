@@ -1521,6 +1521,45 @@ await shapeCheck(
 );
 
 await shapeCheck(
+  "explain_delta: run_dir reads that round's rungs, not another round's of the same name",
+  async () => {
+    const round = (name, files) => {
+      const run = path.join(tmp, 'rounds', name);
+      fs.mkdirSync(path.join(run, 'snapshots'), {recursive: true});
+      const rungs = files.map((f, i) => {
+        const p = path.join(
+          run,
+          'snapshots',
+          `rung_0${i}_c${i * 10}.heapsnapshot`,
+        );
+        fs.copyFileSync(f, p);
+        return {index: i, path: p, cycles: i * 10};
+      });
+      fs.writeFileSync(path.join(run, 'run.json'), JSON.stringify({rungs}));
+      return run;
+    };
+    const r494 = round('r494', [nodeSnapshot, nodeSnapshotLater]);
+    const r495 = round('r495', [nodeSnapshotLater, nodeSnapshotLater]);
+    const delta = text => {
+      const m = text.match(/size (?:grew|shrank) by \*\*([^*]+)\*\*/);
+      assert(m != null, `no delta in: ${text.slice(0, 400)}`);
+      return m[1];
+    };
+    const first = delta(
+      (await call('memlab_explain_delta', {run_dir: r494})).text,
+    );
+    assert(first !== '0 B', `r494's rungs differ, yet it reports ${first}`);
+    const second = delta(
+      (await call('memlab_explain_delta', {run_dir: r495})).text,
+    );
+    assert(
+      second === '0 B',
+      `r495's two rungs are one capture, yet it reports ${second} (r494 reported ${first})`,
+    );
+  },
+);
+
+await shapeCheck(
   'find_nodes_by_class: deep pages continue the shallow order exactly',
   async () => {
     const ids = text => (text.match(/IDs: (.*)/)?.[1] ?? '').split(', ');
