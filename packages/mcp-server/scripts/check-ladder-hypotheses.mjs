@@ -230,3 +230,35 @@ test('end to end: one table over three rungs', async () => {
     /\*\*2 PASS \/ 1 FAIL \/ 2 INCONCLUSIVE\*\* of 5 hypothesis\(es\)/,
   );
 });
+
+test('an UNRESOLVABLE `code` metric does not overturn a `metrics` hypothesis of the same name', async () => {
+  const {shape, handler} = ladderProbe();
+  globalThis.__hypoItems = [];
+  const paths = [0, 1, 2].map(i => {
+    for (let k = 0; k < 50; k++) globalThis.__hypoItems.push(new HypoItem(k));
+    return v8.writeHeapSnapshot(
+      path.join(tmp, `same_name_0${i}_c${i * 10}.heapsnapshot`),
+    );
+  });
+  const count = "result = helpers.byClass('HypoItem', {type: 'object'}).length";
+  const res = await handler(
+    z.object(shape).parse({
+      paths,
+      cycles_per_rung: [0, 10, 20],
+      code: "result = helpers.byClass('NoSuchGhostTwin').length",
+      metrics: {probe: {code: count, expect: 'grows'}},
+    }),
+    {},
+  );
+  const text = res.content.map(c => c.text).join('\n');
+  assert.ok(!res.isError, text);
+  assert.match(text, /\*\*UNRESOLVABLE — `probe`/);
+  assert.match(
+    text,
+    /\| probe +\| grows +\| 50 → 100 → 150 +\| \*\*PASS\*\* grows/,
+  );
+  assert.match(
+    text,
+    /\*\*1 PASS \/ 0 FAIL \/ 0 INCONCLUSIVE\*\* of 1 hypothesis\(es\)/,
+  );
+});

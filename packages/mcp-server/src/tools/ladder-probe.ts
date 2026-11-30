@@ -1221,15 +1221,16 @@ export function registerLadderProbe(server: McpServer): void {
           // Per rung, not once: the budget is a wall clock, so a six-rung
           // ladder would otherwise spend rung 1's allowance and starve rung 6.
           armScanBudgetFor(effectiveTimeout);
+          // Keyed by index: `probeRung` keys outcomes by name.
           const outcomes = await probeRung(
             localPath,
-            metricList,
+            metricList.map((m, mi) => ({name: String(mi), code: m.code})),
             effectiveTimeout,
             max_nodes,
             prelude,
           );
-          metricList.forEach((m, mi) => {
-            const o = outcomes.get(m.name) ?? {
+          metricList.forEach((_m, mi) => {
+            const o = outcomes.get(String(mi)) ?? {
               value: null,
               error: 'metric not measured',
             };
@@ -1461,17 +1462,19 @@ export function registerLadderProbe(server: McpServer): void {
               .join(' → ') + settle.map(r => ` (settle ${cell(r)})`).join('')
           );
         };
-        // Each hypothesis row's metric name and verdict, so a later finding
-        // (an UNRESOLVABLE zero) can overturn the row.
-        const hypothesisOf: Array<{name: string; verdict: HypothesisVerdict}> =
+        // Each hypothesis row's metric index and verdict, so a later finding
+        // (an UNRESOLVABLE zero) can overturn the row. By index, as for
+        // `zeroSeriesMetrics`: names are not unique.
+        const hypothesisOf: Array<{mi: number; verdict: HypothesisVerdict}> =
           [];
         const addHypothesis = (
-          m: (typeof metricList)[number],
+          mi: number,
           rungs: Rung[],
           result: {verdict: HypothesisVerdict; why: string},
         ) => {
+          const m = metricList[mi];
           tally[result.verdict]++;
-          hypothesisOf.push({name: m.name, verdict: result.verdict});
+          hypothesisOf.push({mi, verdict: result.verdict});
           hypotheses.push([
             m.name,
             `${m.expect}${m.expect === 'bounded' && m.cap != null ? ` ≤ ${formatNumber(m.cap)}` : ''}`,
@@ -1498,7 +1501,7 @@ export function registerLadderProbe(server: McpServer): void {
               .map(r => `- ${r.label}: ${r.error}`)
               .join('\n');
             if (isHypothesis) {
-              addHypothesis(m, rungs, {
+              addHypothesis(mi, rungs, {
                 verdict: 'INCONCLUSIVE',
                 why: `unmeasured: ${usable.length} rung(s) produced a number`,
               });
@@ -1621,7 +1624,7 @@ export function registerLadderProbe(server: McpServer): void {
           }
           if (isHypothesis) {
             addHypothesis(
-              m,
+              mi,
               rungs,
               hypothesisVerdict(expectation, {
                 rungErrors: rungs.filter(r => r.value == null).length,
@@ -1968,11 +1971,11 @@ export function registerLadderProbe(server: McpServer): void {
             // so its 0 is not a count of anything. On a minified build that
             // is the expected outcome for any source name, and reporting
             // "real absence" there certified live leaks as clean.
-            const unresolvable = [...zeroSeriesMetrics.values()].filter(
-              ({keys}) => keys.every(k => !isPresent.has(k)),
-            );
+            const unresolvable = [...zeroSeriesMetrics]
+              .filter(([, {keys}]) => keys.every(k => !isPresent.has(k)))
+              .map(([mi, z]) => ({mi, ...z}));
             const notRewritten: string[] = [];
-            for (const {name: metric, body} of unresolvable) {
+            for (const {mi, name: metric, body} of unresolvable) {
               let rewritten = false;
               for (let li = body; li < lines.length; li++) {
                 if (lines[li].startsWith('### ')) break;
@@ -1985,7 +1988,7 @@ export function registerLadderProbe(server: McpServer): void {
               }
               if (!rewritten) notRewritten.push(metric);
               // A PASS or FAIL read off that zero is not a result either.
-              const row = hypothesisOf.findIndex(h => h.name === metric);
+              const row = hypothesisOf.findIndex(h => h.mi === mi);
               if (row >= 0 && hypothesisOf[row].verdict !== 'INCONCLUSIVE') {
                 tally[hypothesisOf[row].verdict]--;
                 tally.INCONCLUSIVE++;
