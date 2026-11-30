@@ -39,6 +39,7 @@ const {
   finishedStateBytes,
   finishedStateSweepSection,
   growthNote,
+  pendingEvidence,
 } = await import(pathToFileURL(built).href);
 
 let nextId = 1000;
@@ -377,5 +378,94 @@ test('growth: same id earlier with fewer entries is GROWING', () => {
   assert.equal(
     growthNote(rows[0], fakeSnapshot([])),
     'no same-id object earlier',
+  );
+});
+
+test('in-progress statuses and false finished flags read as pending', () => {
+  const s = v => ({kind: 'string', key: JSON.stringify(v)});
+  assert.equal(pendingEvidence('status', s('STARTED')), 'status="STARTED"');
+  assert.equal(
+    pendingEvidence('traceState', s('in_progress')),
+    'traceState="in_progress"',
+  );
+  assert.equal(pendingEvidence('status', s('SUCCESS')), null);
+  assert.equal(pendingEvidence('status', s('UPLOAD_PENDING')), null);
+  assert.equal(pendingEvidence('memoizedState', s('running')), null);
+  assert.equal(
+    pendingEvidence('isDone', {kind: 'other', key: 'false'}),
+    'isDone=false',
+  );
+  assert.equal(pendingEvidence('enabled', {kind: 'other', key: 'false'}), null);
+});
+
+/** An open trace: a start clock, maybe an end field, and an events buffer. */
+function openTrace(fields, holder) {
+  const t = node('Object', 'object', fields);
+  own(t, link(t, 'events', array(50)), 80_000);
+  t.retainedSize = 80_100;
+  link(holder, 'trace', t);
+  return t;
+}
+
+test('pending: a start clock with no end, a null end or a 0 end; not one that ended', () => {
+  const holder = node('Tracer');
+  const open = [
+    openTrace({startTime: number(1234.5)}, holder),
+    openTrace({startTime: number(1300.5)}, holder),
+  ];
+  const nullEnd = openTrace(
+    {startTime: number(1400.5), endTime: oddball('undefined')},
+    holder,
+  );
+  const zeroEnd = openTrace(
+    {startTime: number(1500.5), endTime: number(0)},
+    holder,
+  );
+  const ended = openTrace(
+    {startTime: number(1600.5), endTime: number(1700.5)},
+    holder,
+  );
+  const finished = openTrace(
+    {startTime: number(1800.5), status: str('SUCCESS')},
+    holder,
+  );
+  const started = openTrace({status: str('STARTED')}, holder);
+  const snap = fakeSnapshot([
+    ...open,
+    nullEnd,
+    zeroEnd,
+    ended,
+    finished,
+    started,
+  ]);
+  const rows = findFinishedState(snap, 1, 'pending');
+  const byEvidence = new Map(rows.map(r => [r.evidence, r]));
+  assert.equal(byEvidence.get('startTime set, no end field').count, 2);
+  assert.equal(byEvidence.get('startTime set, endTime=undefined').count, 1);
+  assert.equal(byEvidence.get('startTime set, endTime=0').count, 1);
+  assert.equal(byEvidence.get('status="STARTED"').count, 1);
+  assert.equal(rows.length, 4);
+  assert.equal(
+    rows.reduce((n, r) => n + r.count, 0),
+    5,
+  );
+  assert.equal(rows[0].buffer.path, 'events');
+  assert.equal(rows[0].buffer.entries, 50);
+  // The default state still reports only the finished ones.
+  const done = findFinishedState(snap, 1)
+    .map(r => r.evidence)
+    .sort();
+  assert.deepEqual(done, ['endTime=1,701', 'status="SUCCESS"']);
+});
+
+test('pending: no buffer, or a start that is not a clock, is not a row', () => {
+  const holder = node('Tracer');
+  const bare = node('Object', 'object', {startTime: number(1234.5)});
+  bare.retainedSize = 90_000;
+  link(holder, 'trace', bare);
+  const named = openTrace({startTime: str('soon')}, holder);
+  assert.equal(
+    findFinishedState(fakeSnapshot([bare, named]), 1, 'pending').length,
+    0,
   );
 });

@@ -641,7 +641,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_finished_state',
-        'Objects whose own status says FINISHED (traceStatus SUCCESS, completed:true, aborted, UPLOAD_PENDING, empty observers) but that still own big buffers, by holder; with 2+ snapshots, whether the buffer still grows.',
+        'Objects whose own status says FINISHED (traceStatus SUCCESS, completed:true, aborted, UPLOAD_PENDING, empty observers) but that still own big buffers, by holder; with 2+ snapshots, whether the buffer still grows. `state: "pending"`: the inverse — started, never ended (a start clock and no end, an in-progress status), still owning a buffer: traces left open at rest.',
       ],
     ],
   },

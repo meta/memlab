@@ -66,6 +66,19 @@ const STAMP_NAME =
   /^_*(completed|finished|ended)(_?at|_?time|_?ts)?$|^(complete|finish|end)_?(time|ts)$/i;
 const OBSERVER_NAME =
   /^_*\$?(observers|subscribers|subscriptions|listeners|callbacks|handlers|sinks|waiters)$/i;
+/** A start clock: `startTime`, `start`, `startedAt`, `begin_ts`, `openedAt`. */
+const START_NAME =
+  /^_*(start|started|begin|began|open|opened)(_?(at|time|ts|timestamp))?$/i;
+/** An end clock that is not a completion stamp: `end`, `endAt`, `stoppedAt`. */
+const END_NAME =
+  /^_*(end|ended|stop|stopped|close|closed)(_?(at|time|ts|timestamp))?$/i;
+/** Non-terminal status values, normalized as for {@link TERMINAL}. */
+const IN_PROGRESS = new Set(
+  (
+    'started start running pending inprogress active open opened recording ' +
+    'ongoing inflight collecting measuring tracing'
+  ).split(' '),
+);
 /** The smallest buffer worth a row: below it the object is a record. */
 const MIN_BUFFER = 16 * 1024;
 /** A finished request's product, read by whoever awaited it. */
@@ -98,6 +111,25 @@ export function finishedEvidence(
     return v.num > 0 ? `${field}=${formatNumber(Math.round(v.num))}` : null;
   }
   return numberName === 'heap number' ? `${field}=<number>` : null;
+}
+
+/**
+ * Whether one field says its object is still in progress, as display text
+ * (`status="RUNNING"`, `isDone=false`), else null.
+ */
+export function pendingEvidence(field: string, v: FieldValue): string | null {
+  if (v.kind === 'string') {
+    if (!STATUS_NAME.test(field) || NOT_STATUS.test(field)) return null;
+    const raw = JSON.parse(v.key) as string;
+    const norm = raw.toLowerCase().replace(/[^a-z]/g, '');
+    return IN_PROGRESS.has(norm)
+      ? `${field}=${JSON.stringify(raw.slice(0, 24))}`
+      : null;
+  }
+  if (v.kind === 'other' && v.key === 'false' && FLAG_NAME.test(field)) {
+    return `${field}=false`;
+  }
+  return null;
 }
 
 function collectionSize(t: IHeapNode): number | null {
@@ -365,15 +397,101 @@ function findCandidates(snapshot: IHeapSnapshot): Candidate[] {
 }
 
 /**
- * Finished objects that still own large buffers, grouped by holder, class or
- * shape, and the finished field's value; largest first.
+ * One pass over objects: those started and not ended. A start clock (a heap
+ * number) with no end field, or an end field that is null/undefined; or an
+ * in-progress status or a finished flag that is false. An object with any
+ * finished evidence is not pending. An end clock that is a small integer
+ * (an unset `0`) emits no edge, so it reads as not ended.
+ */
+function findPendingCandidates(snapshot: IHeapSnapshot): Candidate[] {
+  const kindOf = new Map<string, number>();
+  const kind = (name: string) => {
+    let k = kindOf.get(name);
+    if (k == null) {
+      k =
+        (STATUS_NAME.test(name) && !NOT_STATUS.test(name) ? 1 : 0) |
+        (FLAG_NAME.test(name) ? 2 : 0) |
+        (START_NAME.test(name) ? 4 : 0) |
+        (STAMP_NAME.test(name) || END_NAME.test(name) ? 8 : 0);
+      kindOf.set(name, k);
+    }
+    return k;
+  };
+  const out: Candidate[] = [];
+  snapshot.nodes.forEach(n => {
+    if (n.type !== 'object') return;
+    const edges = n.references.filter(
+      e => e.type === 'property' && kind(String(e.name_or_index)) !== 0,
+    );
+    if (!edges.some(e => kind(String(e.name_or_index)) & 7)) return;
+    let evidence: string | null = null;
+    let start: string | null = null;
+    let endUnset: string | null = null;
+    let ended = false;
+    for (const e of edges) {
+      const name = String(e.name_or_index);
+      const t = e.toNode;
+      const v = classifyValue(t);
+      if (finishedEvidence(name, v, t.name) != null) {
+        ended = true;
+        break;
+      }
+      const k = kind(name);
+      if (
+        k & 8 &&
+        (v.kind === 'nullish' || (v.kind === 'number' && v.num === 0))
+      ) {
+        endUnset = `${name}=${v.kind === 'nullish' ? v.key : '0'}`;
+        continue;
+      }
+      if (k & 8 && v.kind === 'number') {
+        ended = true;
+        break;
+      }
+      if (k & 4 && v.kind === 'number' && (v.num == null || v.num > 0)) {
+        start = name;
+        continue;
+      }
+      evidence = evidence ?? pendingEvidence(name, v);
+    }
+    if (ended) return;
+    const evidenceKey =
+      evidence ??
+      (start != null ? `${start} set, ${endUnset ?? 'no end field'}` : null);
+    if (evidenceKey == null) return;
+    const bytes = heldBytes(n);
+    if (bytes >= 256) {
+      out.push({
+        node: n,
+        bytes,
+        evidence: evidenceKey,
+        evidenceKey,
+        stamp: null,
+      });
+    }
+  });
+  return out;
+}
+
+/** Which objects `memlab_finished_state` reports. */
+export type ObjectState = 'finished' | 'pending';
+
+/**
+ * Finished (or, with `state: "pending"`, started and not ended) objects that
+ * still own large buffers, grouped by holder, class or shape, and the
+ * evidence field's value; largest first.
  */
 export function findFinishedState(
   snapshot: IHeapSnapshot,
   minBytes = 64 * 1024,
+  state: ObjectState = 'finished',
 ): FinishedRow[] {
   const groups = new Map<string, Candidate[]>();
-  for (const c of findCandidates(snapshot)) {
+  const found =
+    state === 'pending'
+      ? findPendingCandidates(snapshot)
+      : findCandidates(snapshot);
+  for (const c of found) {
     const key = `${heldByLabel(c.node, 60)}|${shapeOf(c.node).key}|${c.evidenceKey}`;
     const g = groups.get(key);
     if (g != null) g.push(c);
@@ -436,13 +554,17 @@ export function growthNote(row: FinishedRow, earlier: IHeapSnapshot): string {
   );
 }
 
-function renderRows(rows: FinishedRow[], growth: string[] | null): string {
+function renderRows(
+  rows: FinishedRow[],
+  growth: string[] | null,
+  state: ObjectState = 'finished',
+): string {
   const cell = (s: string) => sanitizeForTable(s);
   return markdownTable(
     [
       'Holder',
       'Shape',
-      'Finished by',
+      state === 'pending' ? 'Pending by' : 'Finished by',
       'Count',
       'Retained',
       'Biggest buffer',
@@ -514,7 +636,8 @@ export function registerFinishedState(server: McpServer): void {
     'memlab_finished_state',
     'Objects whose own fields say they are FINISHED but that still own large buffers: traces with `traceStatus:"SUCCESS"`, contexts awaiting upload (`UPLOAD_PENDING`), streams with `completed:true` or an enum status and an empty observers Map, requests "aborted"/"error". ' +
       "One pass finds status-like fields (status, state, phase, traceStatus, …) with a terminal value, finished flags and completion stamps; groups them by holder + shape + value; and per group reports count, retained bytes, the largest owned buffer (path, entries, bytes), and the span of the buffer records' timestamps, flagging records newer than the completion stamp. " +
-      'With `paths` (oldest first, 2+) it reads the same ids in the first snapshot: a buffer still growing after completion vs frozen.',
+      'With `paths` (oldest first, 2+) it reads the same ids in the first snapshot: a buffer still growing after completion vs frozen. ' +
+      '`state: "pending"` lists the inverse: objects STARTED and never ended that own a buffer — a start clock (`startTime`, `startedAt`, `begin`) with no end field or a null/undefined/0 one, or an in-progress status (`"RUNNING"`, `"STARTED"`, `"ACTIVE"`) or a finished flag that is false — such as traces or interactions still open at rest. Run it on the settle rung; with `paths`, a same-id object in the first snapshot has been pending since then.',
     {
       paths: z
         .array(z.string())
@@ -534,8 +657,15 @@ export function registerFinishedState(server: McpServer): void {
         .optional()
         .default(10)
         .describe('Rows to show (default 10).'),
+      state: z
+        .enum(['finished', 'pending'])
+        .optional()
+        .default('finished')
+        .describe(
+          '"finished" (default): finished objects still owning buffers. "pending": started, never ended, owning a buffer (open traces at rest).',
+        ),
     },
-    async ({paths, min_bytes, limit}) => {
+    async ({paths, min_bytes, limit, state}) => {
       try {
         const t0 = Date.now();
         let earlier: string | null = null;
@@ -549,10 +679,13 @@ export function registerFinishedState(server: McpServer): void {
           if (rungs.length > 1) earlier = rungs[0].localPath;
           header = pathsHeader(rungs.map(r => r.label));
         }
-        const rows = findFinishedState(getSnapshot(), min_bytes);
+        const pending = state === 'pending';
+        const rows = findFinishedState(getSnapshot(), min_bytes, state);
         if (rows.length === 0) {
           return toolResult(
-            `No finished objects (terminal status, finished flag or completion stamp) owning ≥${formatBytes(min_bytes)} with a buffer of 2+ entries and ≥16 KB.`,
+            pending
+              ? `No pending objects (start clock with no end, in-progress status or a false finished flag) owning ≥${formatBytes(min_bytes)} with a buffer of 2+ entries and ≥16 KB.`
+              : `No finished objects (terminal status, finished flag or completion stamp) owning ≥${formatBytes(min_bytes)} with a buffer of 2+ entries and ≥16 KB.`,
             header,
           );
         }
@@ -565,17 +698,23 @@ export function registerFinishedState(server: McpServer): void {
               );
         const total = finishedStateBytes(rows);
         const lines = [
-          `## Finished objects still owning buffers: ${formatNumber(rows.length)} group(s), ${formatBytes(total)}`,
+          pending
+            ? `## Pending objects owning buffers: ${formatNumber(rows.length)} group(s), ${formatBytes(total)}`
+            : `## Finished objects still owning buffers: ${formatNumber(rows.length)} group(s), ${formatBytes(total)}`,
           '',
-          renderRows(shown, growth),
+          renderRows(shown, growth, state),
           '',
           ...(rows.length > limit
             ? [`… ${rows.length - limit} more group(s); raise \`limit\`.`, '']
             : []),
-          '- Each row is a status field plus a buffer, not a verdict: check whether the finished object is still meant to be read (a replay buffer, an upload queue) or should have been dropped → `memlab_retainer_trace` on the example, `memlab_field_fill({node_id})` on the buffer.',
+          pending
+            ? '- Each row is a start field (or status) plus a buffer, not a verdict: on a settle rung an object still started is one whose end never ran (a missed `end()` on an error or cancel path) or a long-lived session meant to stay open → `memlab_retainer_trace` on the example, `memlab_field_fill({node_id})` on the buffer.'
+            : '- Each row is a status field plus a buffer, not a verdict: check whether the finished object is still meant to be read (a replay buffer, an upload queue) or should have been dropped → `memlab_retainer_trace` on the example, `memlab_field_fill({node_id})` on the buffer.',
           ...(growth
             ? [
-                '- vs earlier: the example in the first snapshot, by node id. GROWING: its buffer is still appended to after it finished; frozen: retained but no longer written.',
+                pending
+                  ? '- vs earlier: the example in the first snapshot, by node id. Present there: pending since at least that snapshot (stranded if this is the settle rung); GROWING: still being appended to.'
+                  : '- vs earlier: the example in the first snapshot, by node id. GROWING: its buffer is still appended to after it finished; frozen: retained but no longer written.',
               ]
             : []),
           '',
