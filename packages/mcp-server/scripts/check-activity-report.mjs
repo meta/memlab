@@ -37,25 +37,53 @@ const {
   topRequests,
   activityFromRungWindows,
   registerActivityReport,
+  workNets,
 } = await import(pathToFileURL(built).href);
 
 const jsonl = rows => rows.map(r => JSON.stringify(r)).join('\n');
 
-test('increments are credited to the label of the later sample', () => {
+test('increments are credited to the phase the interval ran in', () => {
   const acts = activityByLabel(
     parseSamples(
       jsonl([
         {t_s: 0, tag: 'a', xhr: 0, fetch: 0, time_origin: 1},
         {t_s: 10, tag: 'a', xhr: 5, fetch: 1, time_origin: 1},
         {t_s: 20, tag: 'b', xhr: 105, fetch: 1, error_ui: 1, time_origin: 1},
+        {t_s: 30, tag: 'b', xhr: 107, fetch: 1, time_origin: 1},
       ]),
     ),
   );
   const by = Object.fromEntries(acts.map(a => [a.label, a]));
-  assert.equal(by.a.totals.requests, 6);
-  assert.equal(by.b.totals.requests, 100);
-  assert.equal(by.b.errorUiSeconds, 10);
-  assert.equal(by.a.seconds, 10);
+  // a ran until b began: the a → b interval is a's.
+  assert.equal(by.a.totals.requests, 106);
+  assert.equal(by.a.errorUiSeconds, 10);
+  assert.equal(by.a.seconds, 20);
+  assert.equal(by.b.totals.requests, 2);
+});
+
+test('an interval between driving and a rung is driving work, either way round', () => {
+  const s = (t, tag, cycles, n) => ({
+    t_s: t,
+    tag,
+    cycles,
+    work: {'idb.get:chat': n},
+    time_origin: 1,
+  });
+  const acts = activityByLabel(
+    parseSamples(
+      jsonl([
+        s(0, 'rung', 0, 0),
+        s(5, 'chat', 1, 11),
+        s(10, 'chat', 2, 22),
+        s(15, 'rung', 3, 33),
+        s(20, 'rung', 3, 33),
+      ]),
+    ),
+  );
+  const by = Object.fromEntries(acts.map(a => [a.label, a]));
+  assert.equal(by.chat.work['idb.get:chat'], 33);
+  assert.equal(by.chat.workCycles, 3);
+  assert.deepEqual(by.rung.work, {});
 });
 
 test('a reload resets counters without crediting a negative or a jump', () => {
@@ -197,4 +225,168 @@ test('an idle control on another build than the round is called out', async () =
   assert.equal(controlBuildMismatch(dev, dev2), null);
   assert.equal(controlBuildMismatch(unknown, prod), null);
   fs.rmSync(root, {recursive: true});
+});
+
+test('work counters: per-cycle rates against the idle control, and paired nets', async () => {
+  let handler;
+  registerActivityReport({tool: (...args) => (handler = args.at(-1))});
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'activity-work-'));
+  const round = path.join(root, 'r1');
+  const idle = path.join(root, 'r1-idle');
+  fs.mkdirSync(round);
+  fs.mkdirSync(idle);
+  fs.writeFileSync(path.join(idle, 'run.json'), '{}');
+  const w = (t, tag, cycles, work) => ({
+    t_s: t,
+    tag,
+    cycles,
+    work,
+    time_origin: 1,
+  });
+  fs.writeFileSync(
+    path.join(round, 'samples.jsonl'),
+    jsonl([
+      w(0, 'setup', 0, {'idb.get:msg': 0}),
+      w(60, 'chip', 10, {
+        'idb.get:msg': 23000,
+        'listen.add:focusin': 620,
+        'listen.remove:focusin': 0,
+        'listen.add:click': 50,
+        'listen.remove:click': 50,
+        'timer.set': 30,
+      }),
+    ]),
+  );
+  fs.writeFileSync(
+    path.join(idle, 'samples.jsonl'),
+    jsonl([
+      w(0, 'idle', 0, {'idb.get:msg': 0}),
+      w(60, 'idle', 0, {'idb.get:msg': 6, 'timer.set': 60}),
+    ]),
+  );
+  try {
+    const acts = activityByLabel(
+      parseSamples(fs.readFileSync(path.join(round, 'samples.jsonl'), 'utf8')),
+    );
+    const chip = acts.find(a => a.label === 'chip');
+    assert.equal(chip.work['idb.get:msg'], 23000);
+    assert.equal(chip.workCycles, 10);
+    assert.equal(chip.workSeconds, 60);
+
+    const text = (await handler({run_dir: round, limit: 10})).content[0].text;
+    assert.match(text, /### Work counters \(per cycle, vs idle\)/);
+    assert.match(text, /ratios against the idle control r1-idle/);
+    // 23,000 reads in 10 cycles: 2,300 per cycle, 23,000/min vs 6/min idle.
+    assert.match(
+      text,
+      /\| chip +\| `idb\.get:msg` +\| +2300 \| +23000 \| +×3833 \|/,
+    );
+    // timer.set runs at half the idle rate.
+    assert.match(text, /`timer\.set` +\| +3\.0 \| +30\.0 \| +×0\.50 \|/);
+    assert.ok(text.indexOf('idb.get:msg') < text.indexOf('`timer.set`'));
+    assert.match(
+      text,
+      /⚠ \*\*chip: `listen\.add:focusin` − `listen\.remove:focusin` = \+62\.0 per cycle\.\*\*/,
+    );
+    assert.doesNotMatch(text, /listen\.add:click` −/);
+    assert.match(text, /`timer\.set` − `timer\.clear` = \+3\.0 per cycle/);
+    assert.doesNotMatch(text, /\| setup/);
+
+    // An idle control without work counters: ranked against the round.
+    fs.writeFileSync(
+      path.join(idle, 'samples.jsonl'),
+      jsonl([
+        {t_s: 0, xhr: 0, time_origin: 1},
+        {t_s: 60, xhr: 1, time_origin: 1},
+      ]),
+    );
+    const t2 = (await handler({run_dir: round, limit: 10})).content[0].text;
+    assert.match(
+      t2,
+      /the round as a whole \(the idle control r1-idle recorded no work counters\)/,
+    );
+
+    // No `work` anywhere: no section.
+    fs.writeFileSync(
+      path.join(round, 'samples.jsonl'),
+      jsonl([
+        {t_s: 0, xhr: 0, time_origin: 1},
+        {t_s: 60, tag: 'a', xhr: 4, time_origin: 1},
+      ]),
+    );
+    const t3 = (await handler({run_dir: round, limit: 10})).content[0].text;
+    assert.doesNotMatch(t3, /Work counters/);
+  } finally {
+    fs.rmSync(root, {recursive: true, force: true});
+  }
+});
+
+test('work nets pair only `.add` / `.set` / `.observe` as a whole op', () => {
+  const s = (t, cycles, work) => ({
+    t_s: t,
+    tag: 'chip',
+    cycles,
+    work,
+    time_origin: 1,
+  });
+  const acts = activityByLabel(
+    parseSamples(
+      [
+        s(0, 0, {'kv.setItem': 0, 'x.settings': 0, 'timer.set': 0}),
+        s(60, 10, {'kv.setItem': 100, 'x.settings': 100, 'timer.set': 100}),
+      ]
+        .map(r => JSON.stringify(r))
+        .join('\n'),
+    ),
+  );
+  assert.deepEqual(
+    workNets(acts).map(n => n.counter),
+    ['timer.set'],
+  );
+});
+
+test('per-cycle work counts only the intervals that carry cycles', () => {
+  const rows = [
+    {t_s: 0, tag: 'chip', cycles: 0, work: {'x.add': 0}, time_origin: 1},
+    {t_s: 60, tag: 'chip', cycles: 5, work: {'x.add': 50}, time_origin: 1},
+    {t_s: 120, tag: 'chip', work: {'x.add': 100}, time_origin: 1},
+  ];
+  const acts = activityByLabel(
+    parseSamples(rows.map(r => JSON.stringify(r)).join('\n')),
+  );
+  const [net] = workNets(acts);
+  assert.equal(net.perCycle, 10);
+  assert.equal(acts[0].work['x.add'], 100);
+});
+
+test('an interval where cycles did not advance adds nothing per cycle', () => {
+  const rows = [
+    {t_s: 0, tag: 'chip', cycles: 0, work: {'x.add': 0}, time_origin: 1},
+    {t_s: 60, tag: 'chip', cycles: 10, work: {'x.add': 50}, time_origin: 1},
+    {t_s: 120, tag: 'chip', cycles: 10, work: {'x.add': 550}, time_origin: 1},
+  ];
+  const acts = activityByLabel(
+    parseSamples(rows.map(r => JSON.stringify(r)).join('\n')),
+  );
+  const [net] = workNets(acts);
+  assert.equal(net.perCycle, 5);
+  assert.equal(acts[0].work['x.add'], 550);
+});
+
+test('removes in an interval without cycles still undo the adds', () => {
+  const rows = [
+    {t_s: 0, tag: 'chip', cycles: 0, work: {'x.add': 0}, time_origin: 1},
+    {t_s: 60, tag: 'chip', cycles: 10, work: {'x.add': 100}, time_origin: 1},
+    {
+      t_s: 120,
+      tag: 'chip',
+      cycles: 10,
+      work: {'x.add': 100, 'x.remove': 100},
+      time_origin: 1,
+    },
+  ];
+  const acts = activityByLabel(
+    parseSamples(rows.map(r => JSON.stringify(r)).join('\n')),
+  );
+  assert.deepEqual(workNets(acts), []);
 });

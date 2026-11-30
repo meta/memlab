@@ -758,7 +758,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_activity_report',
-        'Work without retention: per combo, request rate, resource errors, rejections, long-task time and error-screen time from the samples taken between rungs, ranked against the idle control round, with the most-requested paths and their HTTP statuses. Finds request loops and stuck error screens that leave the heap flat.',
+        'Work without retention: per combo, request rate, resource errors, rejections, long-task time and error-screen time from the samples taken between rungs, ranked against the idle control round, with the most-requested paths and their HTTP statuses. Finds request loops and stuck error screens that leave the heap flat. A per-sample `work` counter dict is ranked per cycle against the idle control, with add/remove-style pairs left apart flagged.',
       ],
       [
         'memlab_round_audit',

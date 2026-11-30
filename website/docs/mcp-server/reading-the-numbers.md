@@ -157,8 +157,8 @@ leave it out:
 `memlab_round_digest({run_dir, format: "doc_markdown", compare_to})` prints a
 short Markdown section for a team document: the run, the audit verdict, the
 heap after garbage collection, detached DOM nodes, leak candidates, a
-comparison with the previous round, and TODO lines for your reading and the
-next step.
+comparison with the previous round, a Next line with the specialist calls
+for the leak candidates, and a TODO line for your reading.
 
 ### Work Without Retention
 
@@ -176,6 +176,15 @@ table it lists the
 most-requested paths with their HTTP statuses, from the per-rung request
 windows in run.json. A combo making ten times the requests of the control is
 flagged.
+
+When the samples also carry a `work` dict (cumulative counts of calls the page
+made, by name: storage reads per store, listeners added per event type,
+timers created) and a `cycles` count, a **Work counters** table ranks each
+combo's counters per cycle and per minute against the idle control, or
+against the round as a whole when the control recorded none. Paired counters
+left apart every cycle are flagged: `x.add…` over `x.remove…`, `.set` over
+`.clear`, `.observe` over `.disconnect`. A combo that reads storage thousands
+of times per cycle with a flat heap shows here and nowhere else.
 
 ### Rounds From Another Machine
 

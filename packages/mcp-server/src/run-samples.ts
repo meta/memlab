@@ -26,6 +26,10 @@ export interface RunSample {
   time_origin?: number;
   error?: string;
   top_paths?: Array<[string, number]>;
+  /** Cumulative counts of calls the page made, by counter name. */
+  work?: Record<string, number>;
+  /** Cycles driven when the sample was taken. */
+  cycles?: number;
 }
 
 export interface SamplesSummary {
