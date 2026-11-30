@@ -48,10 +48,14 @@ test('over the budget, a ladder call becomes a job', () => {
   const est = shouldAutoJob('memlab_ladder_probe', {paths: [a, b]});
   assert.equal(est.toParse, 2);
   assert.ok(est.ms > 150, `estimate ${est.ms}`);
+  const reply = autoJobReply('memlab_ladder_probe', 'ab12', est, false);
   assert.match(
-    autoJobReply('memlab_ladder_probe', 'ab12', est, false),
+    reply,
     /2 rung\(s\) to parse, predicted ~1 s, over the 0 s foreground budget/,
   );
+  // Not every job writes a note per rung (collection_diff writes none).
+  assert.doesNotMatch(reply, /each rung/);
+  assert.match(reply, /also shows the progress notes the job has written/);
 });
 
 test('under the budget, or opted out, it runs in the foreground', () => {

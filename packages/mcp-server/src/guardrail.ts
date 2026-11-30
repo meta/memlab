@@ -24,6 +24,12 @@ import {
   shouldAutoJob,
 } from './auto-job.js';
 import {startJob} from './tools/jobs.js';
+import {
+  noteAnswered,
+  stallBefore,
+  startStallWatch,
+  waitNote,
+} from './loop-stall.js';
 import {trackSdkTool} from './toolsets.js';
 import {toolsetsOf} from './tools/tools-index.js';
 import {recordCall} from './perf-stats.js';
@@ -76,6 +82,15 @@ type AnyFn = (...a: unknown[]) => unknown;
  * `timeout_ms` is universally accepted — the guardrail reads it off every call
  * whether or not a given tool declares it — so it is never reported.
  */
+/** `note` as the last paragraph of a tool result. */
+function appendNote(result: unknown, note: string): unknown {
+  const r = result as {content?: Array<{type: string; text?: string}>} | null;
+  if (r == null || typeof r !== 'object') return result;
+  if (!Array.isArray(r.content)) r.content = [];
+  r.content.push({type: 'text', text: note});
+  return r;
+}
+
 export function unknownParamNames(
   params: unknown,
   shape: Record<string, unknown>,
@@ -198,6 +213,20 @@ function installUnknownParamRejection(server: McpServer): void {
     if (typeof handler !== 'function') return origSet(...setArgs);
     const call = handler as AnyFn;
     const wrapped = async (request: unknown, extra: unknown) => {
+      const isCall =
+        (request as {method?: string} | undefined)?.method === 'tools/call';
+      // Read before anything else runs: the block, if any, is behind us.
+      const waited = isCall ? waitNote(stallBefore()) : null;
+      let result: unknown;
+      try {
+        result = await handle(request, extra);
+      } finally {
+        // A rejected call was answered too (with the error).
+        if (isCall) noteAnswered();
+      }
+      return waited == null ? result : appendNote(result, waited);
+    };
+    const handle = async (request: unknown, extra: unknown) => {
       const req = request as
         | {method?: string; params?: {name?: string; arguments?: unknown}}
         | undefined;
@@ -461,6 +490,7 @@ export function withRungLine<T>(result: T, parsed: number, cached: number): T {
 }
 
 export function installAnalysisGuardrail(server: McpServer): void {
+  startStallWatch();
   installUnknownParamRejection(server);
   const origTool = (server.tool as AnyFn).bind(server) as AnyFn;
   (server as unknown as {tool: AnyFn}).tool = (...toolArgs: unknown[]) => {

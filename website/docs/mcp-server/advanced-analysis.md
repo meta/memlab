@@ -194,7 +194,9 @@ directory. It doesn't read a printed path outside that directory, and a
 lookup command that fails says why rather than reporting "no file".
 
 To show the status of the code change that fixed each finding, set
-`MEMLAB_FIX_STATUS_CMD` to a shell command containing `{diff}`.
+`MEMLAB_FIX_STATUS_CMD` to a shell command containing `{diff}`. JSON output
+is shown as its fields (`status=Accepted, is_landed=false`), anything else as
+its first line.
 `MEMLAB_FIX_STATUS_TIMEOUT_MS` sets its timeout (20 seconds by default).
 Answers are cached for ten minutes per change, a lookup that fails says why
 (a timeout, the exit code, or the first line of its error output), and

@@ -170,6 +170,8 @@ export function autoJobReply(
         ? ' (`background: true`).'
         : `: ${est.toParse} rung(s) to parse${est.cached > 0 ? `, ${est.cached} cached` : ''}, predicted ~${eta} s, over the ${Math.round(autoJobThresholdMs() / 1000)} s foreground budget.`),
     '',
-    `Collect it with \`memlab_job_status({job_id: "${jobId}", wait_ms: 90000})\`; its notes show each rung as it finishes. Pass \`background: false\` to run in the foreground instead.`,
+    `Collect it with \`memlab_job_status({job_id: "${jobId}", wait_ms: 90000})\`, which also shows the progress notes the job has written so far. Pass \`background: false\` to run in the foreground instead.`,
+    '',
+    "_The job runs in this server's process: while it parses or scans, every other call to this server waits, including ones that read no snapshot; a call that waited says so._",
   ].join('\n');
 }

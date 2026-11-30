@@ -680,7 +680,7 @@ The server keeps a few small files so that work survives a restart:
 | `MEMLAB_DEV_ARTIFACT_NODE_PATTERN` | Regex of extra dev-only node names for `memlab_dev_artifacts` |
 | `MEMLAB_FRAMEWORK_BUFFERS` | Path to a probe file of app-specific buffers for `memlab_framework_buffers` |
 | `MEMLAB_FINDINGS_INDEX`, `MEMLAB_JUDGE_LEDGER`, `MEMLAB_STATE_DIR` | Relocate state files (see [State and Cache Files](#state-and-cache-files)) |
-| `MEMLAB_FIX_STATUS_CMD` | Shell command with `{diff}` in it; `memlab_finding_index` prints its first output line for each fix diff a finding records (whether it landed) |
+| `MEMLAB_FIX_STATUS_CMD` | Shell command with `{diff}` in it; `memlab_finding_index` prints its output for each fix diff a finding records (whether it landed): a JSON object as `key=value` fields, anything else as its first line |
 | `MEMLAB_FIX_STATUS_TIMEOUT_MS` | Timeout for one `MEMLAB_FIX_STATUS_CMD` lookup (default 20000). A failed lookup prints why (timeout, exit code, first stderr line); `memlab_server_status` shows the last result |
 | `MEMLAB_UPLOAD_STATUS_FILE` | JSON file in which a wrapper that uploads session records writes its last attempt: `{at, exit, rounds: [{round_key, label, status, error}], error, fix, log}`, plus `skipped` when it chose not to run the upload (default `upload-status.json` in the install directory, next to `dist/`). `memlab_server_status` and `memlab-cli doctor` then show "N of M round(s) not recorded — last error: …; fix: …", "upload not attempted: <reason>; fix: …" or "all M round(s) recorded" |
 | `MEMLAB_SOURCE_LOOKUP_CMD` | Shell command with `{module}` in it that prints file paths; `memlab_source_for_finding` runs it for each module name on a finding's retainer path |

@@ -12,7 +12,8 @@ import {exec} from 'child_process';
 
 /**
  * Live status of a fix diff, read with the operator's `MEMLAB_FIX_STATUS_CMD`
- * (a shell command with `{diff}` in it whose first output line is shown).
+ * (a shell command with `{diff}` in it). JSON output is shown as its fields,
+ * anything else as its first line.
  *
  * A failed lookup says WHY (timeout, exit code, first stderr line): a bare
  * "lookup failed" on every call left no way to tell a misconfigured command
@@ -80,8 +81,47 @@ export function describeLookupFailure(
   return parts.join(': ');
 }
 
+const MAX_STATUS_CHARS = 200;
+
+/** One field's value on one line, at most 60 chars, so later fields still fit. */
+function scalarText(v: unknown): string {
+  const s =
+    v == null || typeof v !== 'object'
+      ? String(v).replace(/\s+/g, ' ').trim()
+      : JSON.stringify(v);
+  return s.length > 60 ? `${s.slice(0, 57)}…` : s;
+}
+
 /**
- * One line per diff: `- Fix status of D1: <first output line>`, or the reason
+ * A lookup's output as one line. A JSON object (or a one-element array of
+ * one, as list commands print) reads `status=Unpublished, is_landed=false`:
+ * pretty-printed JSON used to show only its first line, `{`.
+ */
+export function fixStatusText(stdout: string): string | null {
+  const text = stdout.trim();
+  if (text === '') return null;
+  if (/^[[{]/.test(text)) {
+    try {
+      let v: unknown = JSON.parse(text);
+      if (Array.isArray(v) && v.length === 1) v = v[0];
+      if (v != null && typeof v === 'object' && !Array.isArray(v)) {
+        const fields = Object.entries(v as Record<string, unknown>);
+        if (fields.length === 0) return null;
+        return fields
+          .map(([k, x]) => `${k}=${scalarText(x)}`)
+          .join(', ')
+          .slice(0, MAX_STATUS_CHARS);
+      }
+      return JSON.stringify(v).slice(0, MAX_STATUS_CHARS);
+    } catch {
+      // Not JSON after all: fall through to the first line.
+    }
+  }
+  return text.split('\n')[0].slice(0, MAX_STATUS_CHARS);
+}
+
+/**
+ * One line per diff: `- Fix status of D1: <output, see fixStatusText>`, or the reason
  * the lookup failed. Diffs are looked up in parallel and off the event loop;
  * only identifiers reach the shell.
  */
@@ -122,7 +162,7 @@ export async function fixStatusLinesFor(
                 resolve(`- Fix status of ${diff}: (lookup failed: ${detail})`);
                 return;
               }
-              const out = String(stdout).trim().split('\n')[0]?.slice(0, 200);
+              const out = fixStatusText(String(stdout));
               lastOutcome = {diff, ok: true, detail: out ?? '', at};
               const line = out ? `- Fix status of ${diff}: ${out}` : null;
               if (line != null) cache.set(diff, {line, at});

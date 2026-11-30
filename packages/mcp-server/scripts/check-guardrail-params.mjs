@@ -526,3 +526,99 @@ test('every refusal points to the full schema in memlab_tools', async () => {
   assert.match(textOf(r), /step 1 `memlab_fake_pointer` — `kind`: got "c"/);
   assert.match(textOf(r), pointer);
 });
+
+test('a call held by a background job’s synchronous work says so', async () => {
+  const {server, call} = fakeServer();
+  server.tool('memlab_fake_quick', 'fake', {}, async () =>
+    toolResult('quick', null),
+  );
+  // The job ledger goes to a temp dir, not the user's.
+  process.env.MEMLAB_STATE_DIR = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'guardrail-jobs-'),
+  );
+  const {startJob} = await load('tools/jobs.js');
+  const job = startJob('memlab_fake_scan', () => {
+    const until = Date.now() + 2500;
+    while (Date.now() < until) {
+      // A synchronous parse: nothing else runs meanwhile.
+    }
+    return toolResult('scanned', null);
+  });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const held = await call('memlab_fake_quick', {});
+  assert.match(
+    textOf(held),
+    new RegExp(
+      `_Waited up to ~[23] s before it ran \\(the server sees when a call runs, not when it was sent\\), behind background job \`${job.id}\` \\(\`memlab_fake_scan\`\\)`,
+    ),
+  );
+  // Sent after that answer, so not queued behind the block.
+  assert.doesNotMatch(textOf(await call('memlab_fake_quick', {})), /Waited/);
+  await new Promise(resolve => setTimeout(resolve, 1200));
+  assert.doesNotMatch(textOf(await call('memlab_fake_quick', {})), /Waited/);
+  // Sent once the loop was free again (a heartbeat ran), within the second.
+  startJob('memlab_fake_scan', () => {
+    const until = Date.now() + 2500;
+    while (Date.now() < until) {
+      // A synchronous parse: nothing else runs meanwhile.
+    }
+    return toolResult('scanned', null);
+  });
+  // The first timer runs once the block is over; the second, 400 ms later.
+  await new Promise(resolve => setTimeout(resolve, 20));
+  await new Promise(resolve => setTimeout(resolve, 400));
+  assert.doesNotMatch(textOf(await call('memlab_fake_quick', {})), /Waited/);
+});
+
+test('a call that failed still counts as answered for the wait note', async () => {
+  const {server, call} = fakeServer();
+  server.tool('memlab_fake_quick2', 'fake', {}, async () =>
+    toolResult('quick', null),
+  );
+  server.tool('memlab_fake_throws', 'fake', {}, async () => {
+    throw new Error('boom');
+  });
+  const {startJob} = await load('tools/jobs.js');
+  startJob('memlab_fake_scan', () => {
+    const until = Date.now() + 2500;
+    while (Date.now() < until) {
+      // A synchronous parse: nothing else runs meanwhile.
+    }
+    return toolResult('scanned', null);
+  });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  await assert.rejects(call('memlab_fake_throws', {}), /boom/);
+  // Sent after the failed call's answer, so not queued behind the block.
+  assert.doesNotMatch(textOf(await call('memlab_fake_quick2', {})), /Waited/);
+});
+
+test('every call queued behind the same block gets the wait note', async () => {
+  const {server, call} = fakeServer();
+  server.tool('memlab_fake_quick3', 'fake', {}, async () =>
+    toolResult('quick', null),
+  );
+  const {startJob} = await load('tools/jobs.js');
+  const job = startJob('memlab_fake_scan', () => {
+    const until = Date.now() + 2500;
+    while (Date.now() < until) {
+      // A synchronous parse: nothing else runs meanwhile.
+    }
+    return toolResult('scanned', null);
+  });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  // Three calls read back to back, a few ms apart, before any heartbeat.
+  const calls = [];
+  for (let i = 0; i < 3; i++) {
+    calls.push(call('memlab_fake_quick3', {}));
+    const until = Date.now() + 3;
+    while (Date.now() < until) {
+      // Apart in time, still in one loop turn.
+    }
+  }
+  for (const r of await Promise.all(calls)) {
+    assert.match(
+      textOf(r),
+      new RegExp(`_Waited up to ~[23] s .*\`${job.id}\``),
+    );
+  }
+});

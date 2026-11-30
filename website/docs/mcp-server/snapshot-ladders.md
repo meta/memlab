@@ -247,7 +247,13 @@ Ladder analyses can take longer than the assistant waits for a tool call.
 
 - **Background jobs.** Start a tool with `memlab_start_job` and collect the
   result with `memlab_job_status`. `memlab_load_snapshot({async: true})` and
-  `memlab_eval_across({async: true})` run in the background too.
+  `memlab_eval_across({async: true})` run in the background too. A job runs
+  in the server's own process, and a snapshot parse or heap scan is one
+  synchronous step, so other calls wait until it returns, even ones that read
+  no snapshot. A call that waited ends with "_Waited up to ~N s before it
+  ran …, behind background job …_", so its time is not mistaken for its own.
+  N is how long the job held the process; the call may have been sent at any
+  point in it.
 - **Waiting.** `memlab_job_status` and `memlab_battery_status` take `wait_ms`,
   up to 90 seconds, so the call returns before a client gives up on it. A
   larger value is read as 90 seconds, with a note. A RUNNING reply says when

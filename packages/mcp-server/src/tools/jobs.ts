@@ -108,6 +108,13 @@ export function statusTime(): string {
 const JOB_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 const jobs = new Map<string, Job>();
 
+/** Jobs that were running at some point in [start, end]. */
+export function jobsActiveBetween(start: number, end: number): Job[] {
+  return [...jobs.values()].filter(
+    j => j.startedAt <= end && (j.finishedAt ?? Infinity) >= start,
+  );
+}
+
 function textOf(result: unknown): string {
   const content = (result as {content?: Array<{type: string; text?: string}>})
     ?.content;
