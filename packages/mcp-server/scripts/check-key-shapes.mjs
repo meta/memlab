@@ -192,4 +192,20 @@ test('profileRowKeys pools the largest instances on the last rung', () => {
   );
   assert.doesNotMatch(advice.split('append log')[0], /Stats\.log/);
   assert.equal(rows[3].keys, undefined);
+  // A flagged row that shrank at some rung already drops entries.
+  assert.deepEqual(
+    keyAdviceLines(
+      rows.slice(0, 3).map(r => ({...r, moduleLabel: null, monotonic: false})),
+    ),
+    [],
+  );
+});
+
+test('a URL key whose query starts past 200 characters is still a URL with a query', () => {
+  const base = `https://x.example/${'p'.repeat(250)}`;
+  const memo = map(Array.from({length: 12}, (_, i) => `${base}?u=${i}`));
+  const {values} = sampleKeys(memo);
+  const p = classifyKeys(values);
+  assert.equal(p.distinct, 12);
+  assert.equal(p.unique, 'urls with query');
 });

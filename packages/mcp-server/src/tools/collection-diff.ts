@@ -383,18 +383,21 @@ export function profileRowKeys(
 }
 
 /**
- * The advice for flagged rows: a memo keyed by per-request values needs a
- * bound or normalized keys; an append log needs a cap on its records, since
- * its keys are only positions.
+ * The advice for flagged rows that grew at every rung: a memo keyed by
+ * per-request values needs a bound or normalized keys; an append log needs a
+ * cap on its records, since its keys are only positions. A row that shrank
+ * at some rung already drops entries, so it gets no advice.
  */
 export function keyAdviceLines(
-  shown: Array<{
+  rows: Array<{
     sig: string;
     moduleLabel: string | null;
     uniqueKeys?: boolean;
     appendLog?: boolean;
+    monotonic?: boolean;
   }>,
 ): string[] {
+  const shown = rows.filter(r => r.monotonic !== false);
   const names = (rows: typeof shown) =>
     rows
       .slice(0, 4)

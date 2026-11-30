@@ -106,12 +106,22 @@ export function classifyKeys(values: readonly string[]): KeyProfile | null {
   };
 }
 
+/**
+ * Key text kept per sampled key. It is classified and counted, never shown,
+ * so it is cut only where a URL's query or a distinguishing suffix is still
+ * inside it.
+ */
+const KEY_TEXT_MAX = 64 * 1024;
+
 /** A key node's value as text: a string, or a number when it was captured. */
 function keyText(node: IHeapNode | null): string | null {
   if (node == null) return null;
   if (node.isString) {
     try {
-      return (node.toStringNode()?.stringValue ?? node.name).slice(0, 200);
+      return (node.toStringNode()?.stringValue ?? node.name).slice(
+        0,
+        KEY_TEXT_MAX,
+      );
     } catch {
       return null;
     }
