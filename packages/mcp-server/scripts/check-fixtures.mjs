@@ -689,6 +689,32 @@ await shapeCheck(
 );
 
 await shapeCheck(
+  'eval over 8 KB: summarized, and the whole result spilled to a file',
+  async () => {
+    const {text} = await call('memlab_eval', {
+      code: 'result = Array.from({length: 20000}, (_, i) => ({i, size: i % 97}))',
+    });
+    const printed = text.match(/^\{[\s\S]*?^\}$/m)[0];
+    assert(Buffer.byteLength(printed) <= 8192, `${printed.length} chars`);
+    const json = JSON.parse(printed);
+    assert(
+      json.__count === 20000 &&
+        json.__top_by === 'size' &&
+        json.__top[0].size === 96 &&
+        json.__sample[0].i === 0,
+      `summary: ${text.slice(0, 300)}`,
+    );
+    const file = text.match(/The full result \([^)]*\) is in `([^`]+)`/)?.[1];
+    assert(
+      file != null && file.startsWith(path.join(stateDir, 'results')),
+      `spill path: ${text.slice(-500)}`,
+    );
+    const full = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert(full.length === 20000, `spilled ${full.length}`);
+  },
+);
+
+await shapeCheck(
   'eval byClass: every id resolves through getNodeById, natives included',
   async () => {
     const {text} = await call('memlab_eval', {

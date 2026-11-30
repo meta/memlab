@@ -23,7 +23,12 @@ import {
   markdownTable,
   toolResult,
 } from '../utils.js';
-import {LINT_REFUSED, resolveEvalSource, runEval} from './eval.js';
+import {
+  EVAL_RESULT_BYTES,
+  LINT_REFUSED,
+  resolveEvalSource,
+  runEval,
+} from './eval.js';
 import {startJob} from './jobs.js';
 import {runWithReadScope} from '../read-scope.js';
 import {
@@ -217,6 +222,14 @@ export function registerEvalAcross(server: McpServer): void {
         .describe(
           'Run the code even when the pre-scan lint refuses it (default false), as in `memlab_eval`. A refused run stops after the first rung.',
         ),
+      max_result_bytes: z
+        .number()
+        .int()
+        .min(1024)
+        .optional()
+        .describe(
+          `Byte budget for each rung's printed \`result\` (default ${EVAL_RESULT_BYTES} divided by the number of rungs, at least 2048; also accepted as \`max_output_chars\`). Over it, the rung's result is summarized as in \`memlab_eval\` and written whole to a JSON file whose path is printed in that rung's section.`,
+        ),
       stop_on_error: z
         .boolean()
         .optional()
@@ -282,9 +295,11 @@ async function runEvalAcross({
   max_nodes,
   stop_on_error,
   skip_lint,
+  max_result_bytes,
   format = 'sections',
 }: {
   format?: 'sections' | 'table';
+  max_result_bytes?: number;
   code?: string;
   prelude?: string;
   handles?: string[];
@@ -386,6 +401,9 @@ async function runEvalAcross({
     let failures = 0;
     // stop_on_error stops at the first failing rung in ladder order, so it
     // runs in that order.
+    const perRungBytes =
+      max_result_bytes ??
+      Math.max(2048, Math.floor(EVAL_RESULT_BYTES / targets.length));
     const order =
       !stop_on_error && targets.every(t => t.path != null)
         ? residentFirst(targets.map(t => t.path as string))
@@ -404,6 +422,8 @@ async function runEvalAcross({
             timeout_ms,
             max_nodes,
             skip_lint,
+            max_result_bytes: perRungBytes,
+            spill: 'eval_across',
             onResult: v => {
               value = tableCells(v);
             },

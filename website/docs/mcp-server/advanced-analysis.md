@@ -111,6 +111,16 @@ it.
 - `helpers.groupByShape(ids)`, `helpers.topRetainers(ids)` (who outside a set
   holds it), `helpers.referrerChains(id)` and `helpers.edgeWalk(id, names)`
   replace the walks people otherwise write by hand.
+- A result over 8 KB (`max_result_bytes`, or `max_output_chars`) prints as
+  a summary: `__count` (the number of entries), `__top` (the 10 largest by a
+  numeric field such as `retainedSize` or `count`, or by value for a
+  `{name: count}` map, as `[key, value]` pairs when a key is an integer) and
+  `__sample` (the first entries that fit), cut at
+  depth 2. The whole result is written to a JSON file under
+  `~/.memlab/results` (`MEMLAB_STATE_DIR`, kept 7 days), and the footer gives
+  its path, so you read the rest from the file instead of running the program
+  again. `memlab_eval_across` does the same per rung, with the 8 KB shared
+  between the rungs (at least 2 KB each).
 - To ask several things at once, pass `queries: [{name, code}, ...]` instead
   of `code`. The answers come back keyed by name, and one query failing does
   not stop the others.

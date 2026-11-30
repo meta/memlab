@@ -72,6 +72,14 @@ test('baseline/target (or before/after) read as paths on a paths tool', () => {
   });
 });
 
+test('max_output_chars reads as max_result_bytes', () => {
+  const shape = {code: 1, max_result_bytes: 1};
+  assert.deepEqual(
+    translateAliases({code: 'x', max_output_chars: 4096}, shape).args,
+    {code: 'x', max_result_bytes: 4096},
+  );
+});
+
 test('snapshot / path read as paths: [x] on a tool without snapshot', () => {
   const shape = {paths: z.array(z.string()).optional(), run_dir: str()};
   const r = translateAliases({snapshot: 'a.heapsnapshot'}, shape);

@@ -28,6 +28,7 @@ import {
   shortestPathDevHop,
 } from '../dev-edges.js';
 import {sizeInput, withSizeHint} from '../byte-size.js';
+import {spillResult} from '../result-spill.js';
 import {minifiedSignal} from '../minified.js';
 import {promiseReactions, reactionHandlers} from '../promise-chains.js';
 import {whereOf} from './error-callsites.js';
@@ -142,6 +143,8 @@ import {
 const MAX_CLASS_NAME_CHARS = 120;
 
 const MAX_OUTPUT_SIZE = 50 * 1024; // 50KB
+/** `max_result_bytes` default of the `memlab_eval` tool, which summarizes and spills. */
+export const EVAL_RESULT_BYTES = 8 * 1024;
 
 /**
  * Wall-clock budget for one eval, scaled from the loaded graph.
@@ -196,11 +199,14 @@ export function scaledWalkBudget(): number {
 export function shrinkResult(
   value: unknown,
   maxBytes: number,
+  opts: {summarize?: boolean} = {},
 ): {
   value: unknown;
   truncated: boolean;
   droppedEntries: number;
   keptEntries: number;
+  /** Set when the value was replaced by `summarizeEntries`. */
+  summary?: {count: number; sampled: number; topBy: string | null};
 } {
   // BYTES, matching the parameter's name and the `max_result_bytes` the
   // caller sets. `.length` is UTF-16 code units, so a result of non-ASCII
@@ -285,6 +291,27 @@ export function shrinkResult(
   const entries = entriesOf(shrunk);
   if (entries == null || entries.length === 0) {
     return {value: shrunk, truncated: true, droppedEntries: 0, keptEntries: -1};
+  }
+  if (opts.summarize === true) {
+    // Measured as printed (indented), so the summary fits the budget on
+    // screen, not only as compact JSON.
+    const printed = (v: unknown): number => {
+      try {
+        return Buffer.byteLength(JSON.stringify(v, null, 2) ?? '', 'utf8');
+      } catch {
+        return size(v);
+      }
+    };
+    const s = summarizeEntries(shrunk as object, maxBytes, printed);
+    if (s != null) {
+      return {
+        value: s.value,
+        truncated: true,
+        droppedEntries: entries.length - s.sampled,
+        keptEntries: s.sampled,
+        summary: {count: entries.length, sampled: s.sampled, topBy: s.topBy},
+      };
+    }
   }
   let lo = 0;
   let hi = entries.length;
@@ -379,6 +406,148 @@ export function shrinkResult(
     droppedEntries: entries.length,
     keptEntries: 0,
   };
+}
+
+/** Numeric fields a "largest first" list is ranked by, in preference order. */
+const TOP_FIELDS = [
+  'retainedSize',
+  'retained_size',
+  'retained',
+  'bytes',
+  'size',
+  'selfSize',
+  'self_size',
+  'count',
+];
+
+/**
+ * Nested values below `depth` as a short description, and long strings
+ * clipped, so one deep entry cannot take a summary's whole budget.
+ */
+function cutDepth(v: unknown, depth: number): unknown {
+  if (typeof v === 'string') {
+    return v.length > 200 ? `${v.slice(0, 199)}…` : v;
+  }
+  // A clipped list or object says how much it left out.
+  if (Array.isArray(v)) {
+    if (depth <= 0) return `[array of ${v.length}]`;
+    const kept = v.slice(0, 20).map(x => cutDepth(x, depth - 1));
+    return v.length > 20 ? [...kept, `… ${v.length - 20} more`] : kept;
+  }
+  if (v != null && typeof v === 'object') {
+    const pairs = Object.entries(v as Record<string, unknown>);
+    if (depth <= 0) return `[object with ${pairs.length} keys]`;
+    const kept = pairs
+      .slice(0, 20)
+      .map(([k, x]): [string, unknown] => [k, cutDepth(x, depth - 1)]);
+    if (pairs.length > 20) kept.push(['…', `${pairs.length - 20} more keys`]);
+    return Object.fromEntries(kept);
+  }
+  return v;
+}
+
+/**
+ * An over-budget array or object as `{__count, __top_by?, __top?, __sample}`:
+ * the entry count, the 10 largest entries by a numeric field (an object's
+ * numeric values, or a row field such as `retainedSize` / `count`) when the
+ * leading entries are not already those, and as many leading entries as fit.
+ * An object's top with an integer-like key is a list of [key, value] pairs, so
+ * it stays largest-first. Entries are cut to depth 2. Null when not even the count and one entry fit.
+ * `size` measures a candidate as it will be printed.
+ */
+function summarizeEntries(
+  v: object,
+  maxBytes: number,
+  size: (x: unknown) => number,
+): {value: unknown; sampled: number; topBy: string | null} | null {
+  const isArray = Array.isArray(v);
+  const pairs: Array<[string, unknown]> = isArray
+    ? (v as unknown[]).map((x, i) => [String(i), x])
+    : Object.entries(v as Record<string, unknown>);
+  const count = pairs.length;
+  let topBy: string | null = null;
+  let rank: ((x: unknown) => number | null) | null = null;
+  const head = pairs.slice(0, 200).map(([, x]) => x);
+  if (!isArray && head.every(x => typeof x === 'number')) {
+    topBy = 'value';
+    rank = x => (typeof x === 'number' ? x : null);
+  } else if (head.every(x => x != null && typeof x === 'object')) {
+    const numericIn = (f: string) =>
+      head.filter(x => typeof (x as Record<string, unknown>)[f] === 'number')
+        .length >=
+      head.length * 0.8;
+    const first = head[0] as Record<string, unknown> | undefined;
+    const field =
+      TOP_FIELDS.find(numericIn) ??
+      Object.keys(first ?? {}).find(
+        k => typeof first?.[k] === 'number' && numericIn(k),
+      );
+    if (field != null) {
+      topBy = field;
+      rank = x => {
+        const n = (x as Record<string, unknown> | null)?.[field];
+        return typeof n === 'number' ? n : null;
+      };
+    }
+  }
+  let top: Array<[string, unknown]> = [];
+  if (rank != null) {
+    const ranked = rank;
+    // NaN would make the sort inconsistent: it is left out of the top.
+    const r = (x: unknown): number | null => {
+      const n = ranked(x);
+      return n == null || Number.isNaN(n) ? null : n;
+    };
+    top = pairs
+      .filter(([, x]) => r(x) != null)
+      .sort((a, b) => {
+        const x = r(a[1]) as number;
+        const y = r(b[1]) as number;
+        return y > x ? 1 : y < x ? -1 : 0;
+      })
+      .slice(0, 10);
+    // Already the leading entries: the sample shows them.
+    if (top.every(([k], i) => pairs[i]?.[0] === k)) top = [];
+  }
+  // An object enumerates integer keys in ascending order, which would undo
+  // the largest-first order: such a top prints as [key, value] pairs.
+  const topPairs = !isArray && top.some(([k]) => /^(?:0|[1-9]\d*)$/.test(k));
+  const build = (sampleN: number, topN: number): unknown => {
+    const pick = (list: Array<[string, unknown]>) =>
+      isArray
+        ? list.map(([, x]) => cutDepth(x, 2))
+        : Object.fromEntries(list.map(([k, x]) => [k, cutDepth(x, 2)]));
+    const topList = top.slice(0, topN);
+    return {
+      __count: count,
+      ...(topN > 0
+        ? {
+            __top_by: topBy,
+            __top: topPairs
+              ? topList.map(([k, x]) => [k, cutDepth(x, 2)])
+              : pick(topList),
+          }
+        : {}),
+      __sample: pick(pairs.slice(0, sampleN)),
+    };
+  };
+  for (let topN = top.length; topN >= 0; topN = topN > 3 ? 3 : topN - 1) {
+    let lo = 0;
+    let hi = count;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (size(build(mid, topN)) <= maxBytes) lo = mid;
+      else hi = mid - 1;
+    }
+    if (lo > 0 || (topN > 0 && size(build(0, topN)) <= maxBytes)) {
+      return {
+        value: build(lo, topN),
+        sampled: lo,
+        topBy: topN > 0 ? topBy : null,
+      };
+    }
+  }
+  return null;
 }
 
 /**
@@ -1981,7 +2150,7 @@ export function registerEval(server: McpServer): void {
         .optional()
         .describe(
           withSizeHint(
-            `Byte budget for the serialized \`result\` (default ${MAX_OUTPUT_SIZE}). Over budget, whole ENTRIES are dropped from the end of an array/object rather than the JSON being cut mid-string, and \`truncated: true\` is reported — so a large census stays valid and readable instead of needing a re-run with a hand-written limit.`,
+            `Byte budget for the printed \`result\` (default ${EVAL_RESULT_BYTES}; also accepted as \`max_output_chars\`). Over budget, an array or object is printed as \`{__count, __top_by, __top, __sample}\`: its entry count, the 10 largest entries by a numeric field (a census map's values, or a row field such as \`retainedSize\` / \`count\`) unless the leading entries are those already, and as many leading entries as fit, cut at depth 2. The whole result is written to a JSON file under \`$MEMLAB_STATE_DIR/results\` (default \`~/.memlab/results\`, kept 7 days) whose path is printed, so read the rest from there instead of re-running.`,
           ),
         ),
       save_metric: z
@@ -2074,7 +2243,7 @@ export function registerEval(server: McpServer): void {
       save_metric,
       ...rest
     }) => {
-      let args: typeof rest;
+      let args: typeof rest & {spill?: string};
       try {
         if (queries != null && queries.length > 0) {
           if ((rest.code ?? '').trim() !== '' || (code_file ?? '') !== '') {
@@ -2088,6 +2257,11 @@ export function registerEval(server: McpServer): void {
       } catch (err) {
         return errorResult(err);
       }
+      args = {
+        ...args,
+        max_result_bytes: args.max_result_bytes ?? EVAL_RESULT_BYTES,
+        spill: 'eval',
+      };
       if (background === true) {
         const predicted = predictEvalMs(getSnapshot().nodes.length);
         const longTimeout =
@@ -2454,6 +2628,7 @@ export async function runEval({
   dry_run,
   skip_lint,
   max_result_bytes,
+  spill,
   ownsScanBudget,
   onResult,
 }: {
@@ -2473,6 +2648,12 @@ export async function runEval({
   /** Run even when `lintRefusals` objects. */
   skip_lint?: boolean;
   max_result_bytes?: number;
+  /**
+   * Over `max_result_bytes`, summarize the result (`summarizeEntries`) and
+   * write the whole value to a file labelled with this name (`spillResult`).
+   * Unset for callers that parse the printed value, such as the probes.
+   */
+  spill?: string;
   /**
    * True only for a direct `memlab_eval` MCP call, which owns the scan budget
    * the guardrail armed for it and may therefore re-arm it to a scaled value.
@@ -6355,7 +6536,11 @@ export async function runEval({
     onResult?.(sandbox.result);
     const budgetBytes = max_result_bytes ?? MAX_OUTPUT_SIZE;
     const safeResult = jsonSafeResult(sandbox.result);
-    const shrunk = shrinkResult(safeResult, budgetBytes);
+    const shrunk = shrinkResult(safeResult, budgetBytes, {
+      summarize: spill != null,
+    });
+    const spilled =
+      spill != null && shrunk.truncated ? spillResult(spill, safeResult) : null;
 
     let output: string;
     try {
@@ -6418,7 +6603,23 @@ export async function runEval({
         ? formatEvalHints(hintsForEval(code))
         : null;
     if (hintText != null) footer.push(hintText);
-    if (shrunk.truncated) {
+    const spillText =
+      spilled == null
+        ? ''
+        : 'path' in spilled
+          ? ` The full result (${formatBytes(spilled.bytes)}) is in \`${spilled.path}\`; read it from there instead of re-running.`
+          : ` The full result could not be saved: ${spilled.error}.`;
+    if (shrunk.summary != null) {
+      const s = shrunk.summary;
+      footer.push(
+        `⚠️ truncated: true — the result exceeded ${formatNumber(budgetBytes)} bytes, so it is summarized: ` +
+          `\`__count\` is its ${formatNumber(s.count)} entries, ` +
+          (s.topBy != null ? `\`__top\` the largest by \`${s.topBy}\`, ` : '') +
+          `\`__sample\` the first ${formatNumber(s.sampled)} (nested values cut at depth 2).` +
+          spillText +
+          ' Raise `max_result_bytes` to print more.',
+      );
+    } else if (shrunk.truncated) {
       const nothingFit = shrunk.keptEntries === 0 && shrunk.droppedEntries > 0;
       footer.push(
         `⚠️ truncated: true — the result exceeded ${formatNumber(budgetBytes)} bytes` +
@@ -6433,7 +6634,8 @@ export async function runEval({
                 'Entries are dropped whole, so what is shown is still valid and still the leading rows — ' +
                 'sort your result before assigning it if the ones you want are not first.'
               : '.') +
-          ' Raise `max_result_bytes`, or aggregate in the eval instead of returning raw rows.',
+          ' Raise `max_result_bytes`, or aggregate in the eval instead of returning raw rows.' +
+          spillText,
       );
     }
     if (wallClockTimedOut) {

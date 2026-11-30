@@ -17,6 +17,7 @@
  */
 import assert from 'assert/strict';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import vm from 'vm';
 import {test} from 'node:test';
@@ -37,7 +38,11 @@ const {
   jsonSafeResult,
   implausibleByteFields,
   SANDBOX_JSON,
+  shrinkResult,
 } = await import(pathToFileURL(built).href);
+const {spillResult} = await import(
+  pathToFileURL(path.join(here, '..', 'dist', 'result-spill.js')).href
+);
 
 const run = queries => {
   const ctx = {result: undefined};
@@ -268,4 +273,122 @@ test('a toJSON that returns a fresh object with toJSON is called once', () => {
     jsonSafeResult({toJSON: () => ({inner: {toJSON: () => 7}})}),
     {inner: 7},
   );
+});
+
+test('summarize: an over-budget array keeps its count, top rows and leading rows', () => {
+  const rows = Array.from({length: 20000}, (_, i) => ({
+    name: `c${i}`,
+    retainedSize: (i * 7919) % 10007,
+  }));
+  const out = shrinkResult(rows, 8192, {summarize: true});
+  assert.equal(out.truncated, true);
+  assert.equal(out.summary.count, 20000);
+  assert.equal(out.summary.topBy, 'retainedSize');
+  assert.equal(out.value.__count, 20000);
+  assert.equal(out.value.__top.length, 10);
+  assert.equal(out.value.__top[0].retainedSize, 10006);
+  assert.ok(out.value.__sample.length > 5);
+  assert.deepEqual(out.value.__sample[0], rows[0]);
+  assert.ok(Buffer.byteLength(JSON.stringify(out.value, null, 2)) <= 8192);
+  // Without `summarize`, the leading entries as before.
+  const plain = shrinkResult(rows, 8192);
+  assert.ok(Array.isArray(plain.value));
+  assert.equal(plain.summary, undefined);
+});
+
+test('summarize: a census map ranks by value; sorted leading rows need no top', () => {
+  const census = Object.fromEntries(
+    Array.from({length: 5000}, (_, i) => [`Class${i}`, i]),
+  );
+  const out = shrinkResult(census, 4096, {summarize: true});
+  assert.equal(out.value.__top_by, 'value');
+  assert.deepEqual(Object.keys(out.value.__top).slice(0, 2), [
+    'Class4999',
+    'Class4998',
+  ]);
+  const sorted = Array.from({length: 5000}, (_, i) => ({count: 5000 - i}));
+  const s = shrinkResult(sorted, 4096, {summarize: true});
+  assert.equal(s.value.__top, undefined);
+  assert.equal(s.value.__sample[0].count, 5000);
+});
+
+test('summarize: a census keyed by integers keeps its top largest-first', () => {
+  const census = Object.fromEntries(
+    Array.from({length: 5000}, (_, i) => [String(i), (i * 7919) % 5003]),
+  );
+  const out = shrinkResult(census, 4096, {summarize: true});
+  assert.equal(out.value.__top_by, 'value');
+  const values = out.value.__top.map(([, v]) => v);
+  assert.deepEqual(
+    values,
+    [...values].sort((a, b) => b - a),
+  );
+  assert.equal(values[0], Math.max(...Object.values(census)));
+});
+
+test('summarize: NaN is left out of the top and Infinity ranks first', () => {
+  const census = Object.fromEntries(
+    Array.from({length: 5000}, (_, i) => [
+      `Class${i}`,
+      i % 3 === 0 ? NaN : (i * 7919) % 5003,
+    ]),
+  );
+  census.Class1 = Infinity;
+  const out = shrinkResult(census, 4096, {summarize: true});
+  assert.equal(out.value.__top_by, 'value');
+  const values = Object.values(out.value.__top);
+  assert.equal(values[0], Infinity);
+  assert.ok(
+    values.every(v => !Number.isNaN(v)),
+    String(values),
+  );
+  const rest = values.slice(1);
+  assert.deepEqual(
+    rest,
+    [...rest].sort((a, b) => b - a),
+  );
+  const finite = Object.values(census).filter(Number.isFinite);
+  assert.equal(rest[0], Math.max(...finite));
+});
+
+test('summarize: deep entries are cut at depth 2', () => {
+  const deep = Array.from({length: 50}, () => ({
+    a: {b: {c: {d: 'x'.repeat(500)}}},
+  }));
+  const out = shrinkResult(deep, 2048, {summarize: true});
+  assert.deepEqual(out.value.__sample[0], {a: {b: '[object with 1 keys]'}});
+});
+
+test('summarize: a clipped nested list or object says how much it left out', () => {
+  const rows = Array.from({length: 40}, (_, i) => ({
+    i,
+    ids: Array.from({length: 150}, (_, j) => j),
+    m: Object.fromEntries(Array.from({length: 25}, (_, j) => [`k${j}`, j])),
+  }));
+  const out = shrinkResult(rows, 4096, {summarize: true});
+  const [first] = out.value.__sample;
+  assert.equal(first.ids.length, 21);
+  assert.equal(first.ids[20], '… 130 more');
+  assert.equal(first.m['…'], '5 more keys');
+});
+
+test('spillResult writes the whole value under MEMLAB_STATE_DIR/results', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'memlab-spill-'));
+  const prev = process.env.MEMLAB_STATE_DIR;
+  process.env.MEMLAB_STATE_DIR = dir;
+  try {
+    const value = Array.from({length: 20000}, (_, i) => i);
+    const res = spillResult('eval', value);
+    assert.ok(res.path.startsWith(path.join(dir, 'results')), res.path);
+    assert.match(path.basename(res.path), /-eval-[0-9a-f]{8}\.json$/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(res.path, 'utf8')), value);
+    assert.equal(res.bytes, fs.statSync(res.path).size);
+    // Heap-derived text: this user only.
+    assert.equal(fs.statSync(res.path).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.dirname(res.path)).mode & 0o777, 0o700);
+  } finally {
+    if (prev == null) delete process.env.MEMLAB_STATE_DIR;
+    else process.env.MEMLAB_STATE_DIR = prev;
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
 });
