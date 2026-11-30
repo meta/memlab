@@ -61,7 +61,10 @@ import {
 import {shapeKeyOf, shapeText} from './shape-clusters.js';
 import {fiberSubtreeText} from './rendered-text-audit.js';
 import {edgeNameIndex, isIndexedEdgeName} from '../edge-name-index.js';
-import {readElements as readElementsInfo} from '../heap-shapes.js';
+import {
+  describeArrayLength,
+  readElements as readElementsInfo,
+} from '../heap-shapes.js';
 import {
   SNAPSHOT_STRING_LIMIT,
   estimatedFullLength,
@@ -1425,6 +1428,7 @@ const HELPER_NAMES = [
   'ageRank',
   'aggregateRetained',
   'allByEdgeName',
+  'arrayInfo',
   'arrayLen',
   'byClass',
   'byContextSlot',
@@ -4232,10 +4236,80 @@ export async function runEval({
     };
 
     // Entries of an Array, Map, Set or object — not backing-store slots,
-    // which count a Map's keys and values separately and include holes.
+    // which count a Map's keys and values separately and include holes. An
+    // array of numbers has no element edges, so its count was a silent 0; it
+    // is now its store's capacity (see `arrayInfo`), with a note.
+    let arrayLenEstimated = false;
+    let arrayLenSparse = false;
     const arrayLen = (nodeOrId: number | {id: number}): number | null => {
       const n = resolveNode(nodeOrId);
-      return n == null ? null : safeEntryCount(n);
+      if (n == null) return null;
+      const count = safeEntryCount(n);
+      if (count == null || n.type !== 'object' || n.name !== 'Array') {
+        return count;
+      }
+      if (count !== 0) {
+        // A dictionary (sparse) array's entries are not its length: the
+        // same answer as arrayInfo, its lower bound.
+        const info = describeArrayLength(snapshot, n);
+        if (info?.method !== 'dictionary' || info.length == null) return count;
+        if (!arrayLenSparse) {
+          arrayLenSparse = true;
+          consoleOutput.push(
+            `[note] helpers.arrayLen(${n.id}): a dictionary (sparse) array, so the length is at least its highest visible index + 1, ${formatNumber(info.length)} (${formatNumber(count)} visible entries). helpers.arrayInfo(id) gives the bounds.`,
+          );
+        }
+        return info.length;
+      }
+      const info = describeArrayLength(snapshot, n);
+      if (info?.method === 'dictionary' && info.length == null) {
+        // A dictionary array of numbers records no entry: its length is
+        // unknown, not 0.
+        consoleOutput.push(
+          `[note] helpers.arrayLen(${n.id}): a dictionary (sparse) array with no entry holding an object (numbers are not recorded in a snapshot), so its length is unknown; returned null. helpers.arrayInfo(id) gives the bounds.`,
+        );
+        return null;
+      }
+      if (info == null || info.method !== 'store-capacity') return count;
+      if (!arrayLenEstimated) {
+        arrayLenEstimated = true;
+        consoleOutput.push(
+          `[note] helpers.arrayLen(${n.id}): no element holds an object (numbers are not recorded in a snapshot), so the length is the store's capacity, ${formatNumber(info.capacity)}. helpers.arrayInfo(id) gives the bounds and how it was estimated.`,
+        );
+      }
+      return info.length;
+    };
+    // How long an array is, and how that was worked out (`method`, bounds,
+    // `exact`); for a Map, Set or object, its entry count.
+    const arrayInfo = (nodeOrId: number | {id: number}): unknown => {
+      const n = resolveNode(nodeOrId);
+      if (n == null) return null;
+      const info =
+        n.type === 'object' && n.name === 'Array'
+          ? describeArrayLength(snapshot, n)
+          : null;
+      if (info != null) return info;
+      const count = safeEntryCount(n);
+      if (n.type === 'object' && n.name === 'Array' && count === 0) {
+        return {
+          length: 0,
+          exact: true,
+          lower: 0,
+          upper: 0,
+          method: 'empty',
+          elementsKind: null,
+          note: 'No backing store: an empty array (the shared empty store is not recorded).',
+        };
+      }
+      return {
+        length: count,
+        exact: count != null,
+        lower: count ?? 0,
+        upper: count,
+        method: 'entries',
+        elementsKind: null,
+        note: 'Not an Array with a backing store: the count of its entries, as helpers.entries reads them.',
+      };
     };
 
     /**
@@ -6046,6 +6120,7 @@ export async function runEval({
       ctxVars,
       arrayLen,
       len: arrayLen,
+      arrayInfo,
       firstRetainer,
       byContextSlot,
       byContextVar,
@@ -6985,6 +7060,7 @@ export const HELPER_RETURNS: Readonly<Record<string, string>> = {
   fiberText: 'rows[] ({fiber, text})',
   retainedSize: 'number',
   arrayLen: 'number',
+  arrayInfo: '{length, exact, lower, upper, method, elementsKind, note}',
   len: 'number',
 };
 
@@ -7136,7 +7212,8 @@ function describeEnvLines(): string[] {
     "V8 gives a heap object an ODD snapshot id the first time the heap profiler sees it, and those ids only grow within one isolate (one tab session, no reload). So a larger id was first seen later. Across two rungs of one isolate, ids above the earlier rung's `maxObjectId()` were allocated after it. Within the objects first seen by ONE capture, id order is heap-walk order, not allocation order (unless allocation tracking was on). Native and synthetic nodes have EVEN ids derived from an address or hash: they carry no age, and a plain max over all ids picks one of them.",
     '- `helpers.newest(ids, n = 10) -> ids[]` — the n largest heap-object ids, newest first (even ids are dropped). `helpers.newest(helpers.byClass(name), n)` is the newest n of a class.',
     "- `helpers.ctxVars(contextOrClosure) -> {variable: brief}` — a scope's captured variables, from a context or through a closure over it.",
-    "- `helpers.arrayLen(nodeOrId) -> number | null` — entries of an Array, Map, Set or object, not backing-store slots (a Map's table holds each key and value, so counting slots doubles it). `helpers.len` is the same helper.",
+    "- `helpers.arrayLen(nodeOrId) -> number | null` — entries of an Array, Map, Set or object, not backing-store slots (a Map's table holds each key and value, so counting slots doubles it). `helpers.len` is the same helper. An Array of numbers has no element edges (a snapshot does not record small integers or doubles), so its length is read from the backing store's capacity, with a note; a dictionary (sparse) array gives `arrayInfo`'s lower bound, its highest visible index + 1, or null (with a note) when no entry holds an object.",
+    '- `helpers.arrayInfo(nodeOrId) -> {length, exact, lower, upper, method, elementsKind, visible, capacity, note}` — how long an Array is and how that was worked out: `element-edges` (the highest index holding an object + 1), `store-capacity` (numbers or holes only: the store\'s slots, exact for an array built at its size, an upper bound for one grown by push), `dictionary` (sparse: a lower bound only) or `empty`. `elementsKind` is V8\'s kind (`PACKED_DOUBLE_ELEMENTS`, …) when the capture records it. For a Map, Set or object: `method: "entries"`.',
     '- `helpers.sampleNatives(cls, n = 10) -> [{id, name, selfSize, wrapper, ageRank}]` — an evenly spaced sample of a NATIVE class (`File`, `HTMLImageElement`, …), each aged by its own id when that is odd, else by its JS wrapper (the first strong referrer with an odd id). `ageRank: null` means neither can be aged.',
     '- `helpers.firstRetainer(nodeOrId, {skipWeak = true, skipInternal = false}) -> {edge, edgeType, holder} | null` — the holder one hop up on the shortest path to the roots, else the first other referrer.',
     "- `helpers.ageRank(nodeOrId) -> number | null` — the share of this snapshot's heap objects with a smaller id: 0 is the oldest, 1 the newest. Null for an even id or one not in this snapshot. The sorted id list is built once per snapshot.",

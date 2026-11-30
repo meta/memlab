@@ -224,6 +224,16 @@ globalThis.__fixtureErrors.push(
   fixtureRaiseReadStack(),
   fixtureLoggedHeader() + '\n    at fixtureLogger (fixture.js:1:1)',
 );
+// Arrays a snapshot records no element edges for, and one it does.
+globalThis.__fixtureSmis = Array.from({length: 1000}, (_, i) => i);
+globalThis.__fixtureDoubles = Array.from({length: 1000}, (_, i) => i + 0.5);
+// eslint-disable-next-line no-sparse-arrays
+globalThis.__fixtureHoley = [1.5, , 3.5];
+globalThis.__fixtureDict = [];
+globalThis.__fixtureDict[1e5] = 1;
+globalThis.__fixtureDictObj = [];
+globalThis.__fixtureDictObj[1e5] = {};
+globalThis.__fixtureObjArray = Array.from({length: 7}, () => ({}));
 // A Map, read through its own node, its backing store and its hidden class.
 globalThis.__fixtureMap = new Map([
   ['a', {}],
@@ -1083,6 +1093,61 @@ await shapeCheck(
       `shape: ${json.shapeError}`,
     );
     assert(/backing store/.test(text), `note: ${text.slice(-600)}`);
+  },
+);
+
+await shapeCheck(
+  'eval: arrayLen and arrayInfo read number arrays from their store, not 0',
+  async () => {
+    const {text} = await call('memlab_eval', {
+      code: [
+        'const at = k => snapshot.getNodeById(helpers.targets(k)[0]);',
+        'result = {};',
+        "for (const k of ['__fixtureSmis', '__fixtureDoubles', '__fixtureHoley', '__fixtureDict', '__fixtureDictObj', '__fixtureObjArray']) {",
+        '  const i = helpers.arrayInfo(at(k));',
+        '  result[k] = {len: helpers.arrayLen(at(k)), length: i.length, exact: i.exact, method: i.method, upper: i.upper};',
+        '}',
+      ].join('\n'),
+    });
+    const json = JSON.parse(text.match(/^\{[\s\S]*?^\}$/m)[0]);
+    const row = k => JSON.stringify(json[k]);
+    for (const k of ['__fixtureSmis', '__fixtureDoubles']) {
+      assert(
+        json[k].len === 1000 &&
+          json[k].length === 1000 &&
+          json[k].method === 'store-capacity' &&
+          json[k].exact === false,
+        `${k}: ${row(k)}`,
+      );
+    }
+    assert(json.__fixtureHoley.len === 3, `holey: ${row('__fixtureHoley')}`);
+    // Its store names no entry and the capture no elements kind: the store's
+    // map (number_dictionary_map) says it is a dictionary, not a double store.
+    // Its length is unknown, so arrayLen gives null, not a silent 0.
+    assert(
+      json.__fixtureDict.exact === false &&
+        json.__fixtureDict.method === 'dictionary' &&
+        json.__fixtureDict.len === null,
+      `dict: ${row('__fixtureDict')}`,
+    );
+    // A sparse array with one object entry: arrayLen gives arrayInfo's lower
+    // bound (highest index + 1), not its 1 visible entry.
+    assert(
+      json.__fixtureDictObj.method === 'dictionary' &&
+        json.__fixtureDictObj.length === 100001 &&
+        json.__fixtureDictObj.len === 100001,
+      `dict with an object: ${row('__fixtureDictObj')}`,
+    );
+    assert(
+      json.__fixtureObjArray.len === 7 &&
+        json.__fixtureObjArray.length === 7 &&
+        json.__fixtureObjArray.method === 'element-edges',
+      `objects: ${row('__fixtureObjArray')}`,
+    );
+    assert(
+      /\[note\] helpers\.arrayLen/.test(text),
+      `note: ${text.slice(-500)}`,
+    );
   },
 );
 

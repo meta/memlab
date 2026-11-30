@@ -325,3 +325,188 @@ export function readElements(
   if (!raw) return null;
   return describeElements(raw, getSlotBytes(snapshot));
 }
+
+/** How `describeArrayLength` arrived at a length. */
+export type ArrayLengthMethod =
+  'element-edges' | 'store-capacity' | 'dictionary' | 'empty';
+
+export interface ArrayLengthInfo {
+  /** Best estimate of `array.length`; null when the snapshot cannot say. */
+  length: number | null;
+  /** True only when the snapshot pins the length down. */
+  exact: boolean;
+  lower: number;
+  upper: number | null;
+  method: ArrayLengthMethod;
+  /** V8's elements kind, when the capture records it on the hidden class. */
+  elementsKind: string | null;
+  /** Visible entries: slots holding a heap object. */
+  visible: number;
+  storeBytes: number;
+  slotBytes: number;
+  capacity: number;
+  note: string;
+}
+
+/** `edgeName -> target name` on a node's `map` (hidden class), if recorded. */
+function hiddenClassField(node: IHeapNode, field: string): string | null {
+  for (const e of node.references) {
+    if (e.type !== 'internal' || String(e.name_or_index) !== 'map') continue;
+    for (const f of e.toNode.references) {
+      if (String(f.name_or_index) === field) return f.toNode.name;
+    }
+    return null;
+  }
+  return null;
+}
+
+const rootMapNames = new WeakMap<IHeapSnapshot, Map<number, string | null>>();
+
+/**
+ * The read-only root that names a store's map (`number_dictionary_map`,
+ * `fixed_double_array_map`, …), when the capture records the roots: it tells
+ * a dictionary store from a double store when no elements kind is recorded.
+ * One answer per map, cached per snapshot.
+ */
+function storeMapRootName(
+  snapshot: IHeapSnapshot,
+  store: IHeapNode,
+): string | null {
+  let map: IHeapNode | null = null;
+  for (const e of store.references) {
+    if (String(e.name_or_index) === 'map') {
+      map = e.toNode;
+      break;
+    }
+  }
+  if (map == null) return null;
+  let cache = rootMapNames.get(snapshot);
+  if (cache == null) {
+    cache = new Map();
+    rootMapNames.set(snapshot, cache);
+  }
+  const known = cache.get(map.id);
+  if (known !== undefined) return known;
+  let name: string | null = null;
+  for (const r of map.referrers ?? []) {
+    const edge = String(r.name_or_index);
+    if (/_map$/.test(edge) && /roots/i.test(r.fromNode.name)) {
+      name = edge;
+      break;
+    }
+  }
+  cache.set(map.id, name);
+  return name;
+}
+
+/**
+ * The length of a JS array, from what the snapshot keeps of it.
+ *
+ * A snapshot records no `length` field, and no edge for an element holding a
+ * small integer or a double, so a number array has no element edges at all
+ * and counting them reads 0. What remains is the backing store's size: its
+ * capacity is the length of an array built at its size (`Array.from`, a
+ * literal) and an upper bound for one grown by `push`. Recent captures also
+ * name the elements kind on the hidden class (`PACKED_DOUBLE_ELEMENTS`,
+ * `DICTIONARY_ELEMENTS`), which decides the slot width (8 bytes for doubles,
+ * the tagged width otherwise) and whether the store is a dictionary, whose
+ * size says nothing about the length.
+ */
+export function describeArrayLength(
+  snapshot: IHeapSnapshot,
+  node: IHeapNode,
+): ArrayLengthInfo | null {
+  const raw = readRawElements(node);
+  if (raw == null) return null;
+  const tagged = getSlotBytes(snapshot);
+  // map + length, each one tagged slot.
+  const header = 2 * tagged;
+  const storeBytes = raw.store.self_size;
+  const kind = hiddenClassField(node, 'elements_kind_name');
+  const storeType = hiddenClassField(raw.store, 'instance_type_name');
+  const storeHasMap = [...raw.store.references].some(
+    e => String(e.name_or_index) === 'map',
+  );
+  const rootMap =
+    kind == null && storeType == null && storeHasMap
+      ? storeMapRootName(snapshot, raw.store)
+      : null;
+  const dictionary =
+    /DICTIONARY/.test(kind ?? '') ||
+    /DICTIONARY/.test(storeType ?? '') ||
+    /dictionary/.test(rootMap ?? '');
+  // Without a recorded kind or root: a FixedArray's map is left out of a
+  // snapshot, so a store with a `map` edge and no visible entries is most
+  // likely a double store.
+  const double =
+    !dictionary &&
+    (/DOUBLE/.test(kind ?? '') ||
+      storeType === 'FIXED_DOUBLE_ARRAY_TYPE' ||
+      rootMap === 'fixed_double_array_map' ||
+      (kind == null &&
+        storeType == null &&
+        rootMap == null &&
+        storeHasMap &&
+        raw.used === 0));
+  const slotBytes = double ? 8 : tagged;
+  const capacity = Math.max(0, Math.floor((storeBytes - header) / slotBytes));
+  const span = raw.maxIndex + 1;
+  const base = {
+    elementsKind: kind,
+    visible: raw.used,
+    storeBytes,
+    slotBytes,
+    capacity,
+  };
+  if (dictionary || span > capacity) {
+    return {
+      ...base,
+      length: span > 0 ? span : null,
+      exact: false,
+      lower: Math.max(0, span),
+      upper: null,
+      method: 'dictionary',
+      note: 'Dictionary (sparse) elements: the store holds only the keys written, and a key whose value is a number is not recorded, so the length is at least the highest visible index + 1 and has no upper bound here.',
+    };
+  }
+  if (raw.used > 0) {
+    return {
+      ...base,
+      length: span,
+      exact: span === capacity,
+      lower: span,
+      upper: capacity,
+      method: 'element-edges',
+      note:
+        span === capacity
+          ? 'Every slot of the store is in use.'
+          : `Highest index holding an object + 1. Elements after it that hold numbers or holes are not recorded, so the length is ${span}–${capacity}.`,
+    };
+  }
+  if (capacity === 0) {
+    return {
+      ...base,
+      length: 0,
+      exact: true,
+      lower: 0,
+      upper: 0,
+      method: 'empty',
+      note: 'The backing store has no slots.',
+    };
+  }
+  const assumed =
+    kind != null
+      ? ''
+      : double
+        ? ' The capture does not record the elements kind; the store looks like a double store (8-byte slots).'
+        : ` The capture does not record the elements kind; counted at ${slotBytes}-byte slots (a double store would hold half as many).`;
+  return {
+    ...base,
+    length: capacity,
+    exact: false,
+    lower: 0,
+    upper: capacity,
+    method: 'store-capacity',
+    note: `No element holds a heap object: the elements are ${double ? 'doubles' : 'small integers'} or holes, which a snapshot does not record. The store has ${capacity} slots: the length of an array built at its size, and an upper bound for one grown by push (up to 50% + 16 spare slots).${assumed}`,
+  };
+}

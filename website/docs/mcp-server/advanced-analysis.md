@@ -96,6 +96,14 @@ it.
 - Helpers do common work: `helpers.ctxVars(node)` lists a scope's variables,
   `helpers.arrayLen(node)` counts a collection's entries, and
   `helpers.firstRetainer(node)` names the object one hop up.
+- A snapshot records no element for a small integer or a double, so an
+  array of numbers has no element edges. `helpers.arrayLen` reads its
+  length from the backing store's capacity instead of returning 0, and
+  `helpers.arrayInfo(node)` says how the length was worked out, with bounds:
+  exact for an array built at its size, an upper bound for one grown by
+  `push`, a lower bound for a sparse (dictionary) array. For a sparse array
+  `helpers.arrayLen` gives that same lower bound, not its visible entries,
+  and null when no entry holds an object (its length is unknown).
 - For React: `helpers.fiberOf(domNode)` returns a mounted element's fiber,
   `helpers.componentName(fiber)` its component, `helpers.hooks(fiber)` its
   hooks with their pending updates, and `helpers.memoCacheSlots(fiber)` the
