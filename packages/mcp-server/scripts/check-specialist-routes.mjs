@@ -87,6 +87,8 @@ test('each family routes to its specialist, one route per family', () => {
         ],
       },
       {name: 'Map', type: 'object'},
+      {name: 'KeyframeEffect', type: 'native'},
+      {name: 'MutationObserverRegistration', type: 'native'},
       {name: 'native_bind', type: 'closure'},
       {name: '(concatenated string)', type: 'concatenated string'},
       {name: 'Object', type: 'object', props: ['a', 'b']},
@@ -95,7 +97,15 @@ test('each family routes to its specialist, one route per family', () => {
   );
   assert.deepEqual(
     routes.map(r => r.id),
-    ['detached', 'promises', 'timers', 'update_queues', 'collections', 'bound'],
+    [
+      'detached',
+      'promises',
+      'timers',
+      'update_queues',
+      'collections',
+      'observers',
+      'bound',
+    ],
   );
   const by = Object.fromEntries(routes.map(r => [r.id, r]));
   assert.equal(by.detached.rows.length, 2);
@@ -120,6 +130,10 @@ test('each family routes to its specialist, one route per family', () => {
   assert.deepEqual(toolsOf([by.update_queues]), ['memlab_react_update_queues']);
   assert.deepEqual(toolsOf([by.collections]), ['memlab_collection_diff']);
   assert.deepEqual(toolsOf([by.bound]), ['memlab_bound_functions']);
+  assert.equal(by.observers.rows.length, 2);
+  assert.deepEqual(by.observers.calls, [
+    {tool: 'memlab_observer_census', args: {run_dir: '/r'}},
+  ]);
 });
 
 test('without a round directory the ladder tools get paths', () => {
@@ -159,6 +173,7 @@ test('every routed argument is in the target tool schema', async () => {
     ['react-update-queues.js', 'registerReactUpdateQueues'],
     ['collection-diff.js', 'registerCollectionDiff'],
     ['bound-functions.js', 'registerBoundFunctions'],
+    ['observer-census.js', 'registerObserverCensus'],
   ]) {
     const mod = await load(`tools/${file}`);
     assert.equal(typeof mod[fn], 'function', `${file} exports ${fn}`);
@@ -172,15 +187,21 @@ test('every routed argument is in the target tool schema', async () => {
     'FiberNode',
     'Map',
     'native_bind',
+    'KeyframeEffect',
   ].map(name => ({
     name,
-    type: name === 'native_bind' ? 'closure' : 'object',
+    type:
+      name === 'native_bind'
+        ? 'closure'
+        : name === 'KeyframeEffect'
+          ? 'native'
+          : 'object',
     exampleId: 5,
   }));
   const calls = [...routesFor(rows, ctx), ...routesFor(rows, {paths})].flatMap(
     r => r.calls,
   );
-  assert.ok(calls.length >= 9);
+  assert.ok(calls.length >= 10);
   for (const c of calls) {
     const shape = shapes.get(c.tool);
     assert.ok(shape, `${c.tool} registered`);

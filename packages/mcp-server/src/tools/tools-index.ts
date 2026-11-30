@@ -336,7 +336,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_leak_report',
-        'The ladder verdict: per-class growth across an ordered set of snapshots; SATURATING (warm-up) and STEP+LINEAR (post-step rate) rows are told apart from linear growth, and rows that grow by one shared unit are grouped. With `run_dir`, a round that sampled between rungs gets a "Between rungs" section that flags a heap rising with no requests, a request storm, or a runaway stop. `families` (or run.json `families_file`) labels the growth an earlier round already explained and counts what is NEW. `Object` growth is split by property shape, each shape with the module holding its newest instances. A `system / ExternalStringData` row that is mostly script source reads 📦 CODE LOADED (or bundle DUPLICATION) and is not a leak candidate. "Specialist next calls" names the tool built for each growing family (DOM listeners, detached DOM, promises, timers, React update queues, collections, bound functions) with its arguments filled in.',
+        'The ladder verdict: per-class growth across an ordered set of snapshots; SATURATING (warm-up) and STEP+LINEAR (post-step rate) rows are told apart from linear growth, and rows that grow by one shared unit are grouped. With `run_dir`, a round that sampled between rungs gets a "Between rungs" section that flags a heap rising with no requests, a request storm, or a runaway stop. `families` (or run.json `families_file`) labels the growth an earlier round already explained and counts what is NEW. `Object` growth is split by property shape, each shape with the module holding its newest instances. A `system / ExternalStringData` row that is mostly script source reads 📦 CODE LOADED (or bundle DUPLICATION) and is not a leak candidate. "Specialist next calls" names the tool built for each growing family (DOM listeners, detached DOM, promises, timers, React update queues, collections, animations and observers, bound functions) with its arguments filled in.',
       ],
       [
         'memlab_growth_cohort',
@@ -566,6 +566,10 @@ const GROUPS: Group[] = [
       [
         'memlab_detached_dom',
         'Detached nodes, with a pinned-vs-GC-eligible split; `group_by:"dominator"` groups by what a fix would actually free (and lists every reference into a top group of 1,000+ nodes), and `baseline` adds each group\'s count at an earlier rung and sorts by the change. On a minified build the top owner\'s path starts at the holding module; `raw_paths: true` keeps the registry hops. Over a ladder (`run_dir`), DOM elements and Blink internals are counted on separate lines.',
+      ],
+      [
+        'memlab_observer_census',
+        'Web Animations and Mutation / Resize / Intersection observers, each with its targets split attached / DETACHED, its callback and its holder (a JS owner, or the browser alone); per rung with `run_dir`. Finds the animation or observer that keeps a detached element alive, which `document.getAnimations()` does not list.',
       ],
       ['memlab_event_listener_leaks', 'Listeners that outlived their target.'],
       [

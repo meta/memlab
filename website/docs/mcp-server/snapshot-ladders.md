@@ -61,7 +61,8 @@ ladder. Native `EventListener` rows go to `memlab_duplicate_subscriptions`,
 `Detached …` rows to `memlab_detached_dom` and `memlab_island_doors`,
 `Promise` rows to `memlab_pending_promises`, timers and scheduler tasks to
 `memlab_timers`, React update records to `memlab_react_update_queues`,
-`Map`/`Set`/`Array` rows to `memlab_collection_diff`, and bound functions to
+`Map`/`Set`/`Array` rows to `memlab_collection_diff`, animations and DOM
+observers to `memlab_observer_census`, and bound functions to
 `memlab_bound_functions`. `memlab_round_digest({format: "doc_markdown"})`
 puts the same calls on its Next line.
 

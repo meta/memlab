@@ -69,6 +69,8 @@ const TIMER =
   /^(?:blink::)?(?:DOMTimer|ScheduledAction|TimerBase)$|^(?:Timeout|Immediate|TimersList)$/;
 const SCHEDULER_TASK = ['callback', 'priorityLevel', 'sortIndex'];
 const COLLECTION = /^(?:Map|Set|WeakMap|WeakSet|Array)$/;
+const OBSERVER =
+  /^(?:blink::)?(?:Animation|CSSAnimation|CSSTransition|KeyframeEffect|MutationObserver|MutationObserverRegistration|ResizeObserver|ResizeObservation|IntersectionObserver|IntersectionObservation|ElementIntersectionObserverData)$/;
 
 function hasAll(props: readonly string[] | undefined, want: string[]) {
   return props != null && want.every(p => props.includes(p));
@@ -150,6 +152,13 @@ const RULES: RouteRule[] = [
         )),
     why: 'React update records or fibers grew; it splits queue BREADTH from chain LENGTH per component, which decides whether pending updates accumulate',
     calls: ctx => [{tool: 'memlab_react_update_queues', args: ladderArgs(ctx)}],
+  },
+  {
+    id: 'observers',
+    label: 'Animations and observers',
+    matches: r => r.type === 'native' && OBSERVER.test(r.name),
+    why: 'animations or DOM observers grew; it lists each with its targets split attached / detached, its callback and its holder',
+    calls: ctx => [{tool: 'memlab_observer_census', args: ladderArgs(ctx)}],
   },
   {
     id: 'collections',

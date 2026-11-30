@@ -101,7 +101,7 @@ function boundTarget(closure: IHeapNode): {
   return {fn, subscriber};
 }
 
-function codeOf(closure: IHeapNode): {
+export function codeOf(closure: IHeapNode): {
   code: string;
   stable: string;
   label: string;
