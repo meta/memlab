@@ -232,6 +232,11 @@ export function evalErrorHint(message: string): string | null {
   ) {
     return 'That value is not an array. `helpers.retainedSizes(ids)` returns an object keyed by id (`Object.values(x)`), a Set or Map needs `[...x]`, and a saved value comes back as it was saved. Wrap it with `Array.from(x)` or check `Array.isArray(x)`.';
   }
+  if (
+    /serialize a BigInt|Converting circular structure to JSON/.test(message)
+  ) {
+    return 'A value you serialize yourself holds a BigInt or a reference cycle. Return the object as `result` instead: the result printer turns a BigInt into its decimal string, a node into `{id, name, type, self_size}` and a cycle into "[Circular]". Pick plain fields (`n.location` is already `{script_id, line, column}`) before a `JSON.stringify` of a raw object.';
+  }
   if (/\.toString is not a function/.test(message)) {
     return 'Use `String(x)` rather than `x.toString()`: briefs, null-prototype objects and `undefined` fields have no `toString`.';
   }

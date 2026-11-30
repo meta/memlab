@@ -14,6 +14,7 @@ import vm from 'node:vm';
 import memlabCore from '@memlab/core';
 const {utils} = memlabCore;
 import {getSnapshot} from '../heap-state.js';
+import {jsonSafeResult, SANDBOX_JSON} from './eval.js';
 import {
   errorResult,
   toolResult,
@@ -112,7 +113,7 @@ export function registerForEach(server: McpServer): void {
           Object,
           Map,
           Set,
-          JSON,
+          JSON: SANDBOX_JSON,
           Math,
           RegExp,
           String,
@@ -231,7 +232,9 @@ export function registerForEach(server: McpServer): void {
 
         let output: string;
         try {
-          output = JSON.stringify(sandbox.__result, null, 2) ?? 'undefined';
+          output =
+            JSON.stringify(jsonSafeResult(sandbox.__result), null, 2) ??
+            'undefined';
         } catch {
           output = String(sandbox.__result);
         }

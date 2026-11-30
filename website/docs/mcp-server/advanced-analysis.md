@@ -82,7 +82,10 @@ it.
 - A node's `references` and `referrers` work like arrays (`.filter`, `.map`,
   `.find`, `.length`, `for…of`).
 - `node.props` maps an object's property names, or a Context's variable names,
-  to nodes.
+  to nodes. `node.location` is `{script_id, line, column}`.
+- The result prints as JSON: a node as `{id, name, type, self_size}`, a Map
+  or Set as an object or array, a BigInt as its decimal string. The program's
+  own `JSON.stringify` turns a BigInt into a string too, instead of throwing.
 - Helpers do common work: `helpers.ctxVars(node)` lists a scope's variables,
   `helpers.arrayLen(node)` counts a collection's entries, and
   `helpers.firstRetainer(node)` names the object one hop up.

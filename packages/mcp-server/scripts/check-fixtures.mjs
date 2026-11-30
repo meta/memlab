@@ -993,6 +993,40 @@ await shapeCheck(
 );
 
 await shapeCheck(
+  'eval: a BigInt never breaks the output, in result or in JSON.stringify',
+  async () => {
+    const {text} = await call('memlab_eval', {
+      code: [
+        "const w = helpers.iterByClass('FixtureWidget')[0];",
+        'result = {own: JSON.stringify({a: 1n, w}), big: 2n,',
+        "  kept: JSON.stringify({a: 3n, b: 4}, ['a']), replaced: JSON.stringify({a: 5n}, (k, v) => (k === 'a' ? v * 2n : v)),",
+        '  parsed: JSON.parse(\'{"x": 1}\').x};',
+      ].join('\n'),
+    });
+    const json = JSON.parse(text.match(/^\{[\s\S]*?^\}$/m)[0]);
+    assert(
+      /^\{"a":"1","w":\{"id":\d+,"name":"FixtureWidget"/.test(json.own),
+      `own: ${json.own}`,
+    );
+    assert(json.big === '2', `big: ${json.big}`);
+    assert(json.kept === '{"a":"3"}', `kept: ${json.kept}`);
+    assert(json.replaced === '{"a":"10"}', `replaced: ${json.replaced}`);
+    assert(json.parsed === 1, `parsed: ${json.parsed}`);
+  },
+);
+
+await shapeCheck(
+  'eval: returning nodes prints their briefs, with no implausible-total footer',
+  async () => {
+    const {text} = await call('memlab_eval', {
+      code: "result = {nodes: helpers.iterByClass('FixtureWidget').slice(0, 2)};",
+    });
+    assert(/"name": "FixtureWidget"/.test(text), text.slice(0, 400));
+    assert(!/IMPLAUSIBLE/.test(text), text.slice(-600));
+  },
+);
+
+await shapeCheck(
   'eval helpers: newest takes ids, nodes or a predicate and returns ids',
   async () => {
     const {text} = await call('memlab_eval', {

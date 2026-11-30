@@ -67,6 +67,7 @@ const cases = [
     "TypeError: Cannot read properties of undefined (reading 'push')",
     /Object\.create\(null\)/,
   ],
+  ['TypeError: Do not know how to serialize a BigInt', /decimal string/],
   [
     'TypeError: (x.value.name || x.value).toString is not a function',
     /String\(x\)/,

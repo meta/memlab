@@ -30,9 +30,14 @@ if (!fs.existsSync(built)) {
   );
   process.exit(1);
 }
-const {arrayMethodMisuse, composeQueries, protoKeyTrap} = await import(
-  pathToFileURL(built).href
-);
+const {
+  arrayMethodMisuse,
+  composeQueries,
+  protoKeyTrap,
+  jsonSafeResult,
+  implausibleByteFields,
+  SANDBOX_JSON,
+} = await import(pathToFileURL(built).href);
 
 const run = queries => {
   const ctx = {result: undefined};
@@ -170,4 +175,97 @@ test('a timeout in a later query keeps the answers already made', () => {
   ]);
   assert.throws(() => vm.runInNewContext(code, ctx, {timeout: 200}));
   assert.deepEqual(JSON.parse(JSON.stringify(ctx.result)), {a: 1});
+});
+
+/** The shape of memlab's HeapLocation: getters over the whole snapshot. */
+class FakeHeapLocation {
+  constructor() {
+    this.heapSnapshot = {big: 1n, nodes: new Uint32Array(8)};
+    this.idx = 0;
+  }
+  get script_id() {
+    return 7;
+  }
+  get line() {
+    return 12;
+  }
+  get column() {
+    return 3;
+  }
+}
+
+test('a heap location serializes as script_id/line/column, never the snapshot', () => {
+  const loc = new FakeHeapLocation();
+  assert.throws(() => JSON.stringify(loc), /BigInt/);
+  assert.deepEqual(jsonSafeResult({loc}), {
+    loc: {script_id: 7, line: 12, column: 3},
+  });
+  assert.equal(
+    SANDBOX_JSON.stringify({loc}),
+    '{"loc":{"script_id":7,"line":12,"column":3}}',
+  );
+});
+
+test('the sandbox JSON turns a BigInt into its string under any replacer', () => {
+  assert.equal(SANDBOX_JSON.stringify({a: 1n}), '{"a":"1"}');
+  assert.equal(SANDBOX_JSON.stringify({a: 1n, b: 2}, ['a']), '{"a":"1"}');
+  assert.equal(
+    SANDBOX_JSON.stringify([1n, {c: 2n}], null, 1),
+    '[\n "1",\n {\n  "c": "2"\n }\n]',
+  );
+  assert.equal(SANDBOX_JSON.parse('{"x":1}').x, 1);
+});
+
+test('the implausible-total check never walks into a heap node', () => {
+  // A node's fields lead into the parsed snapshot: its id maps and typed
+  // arrays. Walking them hung the server on a real rung, and on a small one
+  // flagged the snapshot's own store size as a byte total.
+  const heapSnapshot = {
+    _nodeId2NodeIdx: {fastStoreSize: 5e9},
+    nodes: new Float64Array(4).fill(5e9),
+  };
+  const node = {id: 1, type: 'closure', self_size: 32, references: []};
+  Object.defineProperty(node, 'heapSnapshot', {
+    value: heapSnapshot,
+    enumerable: true,
+  });
+  const result = {nodes: [node], totalBytes: 10};
+  assert.deepEqual(implausibleByteFields(result, 1e6), []);
+  assert.deepEqual(implausibleByteFields(jsonSafeResult(result), 1e6), []);
+  // A real over-the-heap total is still flagged.
+  assert.deepEqual(implausibleByteFields({totalBytes: 2e6}, 1e6), [
+    {path: 'totalBytes', bytes: 2e6},
+  ]);
+});
+
+test("a value's toJSON output is walked too", () => {
+  assert.deepEqual(jsonSafeResult({x: {toJSON: () => ({b: 1n})}}), {
+    x: {b: '1'},
+  });
+  const d = new Date(0);
+  assert.deepEqual(jsonSafeResult({d}), {d: d.toJSON()});
+});
+
+test('a toJSON that returns a fresh object with toJSON is called once', () => {
+  const spread = {
+    a: 1,
+    toJSON() {
+      return {...this, extra: 2};
+    },
+  };
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(jsonSafeResult(spread))),
+    JSON.parse(JSON.stringify(spread)),
+  );
+  class X {
+    toJSON() {
+      return new X();
+    }
+  }
+  assert.deepEqual(jsonSafeResult({x: new X()}), {x: {}});
+  // A nested value's own toJSON still runs.
+  assert.deepEqual(
+    jsonSafeResult({toJSON: () => ({inner: {toJSON: () => 7}})}),
+    {inner: 7},
+  );
 });

@@ -418,6 +418,73 @@ function nodeJson(n: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
+/**
+ * A heap location (`node.location`) as `{script_id, line, column}`. The raw
+ * object holds the whole parsed snapshot, so serializing it walked every
+ * typed array in the heap, and `JSON.stringify` of it threw "Do not know how
+ * to serialize a BigInt".
+ */
+function isHeapLocation(o: Record<string, unknown>): boolean {
+  return 'heapSnapshot' in o && 'idx' in o && 'line' in o && 'column' in o;
+}
+
+function locationJson(l: Record<string, unknown>): Record<string, unknown> {
+  const read = (k: string): unknown => {
+    try {
+      const v = l[k];
+      return typeof v === 'bigint' ? Number(v) : v;
+    } catch {
+      return null;
+    }
+  };
+  return {
+    script_id: read('script_id'),
+    line: read('line'),
+    column: read('column'),
+  };
+}
+
+/**
+ * `JSON.stringify` for the eval sandbox: a BigInt becomes its decimal
+ * string instead of throwing, and a raw heap location its three fields,
+ * under any replacer the code passes.
+ */
+function bigintSafeStringify(
+  value: unknown,
+  replacer?: unknown,
+  space?: string | number,
+): string {
+  let user: ((this: unknown, k: string, v: unknown) => unknown) | null = null;
+  if (typeof replacer === 'function') {
+    user = replacer as (this: unknown, k: string, v: unknown) => unknown;
+  } else if (Array.isArray(replacer)) {
+    // An allow-list applies to object keys only, as in `JSON.stringify`.
+    const allowed = new Set(replacer.map(String));
+    user = function (this: unknown, k, v) {
+      return k === '' || Array.isArray(this) || allowed.has(k) ? v : undefined;
+    };
+  }
+  return JSON.stringify(
+    value,
+    function (this: unknown, k: string, v: unknown) {
+      const out = user != null ? user.call(this, k, v) : v;
+      if (typeof out === 'bigint') return out.toString();
+      return out != null &&
+        typeof out === 'object' &&
+        isHeapLocation(out as Record<string, unknown>)
+        ? locationJson(out as Record<string, unknown>)
+        : out;
+    },
+    space,
+  );
+}
+
+export const SANDBOX_JSON = Object.freeze({
+  parse: JSON.parse,
+  stringify: bigintSafeStringify,
+  [Symbol.toStringTag]: 'JSON',
+});
+
 function edgeJson(e: Record<string, unknown>): Record<string, unknown> {
   return {
     edge: String(e.name_or_index),
@@ -440,15 +507,29 @@ function edgeJson(e: Record<string, unknown>): Record<string, unknown> {
  * `{edge, type, from, to}`; Maps and Sets become an object and an array;
  * a BigInt becomes its decimal string; a cycle is marked rather than thrown on.
  */
+const isNode = (o: Record<string, unknown>): boolean =>
+  typeof o.id === 'number' &&
+  typeof o.type === 'string' &&
+  'self_size' in o &&
+  'references' in o;
+const isEdge = (o: Record<string, unknown>): boolean =>
+  'toNode' in o && 'fromNode' in o && 'name_or_index' in o;
+
+/** A heap node, edge or location (wrapped or not): a view into the snapshot. */
+function isHeapObject(v: object): boolean {
+  const raw = unwrapNode(v) as Record<string, unknown>;
+  try {
+    return isNode(raw) || isEdge(raw) || isHeapLocation(raw);
+  } catch {
+    return false;
+  }
+}
+
 export function jsonSafeResult(value: unknown): unknown {
   const onPath = new Set<object>();
-  const isNode = (o: Record<string, unknown>): boolean =>
-    typeof o.id === 'number' &&
-    typeof o.type === 'string' &&
-    'self_size' in o &&
-    'references' in o;
-  const isEdge = (o: Record<string, unknown>): boolean =>
-    'toNode' in o && 'fromNode' in o && 'name_or_index' in o;
+  // What a `toJSON` returned is not passed to its own `toJSON` again (as in
+  // JSON.stringify), so one that returns a fresh object cannot recurse.
+  const fromToJSON = new Set<object>();
   const walk = (v: unknown): unknown => {
     if (typeof v === 'bigint') return v.toString();
     if (v == null || typeof v !== 'object') return v;
@@ -456,6 +537,7 @@ export function jsonSafeResult(value: unknown): unknown {
     try {
       if (isEdge(raw)) return edgeJson(raw);
       if (isNode(raw)) return nodeJson(raw);
+      if (isHeapLocation(raw)) return locationJson(raw);
     } catch {
       // Not a heap node after all; fall through to the generic walk.
     }
@@ -477,7 +559,27 @@ export function jsonSafeResult(value: unknown): unknown {
         return out;
       }
       if (tag === '[object Set]') return [...(v as Set<unknown>)].map(walk);
-      if (typeof (v as {toJSON?: unknown}).toJSON === 'function') return v;
+      const toJSON = fromToJSON.has(v)
+        ? undefined
+        : (v as {toJSON?: unknown}).toJSON;
+      if (typeof toJSON === 'function') {
+        // Walked too: what `toJSON` returns can itself hold a BigInt.
+        let j: unknown = v;
+        try {
+          j = toJSON.call(v);
+        } catch {
+          return v;
+        }
+        if (j !== v) {
+          if (j == null || typeof j !== 'object') return walk(j);
+          fromToJSON.add(j);
+          try {
+            return walk(j);
+          } finally {
+            fromToJSON.delete(j);
+          }
+        }
+      }
       const out: Record<string, unknown> = {};
       for (const [k, x] of Object.entries(v)) out[k] = walk(x);
       return out;
@@ -590,6 +692,11 @@ function wrapNode(node: unknown): unknown {
         return wrapEdgeIterable(val);
       }
       if (prop === 'props' && val === undefined) return propsOf(target);
+      if (prop === 'location') {
+        return val != null && typeof val === 'object'
+          ? locationJson(val as Record<string, unknown>)
+          : val;
+      }
       if (prop === 'dominatorNode' || prop === 'pathEdge') {
         if (val != null && typeof val === 'object' && 'fromNode' in val) {
           return wrapEdge(val);
@@ -1110,7 +1217,7 @@ function byteUnitScale(key: string): number | null {
  * legitimately exceeds the heap (subtrees overlap), which is a real thing to
  * measure — `helpers.aggregateRetained` exists for the deduplicated version.
  */
-function implausibleByteFields(
+export function implausibleByteFields(
   value: unknown,
   heapBytes: number,
 ): Array<{path: string; bytes: number}> {
@@ -1122,6 +1229,9 @@ function implausibleByteFields(
     if (typeof node === 'object') {
       if (seen.has(node)) return;
       seen.add(node);
+      // A heap node's own fields lead into the snapshot's internals (its
+      // multi-million-entry typed arrays): walking them hung the server.
+      if (ArrayBuffer.isView(node) || isHeapObject(node)) return;
       if (Array.isArray(node)) {
         // Only a bounded prefix: a 10k-row census would otherwise be walked in
         // full to warn about at most four fields.
@@ -5839,7 +5949,7 @@ export async function runEval({
       Object,
       Map,
       Set,
-      JSON,
+      JSON: SANDBOX_JSON,
       Math,
       RegExp,
       String,
@@ -5963,7 +6073,8 @@ export async function runEval({
 
     onResult?.(sandbox.result);
     const budgetBytes = max_result_bytes ?? MAX_OUTPUT_SIZE;
-    const shrunk = shrinkResult(jsonSafeResult(sandbox.result), budgetBytes);
+    const safeResult = jsonSafeResult(sandbox.result);
+    const shrunk = shrinkResult(safeResult, budgetBytes);
 
     let output: string;
     try {
@@ -6002,7 +6113,7 @@ export async function runEval({
       );
     }
     const heapBytes = getSnapshotMetadata()?.totalSize ?? 0;
-    const implausible = implausibleByteFields(sandbox.result, heapBytes);
+    const implausible = implausibleByteFields(safeResult, heapBytes);
     if (implausible.length > 0) {
       footer.push(
         `⚠️ IMPLAUSIBLE TOTAL — ${implausible
