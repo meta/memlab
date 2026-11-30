@@ -79,6 +79,12 @@ import {beginAnalysisBudget} from '../analysis-budget.js';
 import {currentProgress} from '../progress.js';
 import {startJob} from './jobs.js';
 import {evalErrorHint, formatEvalHints, hintsForEval} from '../eval-hints.js';
+import {
+  formatEvalLocation,
+  joinPrelude,
+  locateEvalError,
+  type EvalErrorLocation,
+} from '../eval-location.js';
 import {findModuleSpans, scriptSources} from './module-source.js';
 import {
   abbreviateBlinkTypeName,
@@ -2189,22 +2195,45 @@ export function composeQueries(
     }
     seen.add(name);
   }
-  const parts = queries.map(q => {
-    const name = JSON.stringify(q.name);
-    const syntax = querySyntaxError(q.code);
-    if (syntax != null) {
-      return `__memlabAnswer(${name}, {error: ${JSON.stringify(syntax)}});`;
-    }
-    return `{\n  let result;\n  try {\n    const __r = (() => {\n${q.code}\n    })();\n    if (__r !== undefined) result = __r;\n  } catch (__e) {\n    if (__e && __e.name === 'BudgetExceeded') {\n      if (result !== undefined) __memlabAnswer(${name}, result);\n      throw __e;\n    }\n    result = {error: String((__e && __e.message) || __e)};\n  }\n  __memlabAnswer(${name}, result);\n}`;
-  });
-  return [
+  // A query's error names its line: `__memlabBase` is the line of the
+  // marker below as the stack reports it (the prelude and any wrapper
+  // included), and each query knows how far below the marker its code starts.
+  const head = [
     'const __memlabQueries = {};',
     'const __memlabAnswer = (name, value) => {',
     '  __memlabQueries[name] = value;',
     '  result = __memlabQueries;',
     '};',
-    ...parts,
-  ].join('\n');
+    'const __memlabLineOf = e => {',
+    '  const m = /(?:^|[\\s(])memlab_eval:(\\d+):(\\d+)\\)?$/m.exec(String(e && e.stack));',
+    '  return m ? [Number(m[1]), Number(m[2])] : null;',
+    '};',
+    'const __memlabBase = (__memlabLineOf(new Error()) || [null])[0];',
+    'const __memlabWhere = (e, off, n) => {',
+    '  const at = __memlabLineOf(e);',
+    "  if (at == null || __memlabBase == null) return '';",
+    '  const line = at[0] - __memlabBase - off + 1;',
+    "  return line >= 1 && line <= n ? ` (at query line ${line}:${at[1]})` : '';",
+    '};',
+  ];
+  const baseLine = head.length - 7;
+  let line = head.length;
+  const parts = queries.map(q => {
+    const name = JSON.stringify(q.name);
+    const syntax = querySyntaxError(q.code);
+    let part: string;
+    if (syntax != null) {
+      part = `__memlabAnswer(${name}, {error: ${JSON.stringify(syntax)}});`;
+    } else {
+      // The code starts 4 lines into the block.
+      const off = line + 4 - baseLine;
+      const n = q.code.split('\n').length;
+      part = `{\n  let result;\n  try {\n    const __r = (() => {\n${q.code}\n    })();\n    if (__r !== undefined) result = __r;\n  } catch (__e) {\n    if (__e && __e.name === 'BudgetExceeded') {\n      if (result !== undefined) __memlabAnswer(${name}, result);\n      throw __e;\n    }\n    result = {error: String((__e && __e.message) || __e) + __memlabWhere(__e, ${off}, ${n})};\n  }\n  __memlabAnswer(${name}, result);\n}`;
+    }
+    line += part.split('\n').length;
+    return part;
+  });
+  return [...head, ...parts].join('\n');
 }
 
 /**
@@ -2212,8 +2241,21 @@ export function composeQueries(
  * and a value it returns becomes `result`.
  */
 export function compileEvalSource(source: string, filename: string): vm.Script {
+  return compileEvalScript(source, filename).script;
+}
+
+/**
+ * `compileEvalSource`, with the lines its wrapper put before `source` (1 for
+ * the top-level-return wrapper), so a stack line maps back to `source`. A
+ * syntax error from the wrapped compile carries the same count as
+ * `memlabWrapperLines`.
+ */
+export function compileEvalScript(
+  source: string,
+  filename: string,
+): {script: vm.Script; wrapperLines: number} {
   try {
-    return new vm.Script(source, {filename});
+    return {script: new vm.Script(source, {filename}), wrapperLines: 0};
   } catch (err) {
     if (
       !(err instanceof Error) ||
@@ -2222,11 +2264,21 @@ export function compileEvalSource(source: string, filename: string): vm.Script {
     ) {
       throw err;
     }
-    return new vm.Script(
-      `{ const __memlabReturned = (() => {\n${source}\n})();\n` +
-        'if (__memlabReturned !== undefined) result = __memlabReturned; }',
-      {filename},
-    );
+    try {
+      return {
+        script: new vm.Script(
+          `{ const __memlabReturned = (() => {\n${source}\n})();\n` +
+            'if (__memlabReturned !== undefined) result = __memlabReturned; }',
+          {filename},
+        ),
+        wrapperLines: 1,
+      };
+    } catch (wrapped) {
+      if (wrapped != null && typeof wrapped === 'object') {
+        Object.defineProperty(wrapped, 'memlabWrapperLines', {value: 1});
+      }
+      throw wrapped;
+    }
   }
 }
 
@@ -2426,6 +2478,8 @@ export async function runEval({
         ? new Set(restrict_to_ids)
         : undefined,
   };
+  // Set once the script compiles; read by the error path below.
+  let wrapperLines = 0;
   try {
     if (mode === 'lint') {
       // `prelude` too. It is compiled and run as one script with `code`, so
@@ -5974,10 +6028,7 @@ export async function runEval({
     const context = vm.createContext(sandbox);
     // The prelude runs in the same context, immediately before `code`, as one
     // script: a probe repeated across `metrics` entries is written once.
-    const source =
-      prelude != null && prelude.trim() !== ''
-        ? `${prelude}\n;\n${code}`
-        : (code as string);
+    const source = joinPrelude(prelude, code as string);
     // COMPILED FIRST, and only then published to the module-level binding.
     // Assigning before this line meant a syntax error in `code` or `prelude`
     // threw past the `finally` that clears it, leaving the sandbox — and
@@ -5988,7 +6039,9 @@ export async function runEval({
     // Late-bound rather than passed, so `helpers.fn` can compile a stored
     // source INSIDE this context; `fn` only runs during execution, which is
     // after this point.
-    const script = compileEvalSource(source, 'memlab_eval');
+    const compiled = compileEvalScript(source, 'memlab_eval');
+    const script = compiled.script;
+    wrapperLines = compiled.wrapperLines;
     evalContext = context;
     // A budget abort is a controlled stop, not a failure: whatever the code
     // had already assigned to `result` is still returned, annotated below.
@@ -6295,7 +6348,17 @@ export async function runEval({
 
     return toolResult(output);
   } catch (err) {
-    return errorResult(new Error(actionableEvalError(err, code)));
+    const tagged = (err as {memlabWrapperLines?: unknown} | null)
+      ?.memlabWrapperLines;
+    const loc =
+      mode == null || mode === 'eval'
+        ? locateEvalError(err, {
+            code: code ?? '',
+            prelude,
+            wrapperLines: typeof tagged === 'number' ? tagged : wrapperLines,
+          })
+        : null;
+    return errorResult(new Error(actionableEvalError(err, code, loc)));
   }
 }
 
@@ -6326,12 +6389,18 @@ function isScriptTimeout(err: unknown): boolean {
 
 // Map the opaque VM errors that the documented calling-convention mistakes
 // produce into actionable guidance (Feedback §3).
-function actionableEvalError(err: unknown, code: string | undefined): string {
-  const msg = err instanceof Error ? err.message : String(err);
+function actionableEvalError(
+  err: unknown,
+  code: string | undefined,
+  loc: EvalErrorLocation | null = null,
+): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  // The location goes right under the message, before any hint.
+  const msg = loc != null ? `${raw}\n${formatEvalLocation(loc)}` : raw;
   if (isScriptTimeout(err)) {
     return `Execution timed out. Increase timeout_ms, or narrow the scan (filter earlier, use a dedicated tool like memlab_find_by_property/memlab_property_distribution instead of a full snapshot.nodes walk).`;
   }
-  if (msg.includes('is not iterable')) {
+  if (raw.includes('is not iterable')) {
     return `${msg}\nHint: \`snapshot.nodes\` is not a for-of iterable. Use \`snapshot.nodes.forEach(node => { ... })\` (and \`snapshot.edges.forEach(...)\`). \`node.references\`/\`node.referrers\` ARE for-of iterable.`;
   }
   if (
@@ -6340,7 +6409,7 @@ function actionableEvalError(err: unknown, code: string | undefined): string {
   ) {
     return `${msg}\n${VALIDATE_WITHOUT_LOADING}\nHint: iterate all nodes with \`snapshot.nodes.forEach(node => { ... })\`, not \`for...of\`.`;
   }
-  const hint = evalErrorHint(msg);
+  const hint = evalErrorHint(raw);
   return hint != null
     ? `${msg}\nHint: ${hint}\n${VALIDATE_WITHOUT_LOADING}`
     : `${msg}\n${VALIDATE_WITHOUT_LOADING}`;

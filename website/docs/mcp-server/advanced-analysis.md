@@ -108,6 +108,10 @@ and an `e.type === 'context'` filter in code that never reaches a scope (a
 closure's link to its scope is an `internal` reference named `context`). Pass
 `skip_lint: true` if the check is wrong.
 
+An error names the line and column in your code (or in the `prelude`) and
+prints that line, for example `at code line 3:10:` with a caret under the
+column. A failing query's `error` ends with `(at query line N:C)`.
+
 To run one program on every rung of a ladder, use `memlab_eval_across` (see
 [Snapshot Ladders](./snapshot-ladders.md#run-one-query-on-every-rung)).
 
