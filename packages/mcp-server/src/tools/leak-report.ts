@@ -85,6 +85,11 @@ import {
 import {makeProgressReporter} from '../progress.js';
 import {noteRecord, recordLabel} from '../session-record.js';
 import {renderRoutes, routesFor} from '../specialist-routes.js';
+import {
+  notRunThisSession,
+  steeringFromRoutes,
+  steeringLine,
+} from '../steering.js';
 import {AUTO_COMPACT_NOTE, describedBefore} from '../heap-state.js';
 
 // Nodes kept per candidate class for the retainer sample. Small on purpose: the
@@ -1980,6 +1985,27 @@ export function registerLeakReport(server: McpServer): void {
             // nothing in the flow names them.
             `Then, before it costs another round: \`memlab_finding_index({action: "check", retainer_path: "<the path the trace printed>", growing_classes: [${nameArg}]})\` says whether a previous round already found — or already FIXED — this exact path, and \`memlab_what_if({class_name: ${nameArg}})\` sizes what freeing the population would actually reclaim. "Is this new?" and "how much is it worth?" are the two questions a filing needs, and a retainer trace answers neither.`,
           );
+        }
+
+        if (format !== 'json') {
+          const steering = steeringLine(
+            notRunThisSession([
+              ...steeringFromRoutes(routes),
+              // As round_digest: not when the round already has an atlas.
+              ...(run_dir != null &&
+              inputs.segmentCount <= 1 &&
+              !fs.existsSync(path.join(run_dir, 'analysis', 'growth_atlas.md'))
+                ? [
+                    {
+                      tool: 'memlab_growth_atlas',
+                      text: `\`memlab_growth_atlas({run_dir: ${JSON.stringify(run_dir)}})\``,
+                      why: 'every growing cluster with its module and finding-index verdict, in one file',
+                    },
+                  ]
+                : []),
+            ]),
+          );
+          if (steering != null) lines.push('', steering);
         }
 
         // Only a call that leaves `compact` unset reads or marks the run, so

@@ -21,10 +21,17 @@ import {
   wasDescribed,
 } from '../heap-state.js';
 import {
+  notRunThisSession,
+  steeringFromRoutes,
+  steeringLine,
+  type SteeringItem,
+} from '../steering.js';
+import {
   callText,
   rowFromLabel,
   routesFor,
   type RouteRow,
+  type SpecialistRoute,
 } from '../specialist-routes.js';
 import {
   errorResult,
@@ -550,6 +557,9 @@ export function registerRoundDigest(server: McpServer): void {
         }
         lines.push(...rungMetricsSection(dir));
 
+        const steering = steeringLine(
+          notRunThisSession(steeringItems(dir, manifest)),
+        );
         const caveats = [...new Set(manifest.caveats ?? [])];
         if (compact) {
           lines.push(
@@ -559,6 +569,7 @@ export function registerRoundDigest(server: McpServer): void {
                 ]
               : []),
             `_Files: ${dir}_`,
+            ...(steering != null ? ['', steering] : []),
           );
           markDescribed();
           return toolResult(lines.join('\n'));
@@ -575,6 +586,7 @@ export function registerRoundDigest(server: McpServer): void {
         lines.push(
           `_Full analysis and manifest: ${dir}_`,
           '_This is a summary of files on disk, not a re-analysis. Run `memlab_analyze_run` to produce or refresh them._',
+          ...(steering != null ? ['', steering] : []),
         );
 
         markDescribed();
@@ -672,11 +684,39 @@ function appDeltaOf(dir: string, tool: string): string | null {
   return m ? m[1].trim() : null;
 }
 
-function nextCalls(
+/**
+ * The calls this round's evidence makes applicable: the specialist route of
+ * each leak candidate, the leak report itself when the round has no output
+ * of it, and the growth atlas when the round has none yet.
+ */
+function steeringItems(dir: string, m: RunManifest): SteeringItem[] {
+  const split = (m.ladder_splits_after_rung ?? []).length > 0;
+  const items = steeringFromRoutes(
+    candidateRoutes(dir, m, leakCandidates(dir)),
+  );
+  const runDir = JSON.stringify(dir);
+  if (readToolOutput(dir, 'memlab_leak_report') == null && !split) {
+    items.push({
+      tool: 'memlab_leak_report',
+      text: `\`memlab_leak_report({run_dir: ${runDir}})\``,
+      why: 'no leak report on disk for this round',
+    });
+  }
+  if (!fs.existsSync(path.join(dir, 'analysis', 'growth_atlas.md')) && !split) {
+    items.push({
+      tool: 'memlab_growth_atlas',
+      text: `\`memlab_growth_atlas({run_dir: ${runDir}})\``,
+      why: 'every growing cluster with its module and finding-index verdict, in one file',
+    });
+  }
+  return items;
+}
+
+function candidateRoutes(
   dir: string,
   m: RunManifest,
   candidates: string[] | null,
-): string | null {
+): SpecialistRoute[] {
   // A split ladder (a reload, or A/B arms) is compared within its last
   // segment, by rung paths: `run_dir` alone would need a `segment`.
   const splits = m.ladder_splits_after_rung ?? [];
@@ -687,10 +727,18 @@ function nextCalls(
   const rows = (candidates ?? [])
     .map(rowFromLabel)
     .filter((r): r is RouteRow => r != null);
-  const routes = routesFor(rows, {
+  return routesFor(rows, {
     runDir: splits.length === 0 ? dir : undefined,
     paths,
   });
+}
+
+function nextCalls(
+  dir: string,
+  m: RunManifest,
+  candidates: string[] | null,
+): string | null {
+  const routes = candidateRoutes(dir, m, candidates);
   if (routes.length === 0) return null;
   return routes
     .map(

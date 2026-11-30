@@ -106,6 +106,11 @@ export function recordCall(tool: string, ms: number): void {
   s.lastMs = ms;
 }
 
+/** The tools this server process has run, for steering lines. */
+export function calledTools(): ReadonlySet<string> {
+  return new Set(calls.keys());
+}
+
 /** Time `fn` and record it as a load of `file`. */
 export async function timedLoad<T extends {nodes?: {length: number}}>(
   file: string,

@@ -165,6 +165,13 @@ a session prints a compact form and says so: the verdict, the blocking checks,
 the growth rows and the next steps, without the caveats and explanations you
 have already read. Pass `compact: false` for the full report.
 
+Both reports end with **Applicable tools not run this session**: up to three
+calls, with their arguments filled in, that apply to this round and whose tool
+this server has not run yet. They are the specialist tools for the growing
+classes, `memlab_growth_atlas` when the round has no atlas, and
+`memlab_leak_report` when the digested round has no leak report. Once you run
+one, later reports stop naming it.
+
 ### Work Without Retention
 
 Some problems leave the heap flat: a request loop, a retry storm, an error

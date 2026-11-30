@@ -30,7 +30,7 @@ const NOTE_MAX = 80;
 const VERDICT_TAIL_MAX = 120;
 
 const NEXT_STEPS_BLOCK =
-  /^(\*\*)?(Suggested next steps|Next steps|Next:|Then, before|How to fix)/i;
+  /^(\*\*)?(Suggested next steps|Next steps|Next:|Then, before|How to fix|Applicable tools not run)/i;
 const NEXT_STEPS_HEADING =
   /^#{2,6}\s+(Suggested next steps|Next steps|How to read)\b/i;
 
