@@ -11,6 +11,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import {noteRunJsonRead} from './run-manifest.js';
 
 /**
  * The shared round index: one directory per finished round,
@@ -107,7 +108,10 @@ const ROUND_NAME = /^[\w.-]+(\/[\w.-]+)?$/;
 export function resolveRoundDir(ref: string): string {
   if (fs.existsSync(ref) || !ROUND_NAME.test(ref)) return ref;
   const hits = indexedRounds(ref);
-  if (hits.length === 1) return hits[0].dir;
+  if (hits.length === 1) {
+    noteRunJsonRead(hits[0].dir);
+    return hits[0].dir;
+  }
   if (hits.length === 0) {
     throw new Error(
       `"${ref}" is not a path, and no round of that name is in the round index (${roundIndexRoot()}).`,

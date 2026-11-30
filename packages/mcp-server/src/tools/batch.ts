@@ -19,7 +19,7 @@ import {
   schemaPointer,
   unknownParamLine,
 } from '../param-messages.js';
-import {unknownParamNames} from '../guardrail.js';
+import {noteRoundRead, unknownParamNames} from '../guardrail.js';
 
 interface StepResult {
   tool: string;
@@ -267,6 +267,7 @@ export function registerBatch(server: McpServer): void {
             continue;
           }
           try {
+            noteRoundRead(parsed);
             const res = await runWithReadScope(async () =>
               entry.handler(parsed, {}),
             );

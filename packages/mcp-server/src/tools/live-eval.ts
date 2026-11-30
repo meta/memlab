@@ -11,6 +11,12 @@
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {z} from 'zod';
 import {evaluateLive} from '../cdp-capture.js';
+import {
+  CDP_PORT_DESCRIPTION,
+  CDP_RUN_DIR_DESCRIPTION,
+  cdpTarget,
+  describeCdpTarget,
+} from '../cdp-defaults.js';
 import {errorResult, toolResult} from '../utils.js';
 
 export function registerLiveEval(server: McpServer): void {
@@ -28,16 +34,11 @@ export function registerLiveEval(server: McpServer): void {
       url_filter: z
         .string()
         .optional()
-        .default('')
         .describe(
-          'Substring of the page URL to evaluate in (first match). List pages with memlab_capture({list_targets: true}).',
+          "Substring of the page URL to evaluate in (first match). Default: the round's `url_filter` when the port is the round's, else any page. List pages with memlab_capture({list_targets: true}).",
         ),
-      port: z
-        .number()
-        .int()
-        .optional()
-        .default(9222)
-        .describe('Chrome remote-debugging port (default 9222).'),
+      port: z.number().int().optional().describe(CDP_PORT_DESCRIPTION),
+      run_dir: z.string().optional().describe(CDP_RUN_DIR_DESCRIPTION),
       timeout_s: z
         .number()
         .positive()
@@ -62,23 +63,33 @@ export function registerLiveEval(server: McpServer): void {
     async ({
       code,
       url_filter,
-      port,
+      port: givenPort,
+      run_dir,
       timeout_s,
       allow_side_effects,
       max_chars,
     }) => {
+      const cdp = cdpTarget({port: givenPort, url_filter, run_dir});
+      const port = cdp.port;
       try {
         const r = await evaluateLive({
           port,
-          urlFilter: url_filter,
+          urlFilter: cdp.urlFilter,
           expression: code,
           timeoutMs: timeout_s * 1000,
           allowSideEffects: allow_side_effects,
+        }).catch((err: unknown) => {
+          throw new Error(
+            `${err instanceof Error ? err.message : String(err)} — ${describeCdpTarget(cdp)}`,
+          );
         });
         const lines = [
           `## Live eval in ${r.title || r.url}`,
           '',
-          `\`${r.url}\` on port ${port}` +
+          `\`${r.url}\` on ${describeCdpTarget(cdp)}` +
+            (cdp.urlFilter !== '' && url_filter == null
+              ? `, \`url_filter: "${cdp.urlFilter}"\` from the round`
+              : '') +
             (r.matches > 1
               ? `; ${r.matches} pages matched \`url_filter\`, the first was used`
               : '') +

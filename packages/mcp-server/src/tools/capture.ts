@@ -13,6 +13,12 @@ import path from 'path';
 import {z} from 'zod';
 import {captureLive, listPageTargets} from '../cdp-capture.js';
 import {
+  CDP_PORT_DESCRIPTION,
+  CDP_RUN_DIR_DESCRIPTION,
+  cdpTarget,
+  describeCdpTarget,
+} from '../cdp-defaults.js';
+import {
   clampLabel,
   errorResult,
   formatBytes,
@@ -56,14 +62,11 @@ export function registerCapture(server: McpServer): void {
       url_filter: z
         .string()
         .optional()
-        .default('')
-        .describe('Substring of the page URL to attach to (first match).'),
-      port: z
-        .number()
-        .int()
-        .optional()
-        .default(9222)
-        .describe('Chrome remote-debugging port (default 9222).'),
+        .describe(
+          "Substring of the page URL to attach to (first match). Default: the round's `url_filter` when the port is the round's, else any page.",
+        ),
+      port: z.number().int().optional().describe(CDP_PORT_DESCRIPTION),
+      run_dir: z.string().optional().describe(CDP_RUN_DIR_DESCRIPTION),
       title_filter: z
         .string()
         .optional()
@@ -88,19 +91,22 @@ export function registerCapture(server: McpServer): void {
       list_targets,
       target,
       url_filter,
-      port,
+      port: givenPort,
+      run_dir,
       title_filter,
       call_timeout_s,
       snapshot_timeout_s,
     }) => {
+      const cdp = cdpTarget({port: givenPort, url_filter, run_dir});
+      const port = cdp.port;
       try {
         if (list_targets) {
           const pages = await listPageTargets(port);
           return toolResult(
             pages.length === 0
-              ? `No page targets on port ${port}.`
+              ? `No page targets on ${describeCdpTarget(cdp)}.`
               : [
-                  `## ${pages.length} page target(s) on port ${port}`,
+                  `## ${pages.length} page target(s) on ${describeCdpTarget(cdp)}`,
                   '',
                   markdownTable(
                     ['#', 'Title', 'URL'],
@@ -122,7 +128,7 @@ export function registerCapture(server: McpServer): void {
         if (labelError != null) return errorResult(new Error(labelError));
         const rows = await captureLive({
           port,
-          urlFilter: url_filter,
+          urlFilter: cdp.urlFilter,
           target,
           outDir: out_dir,
           titleFilter: title_filter,
@@ -167,12 +173,15 @@ export function registerCapture(server: McpServer): void {
                   ? `, e.g. \`memlab_diff_snapshots({before: "checkpoint:${all[0].label}", after: "checkpoint:${label}"})\`.`
                   : '; capture the next checkpoint after the interaction, then diff the two.');
         }
+        const attached = rows.find(r => r.target === 'page') ?? null;
         const workers = rows.filter(r => r.target === 'worker');
         const used = workers.reduce((s, r) => s + (r.usedMB ?? 0), 0);
         const blocked = workers.filter(r => r.usedMB == null).length;
         return toolResult(
           [
             `## Live capture — ${rows.filter(r => r.path).length} snapshot(s) written to \`${out_dir}\``,
+            '',
+            `Attached to ${attached != null ? `${attached.title ? `${attached.title} — ` : ''}\`${attached.url}\`` : 'no page'} on ${describeCdpTarget(cdp)}.`,
             '',
             ...(checkpointNote ? [checkpointNote, ''] : []),
             workers.length > 0
@@ -198,7 +207,11 @@ export function registerCapture(server: McpServer): void {
           ].join('\n'),
         );
       } catch (err) {
-        return errorResult(err);
+        return errorResult(
+          new Error(
+            `${err instanceof Error ? err.message : String(err)} — ${describeCdpTarget(cdp)}`,
+          ),
+        );
       }
     },
   );

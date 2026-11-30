@@ -510,10 +510,31 @@ export function abArmCuts(ab: unknown): number[] {
   return ends.slice(0, -1);
 }
 
+let lastRunJson: string | null = null;
+
+/** The run.json this server read most recently, for defaults from the round. */
+export function lastRunJsonRead(): string | null {
+  return lastRunJson;
+}
+
+/**
+ * Record a round's run.json (`runDir` or the file itself) as the one this
+ * server read last, when it exists. Every call given a `run_dir` or `round`
+ * records it, whether its tool reads the file through
+ * {@link loadRunManifest} or on its own.
+ */
+export function noteRunJsonRead(runDir: string): void {
+  const file = runDir.endsWith('.json')
+    ? runDir
+    : path.join(runDir, 'run.json');
+  if (fs.existsSync(file)) lastRunJson = path.resolve(file);
+}
+
 export function loadRunManifest(runDir: string): RunManifest {
   const file = runDir.endsWith('.json')
     ? runDir
     : path.join(runDir, 'run.json');
+  noteRunJsonRead(file);
   if (!fs.existsSync(file)) {
     throw new Error(
       `no run.json at ${file}. Pass the hunt's output directory (the one holding run.json and snapshots/), or supply paths + cycles_per_rung by hand.`,

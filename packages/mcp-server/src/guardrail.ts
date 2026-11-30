@@ -52,6 +52,8 @@ import {errorResult, toolResult} from './utils.js';
 import {markdownToJson, terseText} from './terse-output.js';
 import {getRegisteredTool, recordToolHandler} from './tool-registry.js';
 import {translateAliases} from './param-aliases.js';
+import {noteRunJsonRead} from './run-manifest.js';
+import {resolveRoundDir} from './round-index.js';
 import {
   invalidParamMessage,
   invalidParams,
@@ -489,6 +491,24 @@ export function withRungLine<T>(result: T, parsed: number, cached: number): T {
   };
 }
 
+/**
+ * A call naming a round (`run_dir`, or `round`) records its run.json as the
+ * one read last, so a later live tool attaches to that round's browser.
+ */
+export function noteRoundRead(params: unknown): void {
+  if (params == null || typeof params !== 'object') return;
+  const p = params as {run_dir?: unknown; round?: unknown};
+  for (const ref of [p.run_dir, p.round]) {
+    if (typeof ref !== 'string' || ref === '') continue;
+    try {
+      noteRunJsonRead(resolveRoundDir(ref));
+    } catch {
+      // The tool reports a round it cannot find.
+    }
+    return;
+  }
+}
+
 export function installAnalysisGuardrail(server: McpServer): void {
   startStallWatch();
   installUnknownParamRejection(server);
@@ -550,6 +570,7 @@ export function installAnalysisGuardrail(server: McpServer): void {
         // The SDK calls handler(args, extra) for schema tools, handler(extra)
         // otherwise. Read an optional per-call timeout_ms off the params.
         const params = hArgs[0];
+        noteRoundRead(params);
         const override =
           params && typeof params === 'object' && 'timeout_ms' in params
             ? (params as {timeout_ms?: unknown}).timeout_ms

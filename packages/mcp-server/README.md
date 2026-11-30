@@ -196,7 +196,7 @@ Every tool declares MCP annotations (`readOnlyHint`, `destructiveHint`, `idempot
 
 | Tool | Side effect |
 | --- | --- |
-| `memlab_capture` | Connects to a running Chrome on its remote-debugging port (default 9222), and writes snapshots to `out_dir` |
+| `memlab_capture` | Connects to a running Chrome on its remote-debugging port (`port`, else `MEMLAB_CDP_PORT`, else the round's run.json `config.cdp_port`, else 9222), and writes snapshots to `out_dir` |
 | `memlab_prune_run` | Gzips a round's snapshot files in place (`mode: "compress"`), or **deletes** them (`mode: "delete"`). The default, `dry_run`, touches nothing |
 | `memlab_anonymize_snapshot` | Writes a rewritten snapshot to `output_path` (nothing with `audit_only: true`) |
 | `memlab_analysis_battery` | Writes per-tool reports to `out_dir` (default `<run_dir>/analysis`), and `battery.done.json` with each step's time, output size and status (`timings`) |
@@ -266,7 +266,7 @@ Both `.heapsnapshot` files and `.heaptimeline` files (snapshots recorded with al
 
 ### Live page and workers (`memlab_capture`)
 
-Start Chrome with `--remote-debugging-port=9222 --user-data-dir=<temp dir>` (Chrome 136 and later ignore the port flag on the default profile), then call `memlab_capture` with an `out_dir`. It snapshots the page and its dedicated workers, which a page snapshot never contains. Load the resulting files with `memlab_load_snapshot`, or compare them with `memlab_realm_summary`.
+Start Chrome with `--remote-debugging-port=9222 --user-data-dir=<temp dir>` (Chrome 136 and later ignore the port flag on the default profile), then call `memlab_capture` with an `out_dir`. It snapshots the page and its dedicated workers, which a page snapshot never contains. Load the resulting files with `memlab_load_snapshot`, or compare them with `memlab_realm_summary`. `memlab_capture` and `memlab_live_eval` take the port from `port`, else `MEMLAB_CDP_PORT`, else the CDP port a leak-hunt round's run.json records (`run_dir`, the run the server read last, or the active snapshot's round), else 9222, and each reply names the page it attached to and where the port came from.
 
 `memlab_live_eval({code, url_filter})` evaluates one expression in the same page and returns its JSON value, to check a hypothesis against the running app (is a global defined, how long is a queue now). It refuses expressions V8 cannot prove side-effect free unless `allow_side_effects` is set, and stops at `timeout_s` (default 10).
 
@@ -658,6 +658,7 @@ The server keeps a few small files so that work survives a restart:
 | --- | --- |
 | `NODE_OPTIONS` | Set `--max-old-space-size` here when running `dist/index.js` directly; `memlab-mcp` keeps it instead of sizing the heap itself |
 | `MEMLAB_MAX_OLD_SPACE_MB` | Server heap in MB when launched by `memlab-mcp` or `memlab-cli` (minimum 512; default scales with RAM) |
+| `MEMLAB_CDP_PORT` | Chrome remote-debugging port for `memlab_capture` and `memlab_live_eval` when the call passes no `port` (before the round's run.json `config.cdp_port` and 9222) |
 | `MEMLAB_MAX_FILE_SIZE_MB` | Per-file size limit for every call, in MB, instead of the default (900 MB or a quarter of the server heap); a call's `max_file_size_mb` still wins |
 | `MEMLAB_NO_APP_PRIORS` | `1` turns off heuristics written for one app family's naming conventions (the `fn.$$cache` memo-cache family, app-named dev and debug modules), leaving only rules that hold for any V8 heap. For measuring how much a result depends on them; `memlab_load_snapshot` says when they are off |
 | `MEMLAB_ANALYSIS_TIMEOUT_MS` | Default per-call wall-clock budget (default 90000, or 9 µs per node of the snapshot the call walks when larger; `<= 0` disables it) |

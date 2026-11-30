@@ -44,6 +44,14 @@ expression in the page and returns its value as JSON. It refuses any
 expression that V8 can't prove is free of side effects, unless
 `allow_side_effects` is set, and stops after `timeout_s` seconds.
 
+Both tools attach to the browser on `port`. Without one they use
+`MEMLAB_CDP_PORT`, then the CDP port a leak-hunt round's `run.json` records
+(`config.cdp_port`, from the `run_dir` passed, the run the server read last,
+or the active snapshot's round), and only then 9222, which is often some
+other Chrome. That round's `url_filter` applies too, when the caller passed
+none. Every reply names the page it attached to and where the port came
+from, for example `on port 9444 (from r12/run.json)`.
+
 ## From Node.js
 
 ```js
