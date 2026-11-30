@@ -27,13 +27,20 @@ import path from 'path';
  * server. A run that exits
  * non-zero is retried after each delay of `MEMLAB_RECORD_UPLOAD_BACKOFF_MS`
  * (comma-separated, default 1, 5 and 15 minutes), then left until the next
- * record. An upload still owed or in flight when the server exits (SIGTERM,
- * SIGINT, stdin closed, or an empty event loop) is attempted once more,
- * detached.
+ * record. A run still going after `MEMLAB_RECORD_UPLOAD_TIMEOUT_MS` (default
+ * 15 minutes) is stopped (SIGTERM to its process group, SIGKILL 10 s later)
+ * and counts as failed once the group is gone, so one hung upload cannot
+ * block every later one and none runs beside it. An
+ * upload still owed or in flight when the server exits (SIGTERM, SIGINT,
+ * stdin closed, or an empty event loop) is attempted once more, detached,
+ * after the one in flight ends or reaches that limit.
  */
 
 const DEFAULT_DEBOUNCE_MS = 30_000;
 const DEFAULT_BACKOFF_MS = [60_000, 300_000, 900_000];
+const DEFAULT_TIMEOUT_MS = 900_000;
+const KILL_GRACE_MS = 10_000;
+let killGraceMs = KILL_GRACE_MS;
 
 export interface RecordUploadState {
   command: string;
@@ -61,6 +68,8 @@ let finalSent = false;
 /** When the first report still waiting on the debounce was written. */
 let pendingSince: number | null = null;
 let current: ReturnType<typeof spawn> | null = null;
+/** When the run in flight started. */
+let currentSince: number | null = null;
 
 const UPLOADER_BIN = 'meta';
 
@@ -122,6 +131,30 @@ function backoffMs(): number[] {
     : DEFAULT_BACKOFF_MS;
 }
 
+function timeoutMs(): number {
+  const n = Number(process.env.MEMLAB_RECORD_UPLOAD_TIMEOUT_MS);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_TIMEOUT_MS;
+}
+
+function killGroup(pid: number | undefined, signal: NodeJS.Signals): void {
+  if (pid == null) return;
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    // Already gone.
+  }
+}
+
+function groupAlive(pid: number | undefined): boolean {
+  if (pid == null) return false;
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function arm(delay: number): void {
   if (timer != null) clearTimeout(timer);
   nextAt = Date.now() + delay;
@@ -169,12 +202,35 @@ function fire(): void {
     return;
   }
   current = child;
+  currentSince = Date.now();
   let settled = false;
+  let timedOut = false;
+  const limit = timeoutMs();
+  const timeoutError = `timed out after ${inMinutes(limit)}`;
+  // The run stays in flight until its whole process group is gone, so no
+  // other run, the final attempt included, starts beside it.
+  const watchdog = setTimeout(() => {
+    timedOut = true;
+    killGroup(child.pid, 'SIGTERM');
+    const termAt = Date.now();
+    const poll = setInterval(() => {
+      const late = Date.now() - termAt >= killGraceMs;
+      if (late) killGroup(child.pid, 'SIGKILL');
+      if (late || !groupAlive(child.pid)) {
+        clearInterval(poll);
+        done(null, timeoutError);
+      }
+    }, 50);
+    poll.unref();
+  }, limit);
+  watchdog.unref();
   const done = (exit: number | null, error: string | null): void => {
     if (settled) return;
     settled = true;
+    clearTimeout(watchdog);
     running = false;
     current = null;
+    currentSince = null;
     last = {at: Date.now(), exit, error};
     if (exit === 0 && error == null) {
       retries = 0;
@@ -188,9 +244,9 @@ function fire(): void {
     failed();
   };
   child.once('error', err => done(null, err.message));
-  child.once('exit', (code, signal) =>
-    done(code, signal != null ? `killed by ${signal}` : null),
-  );
+  child.once('exit', (code, signal) => {
+    if (!timedOut) done(code, signal != null ? `killed by ${signal}` : null);
+  });
 }
 
 function failed(): void {
@@ -227,11 +283,19 @@ function finalAttempt(): void {
   pendingSince = null;
   rerun = false;
   runs++;
-  // One run at a time: after the one in flight, not beside it.
+  // One run at a time: after the one in flight's process group is gone, not
+  // beside it, and not past its time limit plus the kill grace.
   const pid = running ? current?.pid : undefined;
+  const left = Math.max(
+    0,
+    Math.ceil(((currentSince ?? Date.now()) + timeoutMs() - Date.now()) / 1000),
+  );
+  const grace = Math.ceil(killGraceMs / 1000);
+  const waitGroup = (secs: number) =>
+    `n=0; while kill -0 -- -${pid} 2>/dev/null && [ "$n" -lt ${secs} ]; do sleep 1; n=$((n + 1)); done`;
   const child = launch(
     pid != null
-      ? `while kill -0 ${pid} 2>/dev/null; do sleep 1; done; ${cmd}`
+      ? `${waitGroup(left)}; kill -s TERM -- -${pid} 2>/dev/null; ${waitGroup(grace)}; kill -s KILL -- -${pid} 2>/dev/null; ${cmd}`
       : cmd,
   );
   // An asynchronous spawn failure must not turn a clean exit into a crash.
@@ -327,7 +391,10 @@ export function recordUploadLine(
 }
 
 /** For tests: forget all state and cancel a pending run. */
-export function resetRecordUploadForTests(): void {
+export function resetRecordUploadForTests(
+  opts: {killGraceMs?: number} = {},
+): void {
+  killGraceMs = opts.killGraceMs ?? KILL_GRACE_MS;
   uploaderCache = null;
   if (timer != null) clearTimeout(timer);
   timer = null;
@@ -336,6 +403,7 @@ export function resetRecordUploadForTests(): void {
   rerun = false;
   pendingSince = null;
   current = null;
+  currentSince = null;
   runs = 0;
   retries = 0;
   gaveUp = false;

@@ -43,6 +43,7 @@ const ENV = [
   'MEMLAB_RECORD_UPLOAD_CMD',
   'MEMLAB_RECORD_UPLOAD_DEBOUNCE_MS',
   'MEMLAB_RECORD_UPLOAD_BACKOFF_MS',
+  'MEMLAB_RECORD_UPLOAD_TIMEOUT_MS',
   'MEMLAB_RECORDS_DIR',
   'MEMLAB_UPLOAD_RUNS',
   'PATH',
@@ -164,6 +165,46 @@ test('a report written while a run is in flight gets its own run afterwards', as
   assert.equal(recordUploadState().runs, 2);
 });
 
+test('a run past its time limit is stopped and counts as failed, so later reports upload', async () => {
+  process.env.MEMLAB_RECORD_UPLOAD_CMD = `echo start >> ${quote(calls)}; sleep 5; echo end >> ${quote(calls)}`;
+  process.env.MEMLAB_RECORD_UPLOAD_TIMEOUT_MS = '200';
+  process.env.MEMLAB_RECORD_UPLOAD_BACKOFF_MS = '600000';
+  noteRecord('memlab_leak_report', 'leak_report', {});
+  assert.ok(
+    await waitFor(() =>
+      /timed out/.test(recordUploadState().last?.error ?? ''),
+    ),
+  );
+  assert.equal(recordUploadState().running, false);
+  assert.match(recordUploadLine(), /failed: timed out after 0 s/);
+  await sleep(300);
+  assert.deepEqual(lines(), ['start'], 'the hung run was killed');
+  process.env.MEMLAB_RECORD_UPLOAD_CMD = `echo x >> ${quote(calls)}`;
+  noteRecord('memlab_leak_report', 'leak_report', {});
+  assert.ok(await waitFor(() => lines().length === 2));
+  assert.ok(await waitFor(() => recordUploadState().last?.exit === 0));
+});
+
+test('a timed-out run that ignores SIGTERM stays in flight until its group is killed', async () => {
+  resetRecordUploadForTests({killGraceMs: 1500});
+  process.env.MEMLAB_RECORD_UPLOAD_DEBOUNCE_MS = '30';
+  process.env.MEMLAB_RECORD_UPLOAD_CMD = `trap '' TERM; echo start >> ${quote(calls)}; sleep 5; echo end >> ${quote(calls)}`;
+  process.env.MEMLAB_RECORD_UPLOAD_TIMEOUT_MS = '200';
+  process.env.MEMLAB_RECORD_UPLOAD_BACKOFF_MS = '600000';
+  noteRecord('memlab_leak_report', 'leak_report', {});
+  assert.ok(await waitFor(() => lines().length === 1));
+  await sleep(700);
+  assert.equal(recordUploadState().running, true, 'released before the kill');
+  process.env.MEMLAB_RECORD_UPLOAD_CMD = `echo again >> ${quote(calls)}`;
+  noteRecord('memlab_leak_report', 'leak_report', {});
+  await sleep(100);
+  assert.deepEqual(lines(), ['start'], 'a second run started beside it');
+  assert.ok(await waitFor(() => lines().length === 2, 3000), lines().join());
+  assert.deepEqual(lines(), ['start', 'again']);
+  await sleep(200);
+  assert.ok(!lines().includes('end'), 'the hung run was not killed');
+});
+
 test('a steady stream of reports still runs within 5 debounce windows', async () => {
   const end = Date.now() + 300;
   while (Date.now() < end && lines().length === 0) {
@@ -213,6 +254,58 @@ test('a run in flight at shutdown gets one more run after it, so a late failure 
   await new Promise(resolve => proc.on('exit', resolve));
   assert.ok(await waitFor(() => lines().length === 4, 5000), lines().join());
   assert.deepEqual(lines(), ['start', 'end', 'start', 'end']);
+});
+
+test('the final attempt stops a hung run at its time limit instead of waiting forever', async () => {
+  const hung = path.join(tmp, 'hung-once');
+  const script = `
+    const {noteRecord} = await import(${JSON.stringify(pathToFileURL(path.join(dist, 'session-record.js')).href)});
+    const {recordUploadState} = await import(${JSON.stringify(pathToFileURL(path.join(dist, 'record-upload.js')).href)});
+    noteRecord('memlab_leak_report', 'leak_report', {});
+    while (!recordUploadState().running) await new Promise(r => setTimeout(r, 5));
+  `;
+  const proc = spawn(process.execPath, ['--input-type=module', '-e', script], {
+    env: {
+      ...process.env,
+      MEMLAB_RECORD_UPLOAD_DEBOUNCE_MS: '0',
+      MEMLAB_RECORD_UPLOAD_TIMEOUT_MS: '1000',
+      // Only the first run hangs, so nothing writes after this test.
+      MEMLAB_RECORD_UPLOAD_CMD: `if [ -e ${quote(hung)} ]; then echo again >> ${quote(calls)}; else touch ${quote(hung)}; echo start >> ${quote(calls)}; sleep 4; echo end >> ${quote(calls)}; fi`,
+    },
+    stdio: ['pipe', 'ignore', 'inherit'],
+  });
+  await new Promise(resolve => proc.on('exit', resolve));
+  assert.ok(await waitFor(() => lines().length === 2, 3500), lines().join());
+  assert.deepEqual(lines(), ['start', 'again']);
+  await sleep(3500);
+  assert.deepEqual(lines(), ['start', 'again'], 'the hung run was stopped');
+});
+
+test('the final attempt kills a hung run that ignores SIGTERM before it uploads', async () => {
+  const hung = path.join(tmp, 'hung-term-once');
+  const script = `
+    const {noteRecord} = await import(${JSON.stringify(pathToFileURL(path.join(dist, 'session-record.js')).href)});
+    const {recordUploadState, resetRecordUploadForTests} = await import(${JSON.stringify(pathToFileURL(path.join(dist, 'record-upload.js')).href)});
+    resetRecordUploadForTests({killGraceMs: 2000});
+    noteRecord('memlab_leak_report', 'leak_report', {});
+    while (!recordUploadState().running) await new Promise(r => setTimeout(r, 5));
+  `;
+  const proc = spawn(process.execPath, ['--input-type=module', '-e', script], {
+    env: {
+      ...process.env,
+      MEMLAB_RECORD_UPLOAD_DEBOUNCE_MS: '0',
+      MEMLAB_RECORD_UPLOAD_TIMEOUT_MS: '1000',
+      MEMLAB_RECORD_UPLOAD_CMD: `if [ -e ${quote(hung)} ]; then echo again >> ${quote(calls)}; else touch ${quote(hung)}; trap '' TERM; echo start >> ${quote(calls)}; sleep 6; echo end >> ${quote(calls)}; fi`,
+    },
+    stdio: ['pipe', 'ignore', 'inherit'],
+  });
+  await new Promise(resolve => proc.on('exit', resolve));
+  await sleep(1800);
+  assert.deepEqual(lines(), ['start'], 'the final upload ran beside the run');
+  assert.ok(await waitFor(() => lines().length === 2, 4000), lines().join());
+  assert.deepEqual(lines(), ['start', 'again']);
+  await sleep(3500);
+  assert.deepEqual(lines(), ['start', 'again'], 'the hung run was not killed');
 });
 
 test('a final attempt whose spawn fails asynchronously does not crash the exit', async () => {
