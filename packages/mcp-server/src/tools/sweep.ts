@@ -52,7 +52,7 @@ import {
   formatSplit,
   splitOf,
 } from './collection-census.js';
-import {loadSnapshotByPath, productionReach} from './explain-delta.js';
+import {activateSnapshotByPath, productionReach} from './explain-delta.js';
 import {
   type BufferProbe,
   loadBufferProbes,
@@ -794,7 +794,7 @@ export function registerSweep(server: McpServer): void {
           const {rungs: resolved, largestMB: mb} = resolveRungs(paths);
           largestMB = mb;
           const last = resolved[resolved.length - 1];
-          const handle = await loadSnapshotByPath(last.localPath);
+          const handle = await activateSnapshotByPath(last.localPath);
           if (handle == null) {
             return errorResult(`Could not load ${last.localPath}.`);
           }

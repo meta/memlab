@@ -27,7 +27,7 @@ import {
   stratifyNodes,
   toolResult,
 } from '../utils.js';
-import {loadSnapshotByPath} from './explain-delta.js';
+import {activateSnapshotByPath} from './explain-delta.js';
 import {
   auditFields,
   classifyValue,
@@ -723,7 +723,7 @@ export function registerFinishedState(server: McpServer): void {
         if (paths != null && paths.length > 0) {
           const {rungs} = resolveRungs(paths);
           const last = rungs[rungs.length - 1];
-          if ((await loadSnapshotByPath(last.localPath)) == null) {
+          if ((await activateSnapshotByPath(last.localPath)) == null) {
             return errorResult(`Could not load ${last.localPath}.`);
           }
           if (rungs.length > 1) earlier = rungs[0].localPath;

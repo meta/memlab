@@ -1560,6 +1560,30 @@ await shapeCheck(
 );
 
 await shapeCheck(
+  'finished_state and diagnostic_buffers: `paths` makes the last rung active when it is in the rung cache',
+  async () => {
+    const dir = path.join(tmp, 'cached-rungs');
+    fs.mkdirSync(dir, {recursive: true});
+    const paths = [nodeSnapshot, nodeSnapshotLater].map((f, i) => {
+      const p = path.join(dir, `cached_${i}.heapsnapshot`);
+      fs.copyFileSync(f, p);
+      return p;
+    });
+    for (const tool of ['memlab_finished_state', 'memlab_diagnostic_buffers']) {
+      await call('memlab_load_snapshot', {file_path: nodeSnapshot});
+      const {text: walk} = await call('memlab_bound_functions', {paths});
+      assert(/_rungs: 0 cached \/ 2 parsed/.test(walk), walk.slice(-300));
+      await call(tool, {paths});
+      const {text} = await call('memlab_snapshots', {});
+      assert(
+        /^→ \S+ — cached_1\.heapsnapshot,/m.test(text),
+        `${tool}: the last of \`paths\` is not active: ${text}`,
+      );
+    }
+  },
+);
+
+await shapeCheck(
   'find_nodes_by_class: deep pages continue the shallow order exactly',
   async () => {
     const ids = text => (text.match(/IDs: (.*)/)?.[1] ?? '').split(', ');

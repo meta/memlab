@@ -19,6 +19,7 @@ import {
   findResidentByPath,
   handlesSharingBasename,
   resolveHandle,
+  setCurrentSnapshot,
 } from '../heap-state.js';
 import {sizeInput, withSizeHint} from '../byte-size.js';
 import {getRegisteredTool} from '../tool-registry.js';
@@ -167,6 +168,19 @@ export async function loadSnapshotByPath(
     return null;
   }
   return findResidentByPath(filePath)?.handle ?? null;
+}
+
+/**
+ * `loadSnapshotByPath`, and the snapshot becomes the active one, as a load
+ * makes it. A rung already in the session rung cache is found without a load,
+ * and is not active until switched to.
+ */
+export async function activateSnapshotByPath(
+  filePath: string,
+): Promise<string | null> {
+  const handle = await loadSnapshotByPath(filePath);
+  if (handle != null) setCurrentSnapshot(handle);
+  return handle;
 }
 
 export function registerExplainDelta(server: McpServer): void {

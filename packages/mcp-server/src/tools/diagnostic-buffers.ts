@@ -26,7 +26,7 @@ import {
   toolResult,
 } from '../utils.js';
 import {countEntries} from './collection-trend.js';
-import {loadSnapshotByPath} from './explain-delta.js';
+import {activateSnapshotByPath} from './explain-delta.js';
 import {arrayElements} from './framework-buffers.js';
 
 /**
@@ -643,7 +643,7 @@ export function registerDiagnosticBuffers(server: McpServer): void {
         if (paths != null && paths.length > 0) {
           const {rungs} = resolveRungs(paths);
           const last = rungs[rungs.length - 1];
-          if ((await loadSnapshotByPath(last.localPath)) == null) {
+          if ((await activateSnapshotByPath(last.localPath)) == null) {
             return errorResult(`Could not load ${last.localPath}.`);
           }
           for (const r of rungs.slice(0, -1)) {
