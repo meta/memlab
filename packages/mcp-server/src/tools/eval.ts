@@ -844,6 +844,10 @@ const HELPER_SYNONYMS: Record<string, string> = {
   path: 'pathAll',
   derefAll: 'pathAll',
   holders: 'byEdgeName',
+  sessionSet: 'save',
+  sessionGet: 'load',
+  nodesByIds: 'byIds',
+  fromIds: 'byIds',
   edgeTargets: 'targets',
   mapSize: 'arrayLen',
   sizeOf: 'arrayLen',
@@ -1603,6 +1607,7 @@ const HELPER_NAMES = [
   'byContextSlot',
   'byContextVar',
   'byEdgeName',
+  'byIds',
   'byReferrerEdge',
   'byShape',
   'byStableKey',
@@ -2126,7 +2131,7 @@ export function registerEval(server: McpServer): void {
             'owner(idOrNode, {maxHops?})->{id,name,type,hops,selfSize,named}|null, ' +
             'histogram(ids, keyFn(node, id), {limit?})->[{key,count}], ' +
             'pathBetween(fromId, toId, {maxNodes?})->{found,exhausted,path[]}, ' +
-            'save(name, value) / load(name, {allowCrossSnapshot?}) / listSaved() (SESSION-scoped, survives loading another snapshot) }), ' +
+            'save(name, value) / load(name, {allowCrossSnapshot?}) / listSaved() (SESSION-scoped, survives loading another snapshot), byIds(idsOrSavedName)->nodes[] (`.missing` counts ids that resolve to nothing) }), ' +
             'and standard JS built-ins. ' +
             'NOTE: `helpers.byClass()` returns IDS, and every one resolves through `snapshot.getNodeById()`, natives included (an id the snapshot index misses is resolved from the class index, and the footer counts them). `helpers.nodesByClass(name)` / `helpers.iterByClass(name)` return the node objects directly. `helpers.props()` on an unresolvable node returns `{__unavailable: true}` rather than `{}`, so "no properties" and "could not read properties" are distinguishable. ' +
             'NOTE: `node.retainedSize` / `node.retained_size` inside eval are read by id through helpers.retainedSize (read straight off a node they could come back ~0); for a total over many nodes use helpers.aggregateRetained, since per-node sizes overlap. `node.self_size` is reliable. ' +
@@ -2165,7 +2170,7 @@ export function registerEval(server: McpServer): void {
         .regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
         .optional()
         .describe(
-          'Save this call\'s `result` under a name, reusable in later calls via `helpers.load("<name>")`. Lets a multi-step investigation keep intermediate sets (candidate ids, per-id measurements) SERVER-SIDE instead of round-tripping them through the transcript. Save plain data (ids, counts, strings) — not node objects. Scoped to the current snapshot and dropped when it is unloaded.',
+          'Save this call\'s `result` under a name, reusable in later calls via `helpers.load("<name>")`. Lets a multi-step investigation keep intermediate sets (candidate ids, per-id measurements) SERVER-SIDE instead of round-tripping them through the transcript. Save plain data (ids, counts, strings) — not node objects. Kept for the session, with the snapshot it was saved against: `helpers.load` refuses it on another snapshot unless `{allowCrossSnapshot: true}`, and `restrict_to_ids` / `helpers.byIds` take the name on the same snapshot.',
         ),
       dry_run: z
         .boolean()
@@ -2215,10 +2220,10 @@ export function registerEval(server: McpServer): void {
           'For mode:"describe_env" only — return just the section(s) whose heading matches this text (case-insensitive substring), e.g. "collection", "populations", "traversal", "IHeapNode". The calling conventions and the section list are always included. The full document is ~10 KB of tokens and is usually read to write one eval.',
         ),
       restrict_to_ids: z
-        .array(z.number())
+        .union([z.array(z.number()), z.string()])
         .optional()
         .describe(
-          'Restrict `snapshot.nodes.forEach` to these node ids, so the SAME code runs over a candidate set instead of the whole graph. This is how a `sample`-based triage pass is promoted to an exact answer without paying for a second blind full walk: run `sample: 200` with `save_as: "candidates"` collecting ids, then re-run with `restrict_to_ids: helpers.load("candidates")` and `sample: 1`. Filtering happens inside the walk, so `nodes_visited` reports the real work.',
+          'Restrict `snapshot.nodes.forEach` to these node ids, or to the ids of a saved result named by a string, so the SAME code runs over a candidate set instead of the whole graph. This is how a `sample`-based triage pass is promoted to an exact answer without paying for a second blind full walk: run `sample: 200` with `save_as: "candidates"` collecting ids, then re-run with `restrict_to_ids: "candidates"` and `sample: 1`. A saved name must hold ids (or objects with an `id`) saved against the active snapshot. Filtering happens inside the walk, so `nodes_visited` reports the real work.',
         ),
       async: z
         .boolean()
@@ -2642,8 +2647,8 @@ export async function runEval({
   max_nodes?: number;
   /** Visit every Nth node in a full-heap walk. 1/undefined = every node. */
   sample?: number;
-  /** Restrict `snapshot.nodes.forEach` to these node ids. */
-  restrict_to_ids?: number[];
+  /** Restrict `snapshot.nodes.forEach` to these node ids, or a saved result's. */
+  restrict_to_ids?: number[] | string;
   dry_run?: boolean;
   /** Run even when `lintRefusals` objects. */
   skip_lint?: boolean;
@@ -2712,7 +2717,7 @@ export async function runEval({
     sampleEvery: sample != null && sample > 1 ? Math.floor(sample) : 1,
     seen: 0,
     restrictTo:
-      restrict_to_ids != null && restrict_to_ids.length > 0
+      Array.isArray(restrict_to_ids) && restrict_to_ids.length > 0
         ? new Set(restrict_to_ids)
         : undefined,
   };
@@ -2757,6 +2762,13 @@ export async function runEval({
     const light = isLightSnapshot();
     const snapshot = getSnapshot({allowLight: true});
     const currentHandle = getCurrentHandle() ?? '(none)';
+    if (typeof restrict_to_ids === 'string') {
+      const saved = savedIds(restrict_to_ids, currentHandle);
+      if ('error' in saved) {
+        return errorResult(new Error(`restrict_to_ids: ${saved.error}`));
+      }
+      budget.restrictTo = new Set(saved.ids);
+    }
 
     if (light) {
       // The PRELUDE is executable source too. Checking only `code` let a
@@ -5958,6 +5970,35 @@ export async function runEval({
       }
       return entry.value;
     };
+    // Nodes for an id list or a saved name. The ids, not the nodes, are what
+    // gets saved, so a saved set never pins a snapshot.
+    const byIds = (idsOrName: unknown): unknown[] => {
+      let ids: unknown[];
+      if (typeof idsOrName === 'string') {
+        const saved = savedIds(idsOrName, currentHandle);
+        if ('error' in saved) throw new Error(saved.error);
+        ids = saved.ids;
+      } else if (
+        Array.isArray(idsOrName) ||
+        Object.prototype.toString.call(idsOrName) === '[object Set]'
+      ) {
+        ids = [...(idsOrName as Iterable<unknown>)];
+      } else {
+        throw new Error(
+          'helpers.byIds takes an array of node ids or the name of a saved result.',
+        );
+      }
+      const out: unknown[] = [];
+      let missing = 0;
+      for (const x of ids) {
+        const id = typeof x === 'number' ? x : toNodeId(x as NodeRef);
+        const n = typeof id === 'number' ? nodeByIdOrStray(snapshot, id) : null;
+        if (n != null) out.push(wrapNode(n));
+        else missing++;
+      }
+      Object.defineProperty(out, 'missing', {value: missing});
+      return out;
+    };
     // Cross-SESSION persistence. `save`/`load` above are scoped to the current
     // snapshot and dropped when it is unloaded, which is right for an id list
     // (ids are per-capture) and wrong for a derived fact — a decoded cap, a
@@ -6336,6 +6377,7 @@ export async function runEval({
       save,
       load,
       listSaved,
+      byIds,
       remember,
       recall,
       defineFn,
@@ -6851,6 +6893,57 @@ const VALIDATE_WITHOUT_LOADING =
   'would do before doing it. `mode: "describe_env"` lists every helper and its ' +
   'signature.';
 
+/**
+ * The node ids in a saved result (`save_as` / `helpers.save`): an array of
+ * ids, or of objects with a numeric `id`. Refused when the name is unknown,
+ * when it was saved against another snapshot (ids are per capture), or when
+ * it holds no ids.
+ */
+export function savedIds(
+  name: string,
+  currentHandle: string,
+): {ids: number[]} | {error: string} {
+  const entry = getSavedResult(name);
+  if (entry == null) {
+    return {
+      error: `No saved result named "${name}". Saved names: ${savedNames().join(', ') || '(none)'}.`,
+    };
+  }
+  if (entry.handle !== currentHandle) {
+    return {
+      error: `"${name}" was saved against snapshot "${entry.handle}" and the current snapshot is "${currentHandle}"; node ids are per capture, so its ids do not name the same objects here.`,
+    };
+  }
+  const v = entry.value;
+  // A Set made in the sandbox is from another realm, so not `instanceof Set`.
+  const isSet = Object.prototype.toString.call(v) === '[object Set]';
+  const list: unknown[] = Array.isArray(v)
+    ? v
+    : isSet
+      ? [...(v as Set<unknown>)]
+      : [];
+  const ids = list
+    .map(x =>
+      typeof x === 'number'
+        ? x
+        : x != null && typeof (x as {id?: unknown}).id === 'number'
+          ? (x as {id: number}).id
+          : null,
+    )
+    .filter((x): x is number => x != null && Number.isInteger(x));
+  if (ids.length === 0 && list.length > 0) {
+    return {
+      error: `"${name}" holds no node ids (an array of ids, or of objects with an \`id\`).`,
+    };
+  }
+  if (!Array.isArray(v) && !isSet) {
+    return {
+      error: `"${name}" is not a list of node ids (it is ${v === null ? 'null' : typeof v}).`,
+    };
+  }
+  return {ids};
+}
+
 function savedNames(): string[] {
   return listSavedResults()
     .map(r => r.name)
@@ -7205,6 +7298,7 @@ function describeEnv(section?: string): string {
  * objects. Every other value is named as it is.
  */
 export const HELPER_RETURNS: Readonly<Record<string, string>> = {
+  byIds: 'nodes[]',
   byClass: 'ids[]',
   byTypename: 'ids[]',
   byShape: 'ids[]',
@@ -7437,7 +7531,8 @@ function describeEnvLines(): string[] {
     '- `helpers.save(name, value) -> value` — save mid-script (returns the value, so it composes inline).',
     '- `helpers.load(name) -> value` — read a saved set back in a later call. Throws with the list of known names if it does not exist.',
     '- `helpers.listSaved() -> names[]`, or call the tool with `mode:"list_saved"` for names + shapes.',
-    'Save plain data (ids, counts, strings) — NOT node objects or proxies. Sets are scoped to the current snapshot and dropped when it is unloaded, so a saved id list can never be read against the wrong snapshot.',
+    '- `helpers.byIds(idsOrSavedName) -> nodes[]` — the nodes for an id list or a saved name (ids that resolve to nothing are skipped; `.missing` counts them). `restrict_to_ids: "<name>"` (tool parameter) limits the node walk to a saved id list.',
+    'Save plain data (ids, counts, strings) — NOT node objects or proxies. Sets last for the session and record the snapshot they were saved against; reading one on another snapshot is refused unless `{allowCrossSnapshot: true}`, so a saved id list is not silently read against the wrong capture.',
     'Typical shape: call 1 `save_as:"candidates"` builds the id list; call 2 does `const ids = helpers.load("candidates");` and measures them; call 3 traces only the survivors.',
     '',
     '## Traversal budget',

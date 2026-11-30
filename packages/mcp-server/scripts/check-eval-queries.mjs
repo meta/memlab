@@ -38,8 +38,12 @@ const {
   jsonSafeResult,
   implausibleByteFields,
   SANDBOX_JSON,
+  savedIds,
   shrinkResult,
 } = await import(pathToFileURL(built).href);
+const {setSavedResult} = await import(
+  pathToFileURL(path.join(here, '..', 'dist', 'heap-state.js')).href
+);
 const {spillResult} = await import(
   pathToFileURL(path.join(here, '..', 'dist', 'result-spill.js')).href
 );
@@ -391,4 +395,17 @@ test('spillResult writes the whole value under MEMLAB_STATE_DIR/results', () => 
     else process.env.MEMLAB_STATE_DIR = prev;
     fs.rmSync(dir, {recursive: true, force: true});
   }
+});
+
+test('savedIds: ids or {id} rows saved on this snapshot; anything else says why', () => {
+  setSavedResult('mixedIds', [1, {id: 2, name: 'x'}, 'skip', 3.5], 'h1');
+  assert.deepEqual(savedIds('mixedIds', 'h1'), {ids: [1, 2]});
+  assert.match(savedIds('mixedIds', 'h2').error, /saved against snapshot "h1"/);
+  assert.match(savedIds('nope', 'h1').error, /No saved result named "nope"/);
+  setSavedResult('counts', {a: 1}, 'h1');
+  assert.match(savedIds('counts', 'h1').error, /not a list of node ids/);
+  setSavedResult('words', ['a', 'b'], 'h1');
+  assert.match(savedIds('words', 'h1').error, /holds no node ids/);
+  setSavedResult('idSet', new Set([7, 8]), 'h1');
+  assert.deepEqual(savedIds('idSet', 'h1'), {ids: [7, 8]});
 });

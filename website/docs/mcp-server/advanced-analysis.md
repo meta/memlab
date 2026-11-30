@@ -121,6 +121,11 @@ it.
   its path, so you read the rest from the file instead of running the program
   again. `memlab_eval_across` does the same per rung, with the 8 KB shared
   between the rungs (at least 2 KB each).
+- `save_as: "name"` keeps a result for later calls in the session.
+  `helpers.load("name")` reads it back; for a saved list of node ids,
+  `restrict_to_ids: "name"` runs the next program's node walk over those
+  nodes only, and `helpers.byIds("name")` returns the nodes. Ids are per
+  snapshot, so a list saved against another snapshot is refused.
 - To ask several things at once, pass `queries: [{name, code}, ...]` instead
   of `code`. The answers come back keyed by name, and one query failing does
   not stop the others.

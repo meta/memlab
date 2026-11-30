@@ -715,6 +715,56 @@ await shapeCheck(
 );
 
 await shapeCheck(
+  'eval restrict_to_ids and helpers.byIds take a saved name',
+  async () => {
+    await call('memlab_eval', {
+      code: "result = helpers.byClass('FixtureWidget')",
+      save_as: 'fixtureWidgets',
+    });
+    const walked = await call('memlab_eval', {
+      code: 'let n = 0; snapshot.nodes.forEach(() => { n++; }); result = n',
+      restrict_to_ids: 'fixtureWidgets',
+    });
+    assert(/^3$/m.test(walked.text), `restricted walk: ${walked.text}`);
+    await call('memlab_eval', {
+      code: "result = new Set(helpers.byClass('FixtureWidget'))",
+      save_as: 'fixtureWidgetSet',
+    });
+    const fromSet = await call('memlab_eval', {
+      code: "result = helpers.byIds('fixtureWidgetSet').length",
+    });
+    assert(
+      /^3$/m.test(fromSet.text),
+      `byIds of a sandbox Set: ${fromSet.text}`,
+    );
+    const nodes = await call('memlab_eval', {
+      code: "const ns = helpers.byIds('fixtureWidgets'); const more = helpers.byIds([ns[0].id, -1]); result = {names: ns.map(n => n.name), missing: more.missing, kept: more.length}",
+    });
+    const json = JSON.parse(nodes.text.match(/^\{[\s\S]*?^\}$/m)[0]);
+    assert(
+      json.names.length === 3 &&
+        json.names.every(n => n === 'FixtureWidget') &&
+        json.missing === 1 &&
+        json.kept === 1,
+      `byIds: ${JSON.stringify(json)}`,
+    );
+    let refused = null;
+    try {
+      await call('memlab_eval', {
+        code: 'result = 1',
+        restrict_to_ids: 'noSuchName',
+      });
+    } catch (e) {
+      refused = e.message;
+    }
+    assert(
+      /restrict_to_ids: No saved result named "noSuchName"/.test(refused ?? ''),
+      `unknown name: ${refused}`,
+    );
+  },
+);
+
+await shapeCheck(
   'eval byClass: every id resolves through getNodeById, natives included',
   async () => {
     const {text} = await call('memlab_eval', {
