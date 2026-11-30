@@ -12,7 +12,7 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {IHeapEdge, IHeapNode, IHeapSnapshot} from '@memlab/core';
 import {z} from 'zod';
 import {BOUNDED_BUFFERS} from '../bounded-buffers.js';
-import {withSnapshotAt} from '../snapshot-borrow.js';
+import {mapResidentFirst, withSnapshotAt} from '../snapshot-borrow.js';
 import {loadRunManifest} from '../run-manifest.js';
 import {resolveLadderPaths} from './ladder.js';
 import {linearFit} from './ladder-probe.js';
@@ -365,10 +365,11 @@ export function registerBlinkNativeCensus(server: McpServer): void {
         if (rungPaths.length < 2) {
           return errorResult(new Error('Need at least two rungs.'));
         }
-        const perRung: Array<Map<string, number>> = [];
-        for (const p of rungPaths.slice(0, -1)) {
-          perRung.push(await withSnapshotAt(p, snap => countNative(snap)));
-        }
+        const perRung = await mapResidentFirst(
+          rungPaths.slice(0, -1),
+          p => p,
+          p => withSnapshotAt(p, snap => countNative(snap)),
+        );
         // An axis that does not match the rungs is dropped, so the rate is
         // labeled per rung rather than mislabeled per cycle.
         if (axis != null && axis.length !== rungPaths.length) axis = null;

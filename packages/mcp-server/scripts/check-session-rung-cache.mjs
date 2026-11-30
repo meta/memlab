@@ -38,9 +38,8 @@ const hs = await import(pathToFileURL(path.join(dist, 'heap-state.js')).href);
 const {withRungLine} = await import(
   pathToFileURL(path.join(dist, 'guardrail.js')).href
 );
-const {withSnapshotAt} = await import(
-  pathToFileURL(path.join(dist, 'snapshot-borrow.js')).href
-);
+const {mapResidentFirst, residentFirst, runWithRungStats, withSnapshotAt} =
+  await import(pathToFileURL(path.join(dist, 'snapshot-borrow.js')).href);
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rung-cache-'));
 const file = name => {
@@ -214,4 +213,83 @@ test('pinned rungs count against the cap, so an unpinned one is evicted', async 
       process.env.MEMLAB_SESSION_RUNGS = prev;
     }
   }
+});
+
+const withEnv = async (vars, fn) => {
+  const prev = Object.fromEntries(
+    Object.keys(vars).map(k => [k, process.env[k]]),
+  );
+  Object.assign(process.env, vars);
+  try {
+    return await fn();
+  } finally {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v == null) {
+        delete process.env[k];
+      } else {
+        process.env[k] = v;
+      }
+    }
+  }
+};
+
+test('residentFirst visits the parsed rungs first, the rest in order', () => {
+  hs.clearAllSnapshots();
+  const [p0, p1, p2, p3] = ['o0', 'o1', 'o2', 'o3'].map(n =>
+    file(`${n}.heapsnapshot`),
+  );
+  const a = hs.setSnapshot({}, file('active.heapsnapshot'), meta('active'));
+  for (const p of [p3, p1]) {
+    const m = hs.setSnapshot({}, p, meta(path.basename(p)), {replace: false});
+    hs.setCachedHandle(m.handle, true);
+  }
+  hs.restoreCurrentHandle(a.handle);
+  assert.deepEqual(residentFirst([p0, p1, p2, p3]), [1, 3, 0, 2]);
+  assert.deepEqual(residentFirst([p0, p2]), [0, 1]);
+});
+
+test('a repeated walk with a cache smaller than the ladder reuses it', async () => {
+  hs.clearAllSnapshots();
+  await withEnv({MEMLAB_SESSION_RUNGS: '2'}, async () => {
+    const snap = name => v8.writeHeapSnapshot(path.join(dir, name));
+    const rungs = ['w0', 'w1', 'w2'].map(n => snap(`${n}.heapsnapshot`));
+    const walk = () =>
+      runWithRungStats(() =>
+        mapResidentFirst(
+          rungs,
+          p => p,
+          p => withSnapshotAt(p, s => s.nodes.length),
+        ),
+      );
+    const first = await walk();
+    assert.deepEqual(first.stats, {parsed: 3, cached: 0});
+    assert.ok(first.result.every(n => n > 0));
+    const second = await walk();
+    // Ladder order would evict each rung just before it is needed: 3 parsed.
+    assert.deepEqual(second.stats, {parsed: 1, cached: 2});
+    assert.deepEqual(second.result, first.result);
+  });
+});
+
+test('a rung borrowed again inside its own borrow counts once', async () => {
+  hs.clearAllSnapshots();
+  const p = v8.writeHeapSnapshot(path.join(dir, 'nested.heapsnapshot'));
+  const nested = () =>
+    runWithRungStats(() =>
+      withSnapshotAt(p, () => withSnapshotAt(p, s => s.nodes.length)),
+    );
+  assert.deepEqual((await nested()).stats, {parsed: 1, cached: 0});
+  assert.deepEqual((await nested()).stats, {parsed: 0, cached: 1});
+});
+
+test('the cache keeps a rung while the next parse fits the headroom', async () => {
+  hs.clearAllSnapshots();
+  const p = v8.writeHeapSnapshot(path.join(dir, 'room.heapsnapshot'));
+  await withSnapshotAt(p, () => null);
+  assert.notEqual(hs.findResidentByPath(p), null);
+  hs.clearAllSnapshots();
+  await withEnv({MEMLAB_SESSION_RUNG_HEADROOM: '1e12'}, () =>
+    withSnapshotAt(p, () => null),
+  );
+  assert.equal(hs.findResidentByPath(p), null);
 });

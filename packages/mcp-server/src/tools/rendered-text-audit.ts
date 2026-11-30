@@ -28,7 +28,7 @@ import {
   isFiberNode,
 } from '../react-shapes.js';
 import {ladderSegments, loadRunManifest} from '../run-manifest.js';
-import {withSnapshotAt} from '../snapshot-borrow.js';
+import {mapResidentFirst, withSnapshotAt} from '../snapshot-borrow.js';
 import {
   clampLabelTo,
   errorResult,
@@ -222,10 +222,11 @@ async function ladderLines(
   title: string,
   limit: number,
 ): Promise<string[]> {
-  const perRung: Array<Map<string, TextFinding>> = [];
-  for (const p of paths) {
-    perRung.push(await withSnapshotAt(p, snap => renderedTextFindings(snap)));
-  }
+  const perRung = await mapResidentFirst(
+    paths,
+    p => p,
+    p => withSnapshotAt(p, snap => renderedTextFindings(snap)),
+  );
   const keys = new Set(perRung.flatMap(m => [...m.keys()]));
   const rows = [...keys]
     .map(k => {

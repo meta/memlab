@@ -23,6 +23,7 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {z} from 'zod';
 import {
   armScanBudgetFor,
+  mapResidentFirst,
   resolveRungs,
   scaledTimeoutMs,
   withSnapshotAt,
@@ -423,11 +424,14 @@ export function registerCodeDiff(server: McpServer): void {
     async ({paths, top, max_file_size_mb}) => {
       try {
         const {rungs, largestMB} = resolveRungs(paths, max_file_size_mb);
-        const recs: FnRecord[][] = [];
-        for (const r of rungs) {
-          armScanBudgetFor(scaledTimeoutMs(largestMB));
-          recs.push(await withSnapshotAt(r.localPath, collectFunctions));
-        }
+        const recs: FnRecord[][] = await mapResidentFirst(
+          rungs,
+          r => r.localPath,
+          r => {
+            armScanBudgetFor(scaledTimeoutMs(largestMB));
+            return withSnapshotAt(r.localPath, collectFunctions);
+          },
+        );
         const header = pathsHeader(rungs.map(r => r.label));
         if (recs[0].length === 0 && recs[1].length === 0) {
           return toolResult('No script-backed functions in either.', header);

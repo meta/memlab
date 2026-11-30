@@ -33,6 +33,7 @@ import {
 } from '../rung-select.js';
 import {
   armScanBudgetFor,
+  residentFirst,
   resolveRungs,
   scaledTimeoutMs,
   withSnapshotAt,
@@ -41,6 +42,8 @@ import {
 /** One snapshot to run against: its report label and how to make it active. */
 interface Target {
   label: string;
+  /** The rung's file, for a target loaded from a path. */
+  path?: string;
   /** Runs `fn` with this snapshot active; false when it cannot be. */
   run: <T>(fn: () => Promise<T>) => Promise<{ok: true; value: T} | {ok: false}>;
 }
@@ -324,6 +327,7 @@ async function runEvalAcross({
       const {rungs: resolved} = resolveRungs(files);
       targets = resolved.map(rung => ({
         label: rung.label,
+        path: rung.localPath,
         run: async fn => {
           armScanBudgetFor(scaledTimeoutMs(rung.sizeMB, timeout_ms));
           return {
@@ -372,12 +376,24 @@ async function runEvalAcross({
       // (falls through and runs)
     }
 
-    const sections: string[] = [];
-    const values: Array<{label: string; value: unknown; ok: boolean}> = [];
+    // Filled by ladder index, so the report keeps ladder order while the
+    // rungs already parsed run first.
+    const sectionsAt: string[][] = targets.map(() => []);
+    const valuesAt: Array<{label: string; value: unknown; ok: boolean} | null> =
+      targets.map(() => null);
     // What a table would hide: a failed rung's error, a rung's warnings.
-    const notes: string[] = [];
+    const notesAt: string[][] = targets.map(() => []);
     let failures = 0;
-    for (const target of targets) {
+    // stop_on_error stops at the first failing rung in ladder order, so it
+    // runs in that order.
+    const order =
+      !stop_on_error && targets.every(t => t.path != null)
+        ? residentFirst(targets.map(t => t.path as string))
+        : targets.map((_, i) => i);
+    for (const ti of order) {
+      const target = targets[ti];
+      const sections = sectionsAt[ti];
+      const notes = notesAt[ti];
       const header = `### ${target.label}`;
       let value: unknown;
       try {
@@ -403,11 +419,11 @@ async function runEvalAcross({
         const body = textOf(ran.value).replace(/^> Snapshots?: .*\n+/, '');
         const failed = /^Error:/m.test(body);
         if (failed) failures++;
-        values.push({
+        valuesAt[ti] = {
           label: target.label.replace(/ — .*$/, ''),
           value,
           ok: !failed,
-        });
+        };
         const warnings = body
           .split('\n')
           .filter(l => (failed ? /^Error:/.test(l) : /^[_>*\s]*⚠/.test(l)));
@@ -436,7 +452,7 @@ async function runEvalAcross({
         const msg = err instanceof Error ? err.message : String(err);
         sections.push(`${header}\n\nError: ${msg}`);
         const label = target.label.replace(/ — .*$/, '');
-        values.push({label, value: undefined, ok: false});
+        valuesAt[ti] = {label, value: undefined, ok: false};
         notes.push(`- \`${label}\`: Error: ${msg}`);
         if (stop_on_error) {
           sections.push(
@@ -447,6 +463,11 @@ async function runEvalAcross({
       }
     }
 
+    const sections = sectionsAt.flat();
+    const notes = notesAt.flat();
+    const values = valuesAt.filter(
+      (v): v is {label: string; value: unknown; ok: boolean} => v != null,
+    );
     const table = format === 'table' ? pivotTable(values) : null;
     const lines = [
       `## eval across ${targets.length} snapshot(s)`,

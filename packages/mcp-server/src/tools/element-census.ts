@@ -31,6 +31,7 @@ import {
 } from '../react-shapes.js';
 import {
   armScanBudgetFor,
+  mapResidentFirst,
   resolveRungs,
   scaledTimeoutMs,
   withSnapshotAt,
@@ -285,11 +286,14 @@ export function registerElementCensus(server: McpServer): void {
         }
 
         const {rungs: resolved, largestMB} = resolveRungs(files);
-        const perRung: Array<Map<string, ComponentRow>> = [];
-        for (const rung of resolved) {
-          armScanBudgetFor(scaledTimeoutMs(largestMB));
-          perRung.push(await withSnapshotAt(rung.localPath, elementCensus));
-        }
+        const perRung = await mapResidentFirst(
+          resolved,
+          r => r.localPath,
+          rung => {
+            armScanBudgetFor(scaledTimeoutMs(largestMB));
+            return withSnapshotAt(rung.localPath, elementCensus);
+          },
+        );
         const size = (r: ComponentRow | undefined) =>
           r == null
             ? 0

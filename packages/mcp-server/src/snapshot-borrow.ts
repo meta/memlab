@@ -93,6 +93,12 @@ interface RungCallStats {
   cached: number;
 }
 const rungStatsStore = new AsyncLocalStorage<RungCallStats>();
+/**
+ * Rungs a call already counted. A nested borrow of a rung the call is
+ * already holding (a probe inside ab_compare's own visit) is the same read,
+ * and counting it again printed "7 cached / 7 parsed" for 7 rungs.
+ */
+const countedRungs = new WeakMap<RungCallStats, Set<string>>();
 
 /** Count a rung read from memory by a path outside `withSnapshotAt`. */
 export function noteRungCached(): void {
@@ -110,12 +116,25 @@ export async function runWithRungStats<T>(
 }
 
 /**
+ * How much of a rung's estimated load the session cache must leave free
+ * after keeping a rung: `MEMLAB_SESSION_RUNG_HEADROOM`, default 1.25. Only
+ * the next parse needs the room. The old factor of 2, required in both the
+ * V8 heap and free system memory, cut the cache to one or two rungs on a host
+ * that also runs a browser.
+ */
+function headroomFactor(): number {
+  const raw = process.env.MEMLAB_SESSION_RUNG_HEADROOM;
+  const n = raw == null || raw.trim() === '' ? NaN : Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : 1.25;
+}
+
+/**
  * Room to load and analyse one more rung of this size, in old space and in
  * system memory (the graph's typed arrays live outside the V8 heap).
  */
 function roomForAnother(snapshot: IHeapSnapshot): boolean {
   const needMB =
-    2 *
+    headroomFactor() *
     estimateLoadHeapMB(
       {
         nodeCount: snapshot.nodes?.length ?? 0,
@@ -126,6 +145,39 @@ function roomForAnother(snapshot: IHeapSnapshot): boolean {
   const heap = getHeapHeadroomMB();
   const freeMB = os.freemem() / (1024 * 1024);
   return (heap == null || heap >= needMB) && freeMB >= needMB;
+}
+
+/**
+ * The order to visit a ladder's rungs in: the ones already parsed first,
+ * then the rest in ladder order. A walk in ladder order with a cache smaller
+ * than the ladder evicts each rung just before the next call needs it, so a
+ * repeated call hit the cache 0 times; resident-first hits it once per cached
+ * rung. Callers store results by the returned index, so reports keep ladder
+ * order.
+ */
+export function residentFirst(paths: readonly string[]): number[] {
+  const resident: number[] = [];
+  const rest: number[] = [];
+  paths.forEach((p, i) =>
+    (findResidentByPath(p) != null ? resident : rest).push(i),
+  );
+  return [...resident, ...rest];
+}
+
+/**
+ * `fn` over every item, resident rungs first (`residentFirst`), with the
+ * results in the items' order.
+ */
+export async function mapResidentFirst<T, R>(
+  items: readonly T[],
+  pathOf: (item: T) => string,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  for (const i of residentFirst(items.map(pathOf))) {
+    out[i] = await fn(items[i], i);
+  }
+  return out;
 }
 
 export interface RungRetentionStats {
@@ -278,8 +330,12 @@ export async function withSnapshotAt<T>(
     resident != null ? getSnapshotByHandle(resident.handle) : null;
   const stats = rungStatsStore.getStore();
   if (stats != null) {
-    if (snapshot != null) stats.cached++;
-    else stats.parsed++;
+    const counted = countedRungs.get(stats) ?? new Set<string>();
+    countedRungs.set(stats, counted);
+    // Every parse counts; a memory read of a rung already counted does not.
+    if (snapshot == null) stats.parsed++;
+    else if (!counted.has(localPath)) stats.cached++;
+    counted.add(localPath);
   }
   // The SESSION's handle, not this context's: a borrow is never restored to
   // another borrow's rung, which is unloaded when that borrow ends.

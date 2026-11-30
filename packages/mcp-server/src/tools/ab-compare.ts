@@ -17,6 +17,7 @@ import {
   resolveRungs,
   scaledTimeoutMs,
   withSnapshotAt,
+  residentFirst,
 } from '../snapshot-borrow.js';
 import {linearFit, probeRung} from './ladder-probe.js';
 import {BUILTIN, countOne} from './census.js';
@@ -505,10 +506,16 @@ export async function abCompare({
     // metric -> arm -> first probe error, so a probe that fails on every
     // rung of an arm says WHY in its verdict instead of "did not measure".
     const firstError = new Map<string, Map<string, string>>();
-    for (const arm of arms) {
+    // Every arm is resolved before any rung loads, so a bad arm fails in a
+    // second rather than after the other arm's parses.
+    const plans = arms.map(arm => {
       const perMetric = new Map<string, Array<number | null>>(
-        names.map(n => [n, []]),
+        names.map(n => [
+          n,
+          new Array<number | null>(arm.paths.length).fill(null),
+        ]),
       );
+      values.set(arm.name, perMetric);
       const {rungs, largestMB} = resolveRungs(arm.paths);
       // The fits pair arm.cycles with these values by position, so the
       // two must describe the same rungs.
@@ -517,7 +524,21 @@ export async function abCompare({
           `${arm.name} arm: ${rungs.length} snapshot(s) but ${arm.cycles.length} cycle count(s) in run.json; refusing to pair them by position.`,
         );
       }
-      const timeout = scaledTimeoutMs(largestMB, timeout_ms);
+      return {
+        arm,
+        perMetric,
+        rungs,
+        timeout: scaledTimeoutMs(largestMB, timeout_ms),
+      };
+    });
+    // Both arms in one visit, the rungs already parsed first; each value
+    // still goes to its arm and rung position.
+    const visits = plans.flatMap((plan, pi) =>
+      plan.rungs.map((rung, ri) => ({pi, ri, rung})),
+    );
+    for (const vi of residentFirst(visits.map(v => v.rung.localPath))) {
+      const {pi, ri, rung} = visits[vi];
+      const {arm, perMetric, timeout} = plans[pi];
       const recordError = (name: string, rungLabel: string, msg: string) => {
         const byArm = firstError.get(name) ?? new Map();
         if (!byArm.has(arm.name)) byArm.set(arm.name, msg);
@@ -526,69 +547,69 @@ export async function abCompare({
           errors.push(`${arm.name} ${rungLabel} ${name}: ${msg}`);
         }
       };
-      for (const rung of rungs) {
-        armScanBudgetFor(timeout);
-        // One parse per rung: the probes' own load borrows this one, and
-        // the census reads the same graph. An unreadable rung costs that
-        // rung's values, not the whole comparison.
-        let measured: {
-          out: Awaited<ReturnType<typeof probeRung>>;
-          counts: Map<string, number> | null;
-          heap: {raw: number; prod: number | null; native: number} | null;
-        } | null = null;
-        try {
-          measured = await withSnapshotAt(rung.localPath, async snap => {
-            const out =
-              probes.length > 0
-                ? await probeRung(
-                    rung.localPath,
-                    probes,
-                    timeout,
-                    max_nodes,
-                    prelude,
-                  )
-                : new Map();
-            let counts: Map<string, number> | null = null;
-            if (builtins.length > 0) {
-              try {
-                counts = countOne(snap, builtins, []);
-              } catch (err) {
-                const msg = err instanceof Error ? err.message : String(err);
-                for (const b of builtins) {
-                  recordError(b.name, rung.label, `census: ${msg}`);
-                }
+      const put = (name: string, v: number | null) => {
+        const ys = perMetric.get(name);
+        if (ys != null) ys[ri] = v;
+      };
+      armScanBudgetFor(timeout);
+      // One parse per rung: the probes' own load borrows this one, and
+      // the census reads the same graph. An unreadable rung costs that
+      // rung's values, not the whole comparison.
+      let measured: {
+        out: Awaited<ReturnType<typeof probeRung>>;
+        counts: Map<string, number> | null;
+        heap: {raw: number; prod: number | null; native: number} | null;
+      } | null = null;
+      try {
+        measured = await withSnapshotAt(rung.localPath, async snap => {
+          const out =
+            probes.length > 0
+              ? await probeRung(
+                  rung.localPath,
+                  probes,
+                  timeout,
+                  max_nodes,
+                  prelude,
+                )
+              : new Map();
+          let counts: Map<string, number> | null = null;
+          if (builtins.length > 0) {
+            try {
+              counts = countOne(snap, builtins, []);
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              for (const b of builtins) {
+                recordError(b.name, rung.label, `census: ${msg}`);
               }
             }
-            return {out, counts, heap: totals ? heapTotals(snap) : null};
-          });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          for (const n of names) recordError(n, rung.label, msg);
-        }
-        for (const p of probes) {
-          const o = measured?.out.get(p.name);
-          const value = o?.value ?? null;
-          // NaN or Infinity is not a reading; it fails the rung like an
-          // error would.
-          const nonFinite = value != null && !Number.isFinite(value);
-          perMetric.get(p.name)?.push(nonFinite ? null : value);
-          const error = o?.error ?? (nonFinite ? `returned ${value}` : null);
-          if (error != null) recordError(p.name, rung.label, error);
-        }
-        for (const b of builtins) {
-          perMetric.get(b.name)?.push(measured?.counts?.get(b.name) ?? null);
-        }
-        if (totals) {
-          perMetric.get(PROD_TOTAL)?.push(measured?.heap?.prod ?? null);
-          perMetric.get(RAW_TOTAL)?.push(measured?.heap?.raw ?? null);
-          perMetric.get(NATIVE_TOTAL)?.push(measured?.heap?.native ?? null);
-        }
-        if (withUasm) {
-          const armPath = arm.paths[rungs.indexOf(rung)];
-          perMetric.get(UASM_TOTAL)?.push(uasmOf.get(armPath) ?? null);
-        }
+          }
+          return {out, counts, heap: totals ? heapTotals(snap) : null};
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        for (const n of names) recordError(n, rung.label, msg);
       }
-      values.set(arm.name, perMetric);
+      for (const p of probes) {
+        const o = measured?.out.get(p.name);
+        const value = o?.value ?? null;
+        // NaN or Infinity is not a reading; it fails the rung like an
+        // error would.
+        const nonFinite = value != null && !Number.isFinite(value);
+        put(p.name, nonFinite ? null : value);
+        const error = o?.error ?? (nonFinite ? `returned ${value}` : null);
+        if (error != null) recordError(p.name, rung.label, error);
+      }
+      for (const b of builtins) {
+        put(b.name, measured?.counts?.get(b.name) ?? null);
+      }
+      if (totals) {
+        put(PROD_TOTAL, measured?.heap?.prod ?? null);
+        put(RAW_TOTAL, measured?.heap?.raw ?? null);
+        put(NATIVE_TOTAL, measured?.heap?.native ?? null);
+      }
+      if (withUasm) {
+        put(UASM_TOTAL, uasmOf.get(arm.paths[ri]) ?? null);
+      }
     }
 
     const [off, on] = arms;

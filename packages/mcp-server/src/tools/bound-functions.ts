@@ -12,7 +12,7 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {IHeapNode, IHeapSnapshot} from '@memlab/core';
 import {z} from 'zod';
 import {getSnapshot} from '../heap-state.js';
-import {withSnapshotAt} from '../snapshot-borrow.js';
+import {mapResidentFirst, withSnapshotAt} from '../snapshot-borrow.js';
 import {
   describeSegmentSelection,
   resolveLadderInputs,
@@ -230,12 +230,11 @@ export function registerBoundFunctions(server: McpServer): void {
             new Error('Need at least two rungs to rank growth.'),
           );
         }
-        const perRung: Array<Map<string, BoundGroup>> = [];
-        for (const p of rungPaths) {
-          perRung.push(
-            await withSnapshotAt(p, snap => countBoundFunctions(snap)),
-          );
-        }
+        const perRung = await mapResidentFirst(
+          rungPaths,
+          p => p,
+          p => withSnapshotAt(p, snap => countBoundFunctions(snap)),
+        );
         if (axis != null && axis.length !== perRung.length) axis = null;
         const xs = axis ?? perRung.map((_, i) => i);
         const unit = axis != null ? 'cycle' : 'rung';

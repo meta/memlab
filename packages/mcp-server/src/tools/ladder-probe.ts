@@ -13,6 +13,7 @@ import {rungMetricsSection} from '../rung-metrics.js';
 import {z} from 'zod';
 import {
   armScanBudgetFor,
+  residentFirst,
   resolveRungs,
   scaledTimeoutMs,
   withSnapshotAt,
@@ -1135,9 +1136,13 @@ export function registerLadderProbe(server: McpServer): void {
         // Parallel to metricList by INDEX rather than keyed by name: a name is
         // not guaranteed unique (a `label` can collide with a `metrics` key),
         // and a keyed map would silently merge two series into one.
-        const perMetric: Rung[][] = metricList.map(() => []);
-        let rungIndex = 0;
-        for (const {label: rungLabel, localPath} of locals) {
+        // Filled by rung index: the rungs already parsed are read first.
+        const perMetric: Rung[][] = metricList.map(
+          () => new Array<Rung>(locals.length),
+        );
+        const order = residentFirst(locals.map(r => r.localPath));
+        for (const ri of order) {
+          const {label: rungLabel, localPath} = locals[ri];
           // Per rung, not once: the budget is a wall clock, so a six-rung
           // ladder would otherwise spend rung 1's allowance and starve rung 6.
           armScanBudgetFor(effectiveTimeout);
@@ -1153,12 +1158,12 @@ export function registerLadderProbe(server: McpServer): void {
               value: null,
               error: 'metric not measured',
             };
-            perMetric[mi].push({
+            perMetric[mi][ri] = {
               label: rungLabel,
               localPath,
               value: o.value,
               error: o.error,
-            });
+            };
           });
 
           // Fail fast on a ladder that cannot answer anything. A typo'd helper
@@ -1168,8 +1173,8 @@ export function registerLadderProbe(server: McpServer): void {
           // knows that; the remaining rungs only make the same discovery more
           // expensive. Some metrics failing is fine — the survivors still earn
           // the pass — but all of them failing means there is nothing to learn.
-          if (rungIndex === 0) {
-            const firstRung = perMetric.map(rows => rows[0]);
+          if (ri === order[0]) {
+            const firstRung = perMetric.map(rows => rows[ri]);
             const allFailed =
               firstRung.length > 0 && firstRung.every(r => r?.value == null);
             if (allFailed) {
@@ -1181,7 +1186,7 @@ export function registerLadderProbe(server: McpServer): void {
                 .join('\n');
               return errorResult(
                 new Error(
-                  `every probe failed on the FIRST rung, so the remaining ${
+                  `every probe failed on the first rung read (${rungLabel}), so the remaining ${
                     locals.length - 1
                   } rung(s) were not loaded (each is a full pass over a multi-hundred-MB graph).\n\n` +
                     `${detail}\n\n` +
@@ -1190,7 +1195,6 @@ export function registerLadderProbe(server: McpServer): void {
               );
             }
           }
-          rungIndex++;
         }
 
         const xsFor = (n: number): number[] => {

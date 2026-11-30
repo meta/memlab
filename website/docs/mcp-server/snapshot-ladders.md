@@ -61,6 +61,13 @@ leak.
 and writes a digest of their results. It keeps rungs parsed between its steps
 while memory allows (`MEMLAB_RETAIN_RUNGS` caps how many).
 
+Outside a battery, the server keeps up to 6 rungs parsed between calls
+(`MEMLAB_SESSION_RUNGS`), as long as the next parse still fits in memory
+(`MEMLAB_SESSION_RUNG_HEADROOM`). The ladder tools read the rungs already
+parsed first, so a repeat call over a ladder longer than the cache still
+reuses every cached rung. Each result that read rungs ends with
+`rungs: k cached / n parsed`.
+
 ### Follow a Battery's Progress
 
 - After each step, the battery rewrites `battery.partial.json` with the

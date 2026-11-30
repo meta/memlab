@@ -14,7 +14,7 @@ import fs from 'fs';
 import path from 'path';
 import {z} from 'zod';
 import {getSnapshot} from '../heap-state.js';
-import {withSnapshotAt} from '../snapshot-borrow.js';
+import {mapResidentFirst, withSnapshotAt} from '../snapshot-borrow.js';
 import {loadRunManifest} from '../run-manifest.js';
 import {resolveLadderPaths} from './ladder.js';
 import {linearFit} from './ladder-probe.js';
@@ -314,17 +314,18 @@ export function registerObjectUrls(server: McpServer): void {
             new Error('No rungs to count: the ladder is empty.'),
           );
         }
-        const rows: Array<{label: string; c: ObjectUrlCounts}> = [];
-        for (const p of rungPaths) {
-          rows.push({
-            label: p.replace(/^.*\//, ''),
-            c: await withSnapshotAt(p, snap => countObjectUrls(snap)),
-          });
-        }
-        const settle =
-          settlePath != null
-            ? await withSnapshotAt(settlePath, snap => countObjectUrls(snap))
-            : null;
+        const visits =
+          settlePath != null ? [...rungPaths, settlePath] : rungPaths;
+        const counted = await mapResidentFirst(
+          visits,
+          p => p,
+          p => withSnapshotAt(p, snap => countObjectUrls(snap)),
+        );
+        const rows = rungPaths.map((p, i) => ({
+          label: p.replace(/^.*\//, ''),
+          c: counted[i],
+        }));
+        const settle = settlePath != null ? counted[rungPaths.length] : null;
         // An axis that does not match the rungs is dropped, so the rate is
         // labeled per rung rather than mislabeled per cycle.
         if (axis != null && axis.length !== rows.length) axis = null;
