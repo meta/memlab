@@ -125,6 +125,13 @@ interface Finding {
    */
   fixed_by_diffs?: string[];
   /**
+   * Commit hashes that carry the fix, for a fix that has no diff id yet (a
+   * local commit) or lives in a repository without one.
+   */
+  fixed_by_commits?: string[];
+  /** A link or id of the write-up that explains the finding and its fix. */
+  explainer?: string;
+  /**
    * Whether a real before/after A/B confirmed the fix, rather than reasoning:
    * `true`, or the A/B itself (`{round, metric, off, on}`), so the number that
    * proved it is kept next to the claim.
@@ -173,6 +180,13 @@ const AB_EVIDENCE = z.object({
 });
 const AB_VERDICT = z.union([z.boolean(), AB_EVIDENCE]);
 type AbVerdict = z.infer<typeof AB_VERDICT>;
+
+const COMMIT_HASH_RE = /^[0-9a-f]{7,40}$/;
+const COMMIT_HASHES = z.array(
+  z
+    .string()
+    .regex(COMMIT_HASH_RE, 'a commit hash is 7 to 40 lowercase hex characters'),
+);
 
 function abVerified(v: AbVerdict | undefined): boolean {
   return v != null && v !== false;
@@ -344,6 +358,8 @@ const IMPORTED_FINDING_SCHEMA = z.object({
   fix_outcome_on: z.string().optional(),
   fixed_behind: z.string().optional(),
   fixed_by_diffs: z.array(z.string()).optional(),
+  fixed_by_commits: COMMIT_HASHES.optional(),
+  explainer: z.string().optional(),
   verified_by_ab: AB_VERDICT.optional(),
   retraction_reason: z.string().optional(),
   title: z.string().optional(),
@@ -399,6 +415,8 @@ export function importFindings(
       status: storableStatus(raw.status ?? existing?.status),
       fixed_behind: raw.fixed_behind ?? existing?.fixed_behind,
       fixed_by_diffs: raw.fixed_by_diffs ?? existing?.fixed_by_diffs,
+      fixed_by_commits: raw.fixed_by_commits ?? existing?.fixed_by_commits,
+      explainer: raw.explainer ?? existing?.explainer,
       verified_by_ab: raw.verified_by_ab ?? existing?.verified_by_ab,
       gate_state: raw.gate_state ?? existing?.gate_state,
       gate_checked_on: raw.gate_checked_on ?? existing?.gate_checked_on,
@@ -596,6 +614,8 @@ interface RecordInput {
   fix_outcome?: FixOutcome;
   fix_outcome_on?: string;
   fixed_by_diffs?: string[];
+  fixed_by_commits?: string[];
+  explainer?: string;
   verified_by_ab?: AbVerdict;
   retraction_reason?: string;
   title?: string;
@@ -640,6 +660,8 @@ function recordFinding(index: FindingIndex, r: RecordInput): RecordOutcome {
     fix_outcome: r.fix_outcome ?? existing?.fix_outcome,
     fix_outcome_on: r.fix_outcome_on ?? existing?.fix_outcome_on,
     fixed_by_diffs: r.fixed_by_diffs ?? existing?.fixed_by_diffs,
+    fixed_by_commits: r.fixed_by_commits ?? existing?.fixed_by_commits,
+    explainer: r.explainer ?? existing?.explainer,
     verified_by_ab: r.verified_by_ab ?? existing?.verified_by_ab,
     retraction_reason: r.retraction_reason ?? existing?.retraction_reason,
     title: r.title ?? existing?.title,
@@ -662,10 +684,10 @@ function recordFinding(index: FindingIndex, r: RecordInput): RecordOutcome {
  */
 function describeRecorded({finding: f, requested}: RecordOutcome): string {
   const extras: string[] = [];
-  if (f.fixed_by_diffs != null && f.fixed_by_diffs.length > 0) {
-    extras.push(`fixed by ${f.fixed_by_diffs.join(', ')}`);
-  }
+  const fixRefs = fixReferences(f);
+  if (fixRefs.length > 0) extras.push(`fixed by ${fixRefs.join(', ')}`);
   if (abVerified(f.verified_by_ab)) extras.push(abLabel(f.verified_by_ab));
+  if (f.explainer != null) extras.push(`explainer ${f.explainer}`);
   if (f.fix_outcome != null) {
     extras.push(
       `outcome ${f.fix_outcome}${f.fix_outcome_on != null ? ` (${f.fix_outcome_on})` : ''}`,
@@ -678,13 +700,6 @@ function describeRecorded({finding: f, requested}: RecordOutcome): string {
     requested === 'new'
       ? `**new** (first seen ${f.first_seen_round}; stored as \`known\` so the next \`check\` recognizes it)`
       : `**${f.status}**`;
-  // A fix recorded with no gate, no diffs and no A/B is a claim with nothing
-  // behind it. Checked against the MERGED record, which may inherit a gate or
-  // diff list from an earlier recording.
-  const thinFix =
-    requested === 'fixed' &&
-    f.fixed_behind == null &&
-    (f.fixed_by_diffs == null || f.fixed_by_diffs.length === 0);
   const missingReason =
     requested === 'retracted' && f.retraction_reason == null;
   return (
@@ -692,14 +707,35 @@ function describeRecorded({finding: f, requested}: RecordOutcome): string {
     `${f.fixed_behind ? ` (behind \`${f.fixed_behind}\`)` : ''}` +
     `${extras.length > 0 ? ` — ${extras.join('; ')}` : ''} for round ${f.last_seen_round}. ` +
     `Signature: \`${f.signature}\`.` +
-    (thinFix
-      ? '\n\n⚠️ Recorded as fixed with neither a gate nor a diff. A later `check` will say ' +
-        'KNOWN-AND-FIXED and stop a hunt, with no way to confirm the fix is actually live — ' +
-        'add `fixed_behind` and/or `fixed_by_diffs`.'
-      : '') +
+    (requested === 'fixed' ? fixWarnings(f) : '') +
     (missingReason
       ? '\n\n⚠️ Retracted with no `retraction_reason`. The point of the retracted state is to stop ' +
         'the next round re-deriving the finding; without the reason it cannot.'
+      : '')
+  );
+}
+
+/** The diffs and commits recorded as carrying the fix. */
+function fixReferences(f: Finding): string[] {
+  return [...(f.fixed_by_diffs ?? []), ...(f.fixed_by_commits ?? [])];
+}
+
+/**
+ * Warnings for an entry stored as fixed, checked against the MERGED record,
+ * which may inherit a gate, diffs or an A/B from an earlier recording.
+ */
+function fixWarnings(f: Finding): string {
+  // No gate and nothing that carries the fix: a claim with nothing behind it.
+  const thinFix = f.fixed_behind == null && fixReferences(f).length === 0;
+  return (
+    (thinFix
+      ? '\n\n⚠️ Recorded as fixed with no gate, diff or commit. A later `check` will say ' +
+        'KNOWN-AND-FIXED and stop a hunt, with no way to confirm the fix is actually live — ' +
+        'add `fixed_behind`, `fixed_by_diffs` and/or `fixed_by_commits`.'
+      : '') +
+    (!abVerified(f.verified_by_ab)
+      ? '\n\n⚠️ Fixed without `verified_by_ab` — a claim, not a result. Run the before/after ' +
+        'A/B and record it (`{round, metric, off, on}`) with `amend`.'
       : '')
   );
 }
@@ -846,6 +882,9 @@ export type FindingLookup = {
     | 'RETRACTED'
     | 'CANDIDATE';
   fixedBehind?: string;
+  /** The diffs and commits recorded as carrying the fix. */
+  fixedBy?: string[];
+  explainer?: string;
   /** Set when the hit is `fixed` and its gate is known not to be serving. */
   gateState?: 'allocated' | 'expired' | 'deallocated' | 'code_removed';
   gateCheckedOn?: string;
@@ -938,6 +977,8 @@ export function lookupFindingIn(
                 ? 'CANDIDATE'
                 : 'KNOWN',
       fixedBehind: hit.fixed_behind,
+      fixedBy: fixReferences(hit),
+      explainer: hit.explainer,
       gateState: hit.gate_state,
       gateCheckedOn: hit.gate_checked_on,
       note: hit.note,
@@ -1006,6 +1047,8 @@ export function renderFindingVerdict(l: FindingLookup): string {
   if (l.verdict === 'KNOWN-AND-FIXED') {
     return (
       `\`KNOWN-AND-FIXED\`${l.fixedBehind ? ` — fixed behind \`${l.fixedBehind}\`; confirm the gate is ON in this capture before treating it as a finding` : ''}` +
+      `${l.fixedBy != null && l.fixedBy.length > 0 ? ` (fix: ${l.fixedBy.join(', ')})` : ''}` +
+      `${l.explainer != null ? ` (explainer: ${l.explainer})` : ''}` +
       renderGateWarning(l)
     );
   }
@@ -1442,7 +1485,7 @@ export function registerFindingIndex(server: McpServer): void {
         ])
         .optional()
         .describe(
-          'Status to record; defaults to "known" for `record`, and leaves the existing value alone for `amend`. With `list`: only findings stored with this status ("new" lists "known", "lead" lists "candidate"). Use "fixed" together with `fixed_behind` and `fixed_by_diffs`. Use "retracted" with `retraction_reason` for a finding that was investigated and WITHDRAWN — a measurement error, a structural population mistaken for a rate. Use "artifact" for a population that is REAL and reproducible but is not the app: a devtools bridge, a dev-only cache, a Fast Refresh record. The two are different instructions to the next round — "do not trust this number" versus "this number is right and belongs to the harness" — and collapsing them into "retracted" is how an artifact gets re-investigated as a candidate leak. Use "candidate" (alias "lead") for a lead seen but NOT yet replicated: `check` reports it as CANDIDATE, so the next round replicates it rather than either re-discovering it or treating it as established.',
+          'Status to record; defaults to "known" for `record`, and leaves the existing value alone for `amend`. With `list`: only findings stored with this status ("new" lists "known", "lead" lists "candidate"). Use "fixed" together with `fixed_behind`, `fixed_by_diffs` or `fixed_by_commits`, and `verified_by_ab` (a fix without it is answered with a warning). Use "retracted" with `retraction_reason` for a finding that was investigated and WITHDRAWN — a measurement error, a structural population mistaken for a rate. Use "artifact" for a population that is REAL and reproducible but is not the app: a devtools bridge, a dev-only cache, a Fast Refresh record. The two are different instructions to the next round — "do not trust this number" versus "this number is right and belongs to the harness" — and collapsing them into "retracted" is how an artifact gets re-investigated as a candidate leak. Use "candidate" (alias "lead") for a lead seen but NOT yet replicated: `check` reports it as CANDIDATE, so the next round replicates it rather than either re-discovering it or treating it as established.',
         ),
       fixed_behind: z
         .string()
@@ -1453,6 +1496,15 @@ export function registerFindingIndex(server: McpServer): void {
         .optional()
         .describe(
           'D-numbers carrying the fix, e.g. ["D123", "D124"]. Structured because `fixed_behind` has been carrying this as prose ("D1 stacked on D2, BOTH required"), which a reader has to parse and a tool cannot reconcile.',
+        ),
+      fixed_by_commits: COMMIT_HASHES.optional().describe(
+        'Commit hashes carrying the fix (7 to 40 lowercase hex characters), e.g. ["247ce858a201"]: a local commit before it has a diff id, or a repository without diffs.',
+      ),
+      explainer: z
+        .string()
+        .optional()
+        .describe(
+          'A link or id of the write-up that explains the finding and its fix; `check` and `record` print it.',
         ),
       gate_state: z
         .enum(['allocated', 'expired', 'deallocated', 'code_removed'])
@@ -1551,7 +1603,7 @@ export function registerFindingIndex(server: McpServer): void {
         .array(IMPORTED_FINDING_SCHEMA)
         .optional()
         .describe(
-          'For action "import": findings passed inline, for seeding straight from a team doc without writing a file first. For action "record": a batch, each entry recorded as a sighting exactly as a single `record` would be (top-level `round`, `status`, `fixed_behind`, `fixed_by_diffs`, `verified_by_ab`, `gate_state`, `gate_checked_on`, `fix_outcome`, `fix_outcome_on` and `retraction_reason` apply to entries without their own; `title` and `note` are per entry). Both accept the same fields: retainer_path|signature, growing_classes, round, status, title, note|notes, fixed_behind, fixed_by_diffs, verified_by_ab, gate_state, gate_checked_on, fix_outcome, fix_outcome_on, retraction_reason.',
+          'For action "import": findings passed inline, for seeding straight from a team doc without writing a file first. For action "record": a batch, each entry recorded as a sighting exactly as a single `record` would be (top-level `round`, `status`, `fixed_behind`, `fixed_by_diffs`, `fixed_by_commits`, `verified_by_ab`, `gate_state`, `gate_checked_on`, `fix_outcome`, `fix_outcome_on` and `retraction_reason` apply to entries without their own; `title` and `note` are per entry). Both accept the same fields: retainer_path|signature, growing_classes, round, status, title, note|notes, fixed_behind, fixed_by_diffs, fixed_by_commits, explainer, verified_by_ab, gate_state, gate_checked_on, fix_outcome, fix_outcome_on, retraction_reason.',
         ),
       batch: z
         .array(z.record(z.unknown()))
@@ -1573,6 +1625,8 @@ export function registerFindingIndex(server: McpServer): void {
         status,
         fixed_behind,
         fixed_by_diffs,
+        fixed_by_commits,
+        explainer,
         verified_by_ab,
         gate_state,
         gate_checked_on,
@@ -1861,6 +1915,13 @@ export function registerFindingIndex(server: McpServer): void {
         if (action === 'stale') {
           const maxAge = max_age_days ?? STALE_AFTER_DAYS;
           const now = Date.now();
+          // A fix recorded on an entry still stored as known or candidate:
+          // the next `check` tells the round to investigate a fixed leak.
+          const unmarked = Object.values(index.findings).filter(
+            f =>
+              (f.status === 'known' || f.status === 'candidate') &&
+              fixReferences(f).length > 0,
+          );
           const rows = Object.values(index.findings)
             .filter(
               f =>
@@ -1890,6 +1951,13 @@ export function registerFindingIndex(server: McpServer): void {
             })
             .filter(r => r.why.length > 0)
             .sort((a, b) => (b.age ?? Infinity) - (a.age ?? Infinity));
+          rows.unshift(
+            ...unmarked.map(f => ({
+              f,
+              age: null,
+              why: [`fix recorded but status ${f.status}`],
+            })),
+          );
           if (rows.length === 0) {
             return result(
               `No fixed finding in \`${indexPath}\` is waiting on an outcome for more than ${maxAge} days, and every recorded gate is serving.`,
@@ -1904,7 +1972,7 @@ export function registerFindingIndex(server: McpServer): void {
                 rows.slice(0, 40).map(({f, why}) => [
                   f.fingerprint,
                   (f.title ?? f.signature).slice(0, 60),
-                  [f.fixed_behind, ...(f.fixed_by_diffs ?? [])]
+                  [f.fixed_behind, ...fixReferences(f)]
                     .filter((x): x is string => x != null)
                     .join(', ')
                     .slice(0, 60) || '—',
@@ -1913,7 +1981,10 @@ export function registerFindingIndex(server: McpServer): void {
                 ]),
               ),
               '',
-              'For each: check whether the fix shipped and whether memory moved, then `amend` with `fix_outcome` ("effective" or "no_effect") and `fix_outcome_on`. A gate that is no longer serving means the fix is not live, whatever its status says.',
+              'For each: check whether the fix shipped and whether memory moved, then `amend` with `fix_outcome` ("effective" or "no_effect") and `fix_outcome_on`. A gate that is no longer serving means the fix is not live, whatever its status says.' +
+                (unmarked.length > 0
+                  ? ' An entry whose fix is recorded but whose status is not `fixed` reads as an open finding to the next `check`: once the fix is verified, `amend` it with `status: "fixed"` and `verified_by_ab`.'
+                  : ''),
             ].join('\n'),
           );
         }
@@ -2248,12 +2319,15 @@ export function registerFindingIndex(server: McpServer): void {
           );
           set('fixed_behind', fixed_behind);
           set('fixed_by_diffs', fixed_by_diffs);
+          set('fixed_by_commits', fixed_by_commits);
+          set('explainer', explainer);
           set('verified_by_ab', verified_by_ab);
           set('gate_state', gate_state);
           set('gate_checked_on', gate_checked_on);
           set('fix_outcome', fix_outcome);
           set('fix_outcome_on', fix_outcome_on);
           set('retraction_reason', retraction_reason);
+          set('title', title);
           set('note', note);
           set('last_seen_round', round);
           if (changed.length === 0) {
@@ -2291,6 +2365,9 @@ export function registerFindingIndex(server: McpServer): void {
             `Amended \`${target}\`: ${changed.join(', ')}. Now **${entry.status}**${entry.fixed_behind ? ` (behind \`${entry.fixed_behind}\`)` : ''}, seen ${entry.seen_count}× (unchanged — an amendment is not a sighting). Previous status was **${before.status}**.` +
               (movedTo != null
                 ? `\n\n⚠️ \`growing_classes\` is part of the fingerprint, so this entry was RE-KEYED \`${target}\` → \`${movedTo}\`. Use the new fingerprint from now on; the old one no longer resolves.`
+                : '') +
+              (changed.includes('status') && entry.status === 'fixed'
+                ? fixWarnings(entry)
                 : ''),
           );
         }
@@ -2308,6 +2385,8 @@ export function registerFindingIndex(server: McpServer): void {
               '- ' +
                 describeRecorded(
                   recordFinding(index, {
+                    // Per-entry fields (explainer, title, …) come from here;
+                    // the ones below also fall back to the top level.
                     ...f,
                     identity: id,
                     growing_classes: f.growing_classes ?? [],
@@ -2315,6 +2394,7 @@ export function registerFindingIndex(server: McpServer): void {
                     status: f.status ?? status,
                     fixed_behind: f.fixed_behind ?? fixed_behind,
                     fixed_by_diffs: f.fixed_by_diffs ?? fixed_by_diffs,
+                    fixed_by_commits: f.fixed_by_commits ?? fixed_by_commits,
                     verified_by_ab: f.verified_by_ab ?? verified_by_ab,
                     gate_state: f.gate_state ?? gate_state,
                     gate_checked_on: f.gate_checked_on ?? gate_checked_on,
@@ -2418,8 +2498,8 @@ export function registerFindingIndex(server: McpServer): void {
                     ...near.map(
                       ({f, why}) =>
                         `- \`${f.fingerprint}\` **${f.title ?? f.signature}** (${f.first_seen_round}, ${f.status}) — ${why}` +
-                        (f.fixed_by_diffs != null && f.fixed_by_diffs.length > 0
-                          ? `; fix: ${f.fixed_by_diffs.join(', ')}`
+                        (fixReferences(f).length > 0
+                          ? `; fix: ${fixReferences(f).join(', ')}`
                           : ''),
                     ),
                     ...nearStatus,
@@ -2537,9 +2617,11 @@ export function registerFindingIndex(server: McpServer): void {
               indexPathLine,
               existing.note ? `Note: ${existing.note}` : '',
               '',
-              existing.fixed_by_diffs != null &&
-              existing.fixed_by_diffs.length > 0
-                ? `Fixed by: ${existing.fixed_by_diffs.join(', ')}${abVerified(existing.verified_by_ab) ? ` (${abLabel(existing.verified_by_ab)})` : ' (NOT A/B verified — the fix is a claim, not a measured result)'}`
+              fixReferences(existing).length > 0
+                ? `Fixed by: ${fixReferences(existing).join(', ')}${abVerified(existing.verified_by_ab) ? ` (${abLabel(existing.verified_by_ab)})` : ' (NOT A/B verified — the fix is a claim, not a measured result)'}`
+                : '',
+              existing.explainer != null
+                ? `Explainer: ${existing.explainer}`
                 : '',
               ...existingStatus,
               existing.status === 'artifact'
@@ -2577,6 +2659,8 @@ export function registerFindingIndex(server: McpServer): void {
           fix_outcome,
           fix_outcome_on,
           fixed_by_diffs,
+          fixed_by_commits,
+          explainer,
           verified_by_ab,
           retraction_reason,
           title,

@@ -786,7 +786,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_finding_index',
-        'Record findings as you go so the write-up is not reconstructed from memory. Keyed by retainer path, or by `kind` + `keys` for update queues, collections and probes; `list` filters by round, title and kind; `cover` stores the served revision and gating hash. With `run_dir` the workstream comes from run.json; a NEW `check` lists probable duplicates to `reconfirm` instead. A fix records its `fix_outcome` once shipped, and `stale` lists fixes whose outcome was never settled or whose gate stopped serving.',
+        'Record findings as you go so the write-up is not reconstructed from memory. Keyed by retainer path, or by `kind` + `keys` for update queues, collections and probes; `list` filters by round, title and kind; `cover` stores the served revision and gating hash. With `run_dir` the workstream comes from run.json; a NEW `check` lists probable duplicates to `reconfirm` instead. A fix records the diffs or commits that carry it, its A/B (a fix without `verified_by_ab` is answered with a warning) and its `fix_outcome` once shipped; `stale` lists fixes whose outcome was never settled or whose gate stopped serving, and entries with a recorded fix still stored as known.',
       ],
       [
         'memlab_validate_finding',

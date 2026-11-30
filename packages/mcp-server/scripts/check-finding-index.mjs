@@ -1,0 +1,216 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+/**
+ * Unit tests for `memlab_finding_index` fix bookkeeping: `fixed_by_commits`,
+ * `explainer`, the fixed-without-A/B warning, `amend` of `title`, and `stale`
+ * listing a recorded fix whose entry is not `fixed`.
+ *
+ *   npm run build-pkg && node scripts/check-finding-index.mjs
+ *
+ * Runs against the BUILT dist/. Every test points MEMLAB_FINDINGS_INDEX at a
+ * temporary file, so the index in the home directory is never read or written.
+ */
+import assert from 'assert/strict';
+import fs from 'fs';
+import {after, beforeEach, test} from 'node:test';
+import os from 'os';
+import path from 'path';
+import {fileURLToPath, pathToFileURL} from 'url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const dist = path.join(here, '..', 'dist');
+if (!fs.existsSync(path.join(dist, 'tools', 'finding-index.js'))) {
+  console.error(
+    'check-finding-index: dist/tools/finding-index.js is missing; build first.',
+  );
+  process.exit(1);
+}
+const {registerFindingIndex} = await import(
+  pathToFileURL(path.join(dist, 'tools', 'finding-index.js')).href
+);
+const {z} = await import('zod');
+
+let shape;
+let handler;
+registerFindingIndex({
+  tool: (...a) => {
+    shape = a[2];
+    handler = a.at(-1);
+  },
+});
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'memlab-findings-'));
+const previousIndex = process.env.MEMLAB_FINDINGS_INDEX;
+const indexFile = path.join(tmpDir, 'findings.json');
+beforeEach(() => {
+  process.env.MEMLAB_FINDINGS_INDEX = indexFile;
+  fs.rmSync(indexFile, {force: true});
+});
+after(() => {
+  if (previousIndex == null) {
+    delete process.env.MEMLAB_FINDINGS_INDEX;
+  } else {
+    process.env.MEMLAB_FINDINGS_INDEX = previousIndex;
+  }
+  fs.rmSync(tmpDir, {recursive: true, force: true});
+});
+
+/** Calls the tool with its arguments parsed by its own schema. */
+async function call(args) {
+  const parsed = z.object(shape).safeParse(args);
+  if (!parsed.success) {
+    return {refused: true, text: parsed.error.issues[0].message};
+  }
+  const res = await handler(parsed.data, {});
+  return {
+    refused: res.isError === true,
+    text: res.content.map(c => c.text).join('\n'),
+  };
+}
+
+const PATH_A = 'Window -> cache (property) -> LeakyThing';
+const fingerprintIn = text => text.match(/`([0-9a-f]{12})`/)[1];
+const stored = () =>
+  Object.values(JSON.parse(fs.readFileSync(indexFile)).findings);
+
+test('record fixed with commits only: the A/B warning, not the no-gate one', async () => {
+  const {text} = await call({
+    action: 'record',
+    retainer_path: PATH_A,
+    round: 'r1',
+    status: 'fixed',
+    fixed_by_commits: ['247ce858a201'],
+    explainer: 'https://example.com/write-up',
+  });
+  assert.match(text, /fixed by 247ce858a201/);
+  assert.match(text, /explainer https:\/\/example\.com\/write-up/);
+  assert.match(text, /Fixed without `verified_by_ab`/);
+  assert.doesNotMatch(text, /no gate, diff or commit/);
+  const [f] = stored().filter(e => e.signature.includes('LeakyThing'));
+  assert.deepEqual(f.fixed_by_commits, ['247ce858a201']);
+  assert.equal(f.explainer, 'https://example.com/write-up');
+});
+
+test('record fixed with nothing behind it gets both warnings; with an A/B and a diff, neither', async () => {
+  const bare = await call({
+    action: 'record',
+    retainer_path: PATH_A,
+    status: 'fixed',
+  });
+  assert.match(bare.text, /no gate, diff or commit/);
+  assert.match(bare.text, /Fixed without `verified_by_ab`/);
+  const full = await call({
+    action: 'record',
+    retainer_path: 'Window -> other (property) -> Thing',
+    status: 'fixed',
+    fixed_by_diffs: ['D1'],
+    verified_by_ab: {round: 'r2', metric: 'Thing/cycle', off: 30, on: 0},
+  });
+  assert.doesNotMatch(full.text, /\u26a0/);
+});
+
+test('a malformed commit hash is refused and nothing is written', async () => {
+  const res = await call({
+    action: 'record',
+    retainer_path: PATH_A,
+    status: 'fixed',
+    fixed_by_commits: ['not-a-hash'],
+  });
+  assert.equal(res.refused, true);
+  assert.match(res.text, /7 to 40 lowercase hex/);
+  assert.equal(fs.existsSync(indexFile), false);
+});
+
+test('amend to fixed warns; amend sets the title, commits and explainer', async () => {
+  const fp = fingerprintIn(
+    (await call({action: 'record', retainer_path: PATH_A, round: 'r1'})).text,
+  );
+  const amended = await call({
+    action: 'amend',
+    fingerprint: fp,
+    status: 'fixed',
+    title: 'cache keeps every LeakyThing',
+    fixed_by_commits: ['abcdef1'],
+    explainer: 'write-up 42',
+  });
+  assert.match(
+    amended.text,
+    /Amended `[0-9a-f]{12}`: status, fixed_by_commits, explainer, title\./,
+  );
+  assert.match(amended.text, /Fixed without `verified_by_ab`/);
+  const [f] = stored().filter(e => e.fingerprint === fp);
+  assert.equal(f.title, 'cache keeps every LeakyThing');
+  assert.equal(f.explainer, 'write-up 42');
+  const titleOnly = await call({
+    action: 'amend',
+    fingerprint: fp,
+    title: 'renamed',
+  });
+  assert.match(titleOnly.text, /Amended `[0-9a-f]{12}`: title\./);
+  assert.doesNotMatch(titleOnly.text, /\u26a0/);
+  const check = await call({action: 'check', retainer_path: PATH_A});
+  assert.match(check.text, /Title: renamed/);
+  assert.match(check.text, /Fixed by: abcdef1 \(NOT A\/B verified/);
+  assert.match(check.text, /Explainer: write-up 42/);
+});
+
+test('stale lists a known entry that carries a recorded fix', async () => {
+  const fp = fingerprintIn(
+    (
+      await call({
+        action: 'record',
+        retainer_path: PATH_A,
+        round: 'r1',
+        fixed_by_commits: ['abcdef1234'],
+      })
+    ).text,
+  );
+  const {text} = await call({action: 'stale'});
+  assert.match(
+    text,
+    new RegExp(`${fp}.*abcdef1234.*fix recorded but status known`),
+  );
+  assert.match(text, /`amend` it with `status: "fixed"` and `verified_by_ab`/);
+});
+
+test('import keeps fixed_by_commits and explainer', async () => {
+  await call({
+    action: 'import',
+    findings: [
+      {
+        signature: PATH_A,
+        status: 'fixed',
+        fixed_by_commits: ['abcdef1'],
+        explainer: 'doc#3',
+      },
+    ],
+  });
+  const [f] = stored().filter(e => e.signature.includes('LeakyThing'));
+  assert.deepEqual(f.fixed_by_commits, ['abcdef1']);
+  assert.equal(f.explainer, 'doc#3');
+});
+
+test("a batch record keeps each entry's explainer (spread from the entry)", async () => {
+  await call({
+    action: 'record',
+    findings: [
+      {
+        signature: PATH_A,
+        status: 'fixed',
+        fixed_by_commits: ['abcdef1'],
+        explainer: 'doc#3',
+      },
+    ],
+  });
+  const [f] = stored().filter(e => e.signature.includes('LeakyThing'));
+  assert.deepEqual(f.fixed_by_commits, ['abcdef1']);
+  assert.equal(f.explainer, 'doc#3');
+});

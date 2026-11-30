@@ -201,7 +201,15 @@ Other useful actions:
   from its `run.json`.
 - `verified_by_ab` records the A/B result that verified a fix
   (`{round, metric, off, on}`), and `record` and `check` print it next to the
-  fix.
+  fix. A `record` or `amend` that sets `status: "fixed"` without it gets a
+  warning: the fix is a claim, not a result.
+- `fixed_by_commits` records the commit hashes that carry a fix (for example
+  a local commit before it has a diff id), and `explainer` a link or id of the
+  write-up. `check` prints both.
+- `amend` changes any stored field, including `title`, without counting a
+  sighting.
+- `stale` also lists entries with a recorded fix whose status is still
+  `known` or `candidate`, since the next `check` reads them as open findings.
 - `cover` records the combinations of interactions a round drove. With
   `run_dir`, it also records the served code revision and a hash of the
   feature-flag values, so two rounds that drove the same combinations against
