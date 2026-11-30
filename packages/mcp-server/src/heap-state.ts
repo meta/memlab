@@ -13,6 +13,7 @@ import type {IHeapSnapshot} from '@memlab/core';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import path from 'path';
 import {tickAnalysis} from './analysis-budget.js';
+import {noteActiveSnapshotUsed} from './read-scope.js';
 
 /** A heap snapshot file: a snapshot or an allocation timeline. */
 export const SNAPSHOT_SUFFIX = /\.(heapsnapshot|heaptimeline)$/i;
@@ -492,6 +493,7 @@ export function getSnapshot(opts?: {allowLight?: boolean}): IHeapSnapshot {
   }
   touch(handle);
   instrumentSnapshot(entry.snapshot);
+  noteActiveSnapshotUsed();
   return entry.snapshot;
 }
 

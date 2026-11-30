@@ -30,7 +30,7 @@ import {
   tickAnalysis,
 } from './analysis-budget.js';
 import {memoryPressureNotice} from './memory-pressure.js';
-import {snapshotsReadInScope} from './read-scope.js';
+import {activeSnapshotUsedInScope, snapshotsReadInScope} from './read-scope.js';
 import {compactMarkdownTable} from './terse-output.js';
 import {estimatedFullLength, isSnapshotCut} from './string-identity.js';
 export {ScanTimeoutError, makeScanBudget};
@@ -2351,7 +2351,7 @@ export function toolResult(text: string, headerOverride?: string | null) {
       ? (headerOverride ?? '')
       : read.length > 0
         ? pathsHeader(read)
-        : shouldEmitHeader()
+        : activeSnapshotUsedInScope() && shouldEmitHeader()
           ? snapshotHeader()
           : '';
   const notice = takeActiveNotice();

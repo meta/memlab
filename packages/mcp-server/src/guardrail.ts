@@ -201,13 +201,15 @@ function installUnknownParamRejection(server: McpServer): void {
         if (shape != null) {
           const translated = translateAliases(req.params.arguments, shape);
           if (translated != null && 'error' in translated) {
-            return toolResult(`⚠ ${translated.error}`);
+            // A refusal read no snapshot, so it names none.
+            return toolResult(`⚠ ${translated.error}`, null);
           }
           const args = translated?.args ?? req.params.arguments;
           const unknown = unknownParamNames(args, shape);
           if (unknown.length > 0) {
             return toolResult(
               unknownParamMessage(req.params.name, unknown, shape),
+              null,
             );
           }
           if (translated != null && translated.notes.length > 0) {
@@ -219,7 +221,7 @@ function installUnknownParamRejection(server: McpServer): void {
               type: 'text',
               text: `_Read ${translated.notes.join('; ')}._`,
             };
-            if (result == null) return toolResult(note.text);
+            if (result == null) return toolResult(note.text, null);
             if (Array.isArray(result.content)) result.content.unshift(note);
             else result.content = [note];
             return result;
@@ -584,6 +586,7 @@ export function installAnalysisGuardrail(server: McpServer): void {
                   est,
                   (params as {background?: unknown}).background === true,
                 ),
+                null,
               );
             }
             // No free job slot: run in the foreground as before.

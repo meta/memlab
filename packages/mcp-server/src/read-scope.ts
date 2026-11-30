@@ -28,13 +28,17 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 interface ReadScope {
   files: string[];
   lastPath: string | null;
+  usedActive: boolean;
   parent: ReadScope | undefined;
 }
 
 const scope = new AsyncLocalStorage<ReadScope>();
 
 export function runWithReadScope<T>(fn: () => Promise<T>): Promise<T> {
-  return scope.run({files: [], lastPath: null, parent: scope.getStore()}, fn);
+  return scope.run(
+    {files: [], lastPath: null, usedActive: false, parent: scope.getStore()},
+    fn,
+  );
 }
 
 /** Record that the current call read `filePath`. */
@@ -44,6 +48,24 @@ export function noteSnapshotRead(filePath: string): void {
   setLastPath(store, filePath);
   const name = labelFor(filePath);
   if (!store.files.includes(name)) store.files.push(name);
+}
+
+/**
+ * Record that the current call read the active snapshot, so its result may
+ * name it. A call that read none (a refusal, `memlab_finding_index`,
+ * `memlab_job_status`) must not print a header for a snapshot it never
+ * touched: that reads as if it ran against it.
+ */
+export function noteActiveSnapshotUsed(): void {
+  for (let s = scope.getStore(); s != null; s = s.parent) s.usedActive = true;
+}
+
+/**
+ * Whether the current call read the active snapshot. True outside any scope,
+ * where nothing tracks it (an in-process call from a test).
+ */
+export function activeSnapshotUsedInScope(): boolean {
+  return scope.getStore()?.usedActive ?? true;
 }
 
 /**

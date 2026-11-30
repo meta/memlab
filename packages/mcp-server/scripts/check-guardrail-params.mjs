@@ -264,3 +264,79 @@ test('job_status wait_ms over the cap is clamped, not refused', async () => {
   );
   assert.match(textOf(r), /no job `nope`/);
 });
+
+const hs = await load('heap-state.js');
+
+function withResident() {
+  hs.clearAllSnapshots();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guardrail-header-'));
+  const file = path.join(dir, 'rung_07_c120.heapsnapshot');
+  fs.writeFileSync(file, 'x');
+  hs.setSnapshot({}, file, {
+    fileName: 'rung_07_c120.heapsnapshot',
+    nodeCount: 3,
+    edgeCount: 0,
+    totalSize: 1024,
+    env: 'browser',
+  });
+}
+
+test('a refusal never prints the active-snapshot header', async () => {
+  withResident();
+  const {server, call} = fakeServer();
+  server.tool(
+    'memlab_fake_header_refusal',
+    'fake',
+    {node_ids: z.array(z.number()).optional()},
+    async () => toolResult('ran'),
+  );
+  const unknown = await call('memlab_fake_header_refusal', {nope: 1});
+  assert.match(textOf(unknown), /does not accept `nope`/);
+  assert.doesNotMatch(textOf(unknown), /> Snapshot:/);
+  const ambiguous = await call('memlab_fake_header_refusal', {
+    node_id: 1,
+    node_ids: [2],
+  });
+  assert.match(textOf(ambiguous), /different values/);
+  assert.doesNotMatch(textOf(ambiguous), /> Snapshot:/);
+});
+
+test('only a call that read the active snapshot prints its header', async () => {
+  withResident();
+  const {server, call} = fakeServer();
+  server.tool('memlab_fake_reads', 'fake', {}, async () => {
+    hs.getSnapshot();
+    return toolResult('read it');
+  });
+  server.tool('memlab_fake_no_read', 'fake', {}, async () =>
+    toolResult('read nothing'),
+  );
+  assert.match(
+    textOf(await call('memlab_fake_reads', {})),
+    /> Snapshot: rung_07_c120\.heapsnapshot/,
+  );
+  assert.doesNotMatch(
+    textOf(await call('memlab_fake_no_read', {})),
+    /> Snapshot:/,
+  );
+});
+
+test('finding_index replies carry no snapshot header', async () => {
+  withResident();
+  const before = process.env.MEMLAB_FINDINGS_INDEX;
+  process.env.MEMLAB_FINDINGS_INDEX = path.join(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'guardrail-findings-')),
+    'findings.json',
+  );
+  try {
+    const {server, call} = fakeServer();
+    const {registerFindingIndex} = await load('tools/finding-index.js');
+    registerFindingIndex(server);
+    const r = await call('memlab_finding_index', {action: 'list'});
+    assert.match(textOf(r), /Index: /);
+    assert.doesNotMatch(textOf(r), /> Snapshot:/);
+  } finally {
+    if (before == null) delete process.env.MEMLAB_FINDINGS_INDEX;
+    else process.env.MEMLAB_FINDINGS_INDEX = before;
+  }
+});

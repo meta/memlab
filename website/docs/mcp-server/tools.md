@@ -94,3 +94,6 @@ These conventions hold across the tools:
   ambiguous, such as an alias and the name it means given different values.
   A budget past its maximum, such as `wait_ms` or `limit`, is read as the
   maximum, with a note.
+- **Snapshot header.** A reply starts with `> Snapshot: …` only when the call
+  read that snapshot. A refusal, and a tool that reads no snapshot (such as
+  `memlab_finding_index`), prints none.

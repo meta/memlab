@@ -1347,6 +1347,7 @@ async function runFindingBatch(
       '',
       ...lines,
     ].join('\n'),
+    null,
   );
 }
 
@@ -1665,8 +1666,10 @@ export function registerFindingIndex(server: McpServer): void {
         // the wrong file", and a write benefits from it most — an import that
         // landed in a neighbouring index looks identical to one that worked.
         const result = (text: string): ReturnType<typeof toolResult> =>
+          // It reads no snapshot, so its reply names none.
           toolResult(
             text.includes(indexPathLine) ? text : `${text}\n\n${indexPathLine}`,
+            null,
           );
 
         if (action === 'export') {
