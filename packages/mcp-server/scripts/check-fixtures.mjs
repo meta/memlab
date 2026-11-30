@@ -1208,6 +1208,7 @@ await shapeCheck(
         '  const i = helpers.arrayInfo(at(k));',
         '  result[k] = {len: helpers.arrayLen(at(k)), length: i.length, exact: i.exact, method: i.method, upper: i.upper};',
         '}',
+        "for (let i = 0; i < 3; i++) helpers.arrayLen(at('__fixtureDict'));",
       ].join('\n'),
     });
     const json = JSON.parse(text.match(/^\{[\s\S]*?^\}$/m)[0]);
@@ -1248,6 +1249,10 @@ await shapeCheck(
     assert(
       /\[note\] helpers\.arrayLen/.test(text),
       `note: ${text.slice(-500)}`,
+    );
+    assert(
+      (text.match(/with no entry holding an object/g) ?? []).length === 1,
+      `one unknown-length note per call: ${text.slice(-800)}`,
     );
   },
 );

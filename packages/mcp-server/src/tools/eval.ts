@@ -4470,6 +4470,7 @@ export async function runEval({
     // is now its store's capacity (see `arrayInfo`), with a note.
     let arrayLenEstimated = false;
     let arrayLenSparse = false;
+    let arrayLenUnknown = false;
     const arrayLen = (nodeOrId: number | {id: number}): number | null => {
       const n = resolveNode(nodeOrId);
       if (n == null) return null;
@@ -4494,9 +4495,12 @@ export async function runEval({
       if (info?.method === 'dictionary' && info.length == null) {
         // A dictionary array of numbers records no entry: its length is
         // unknown, not 0.
-        consoleOutput.push(
-          `[note] helpers.arrayLen(${n.id}): a dictionary (sparse) array with no entry holding an object (numbers are not recorded in a snapshot), so its length is unknown; returned null. helpers.arrayInfo(id) gives the bounds.`,
-        );
+        if (!arrayLenUnknown) {
+          arrayLenUnknown = true;
+          consoleOutput.push(
+            `[note] helpers.arrayLen(${n.id}): a dictionary (sparse) array with no entry holding an object (numbers are not recorded in a snapshot), so its length is unknown; returned null. helpers.arrayInfo(id) gives the bounds.`,
+          );
+        }
         return null;
       }
       if (info == null || info.method !== 'store-capacity') return count;
