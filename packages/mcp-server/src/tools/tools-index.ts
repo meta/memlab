@@ -793,6 +793,10 @@ const GROUPS: Group[] = [
         'Record findings as you go so the write-up is not reconstructed from memory. Keyed by retainer path, or by `kind` + `keys` for update queues, collections and probes; `list` filters by round, title, kind and `dev_only` (a finding only a development build has); `search` ranks findings by the words of a free-text `query` in their title, note, signature, keys and classes (a typo still matches); `cover` stores the served revision and gating hash. With `run_dir` the workstream comes from run.json; a NEW `check` lists probable duplicates to `reconfirm` instead. A fix records the diffs or commits that carry it, its A/B (a fix without `verified_by_ab` is answered with a warning) and its `fix_outcome` once shipped; `stale` lists fixes whose outcome was never settled or whose gate stopped serving, and entries with a recorded fix still stored as known.',
       ],
       [
+        'memlab_finding_note',
+        "Send your write-up of one finding to the leak-hunt runs app: `explanation`, `root_cause`, `suggested_fix`, and a fix's `fix_diff` and `fix_rationale`, for the round in `run_dir`. Quoted values, URLs and ids are hashed on this host before the note is recorded.",
+      ],
+      [
         'memlab_validate_finding',
         'Before filing: does the write-up declare every check (reproduced, at rest, production-like, retainer path, per-cycle rate, not a known artifact, and the fix verdict for a fix) with evidence or a reason, and were the checks its claim rests on actually measured? VALID or INVALID with each problem.',
       ],

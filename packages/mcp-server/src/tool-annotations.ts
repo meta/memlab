@@ -87,6 +87,11 @@ const WRITES: Record<
     idempotent: false,
     openWorld: false,
   },
+  memlab_finding_note: {
+    destructive: false,
+    idempotent: false,
+    openWorld: false,
+  },
   memlab_metric: {destructive: false, idempotent: true, openWorld: false},
   memlab_ladder: {destructive: false, idempotent: true, openWorld: false},
 };

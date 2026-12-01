@@ -1,0 +1,50 @@
+{
+  "comment": "Cases the server's note-scrub.ts and the plugin's run_record.py must both scrub the same way. Each `out` hashes the matched span with sha256, first 12 hex.",
+  "cases": [
+    {
+      "name": "class names, edge names, counts and diff numbers stay",
+      "in": "ChatListItem is held by _listeners on EventEmitter: +316 objects per cycle, fixed by D135004827.",
+      "out": "ChatListItem is held by _listeners on EventEmitter: +316 objects per cycle, fixed by D135004827."
+    },
+    {
+      "name": "a URL is hashed",
+      "in": "The tab at https://example.com/messages/t/123 kept it.",
+      "out": "The tab at (url d89a0b3c98aa) kept it."
+    },
+    {
+      "name": "a script or mail link is hashed like a URL",
+      "in": "Not [this](javascript:alert(1)) either.",
+      "out": "Not [this]((url 6fbeb4b257ed))) either."
+    },
+    {
+      "name": "an email address is hashed",
+      "in": "Rows for someone@example.com stayed.",
+      "out": "Rows for (email 72497f475e4f) stayed."
+    },
+    {
+      "name": "double-quoted strings are hashed",
+      "in": "The cache key was \"user draft text\" each time.",
+      "out": "The cache key was (string 38e7c561208b) each time."
+    },
+    {
+      "name": "an apostrophe is not a quote",
+      "in": "The app's store doesn't drop the listener's closure.",
+      "out": "The app's store doesn't drop the listener's closure."
+    },
+    {
+      "name": "a single-quoted span is hashed",
+      "in": "keyed by 'secret label' in the map",
+      "out": "keyed by (string 005299235f92) in the map"
+    },
+    {
+      "name": "long ids, hex tokens and id-carrying identifiers are hashed",
+      "in": "chat 100012345678 under user_88123 with token 0123456789abcdef0123",
+      "out": "chat (number 8efac64590a1) under (value 40f143cdce01) with token (hex 1bd8fd472970)"
+    },
+    {
+      "name": "control characters are dropped and CRLF becomes LF",
+      "in": "line one\r\nline\u0007 two",
+      "out": "line one\nline two"
+    }
+  ]
+}

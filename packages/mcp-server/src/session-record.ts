@@ -43,7 +43,9 @@ import {SERVER_VERSION} from './server-version.js';
  * rounds by that hash.
  *
  * A record holds verdicts, counts, class names and that round summary. It
- * never holds snapshot paths, string contents or the answer text.
+ * never holds snapshot paths, string contents or the answer text. The one
+ * kind with prose, `finding_note`, holds only what the agent wrote about a
+ * finding, after `scrubNote` has hashed what it quoted.
  */
 
 /** Bumped when a field changes meaning or goes away; new fields keep it. */
@@ -56,6 +58,7 @@ export type RecordKind =
   | 'finding_check'
   | 'optimization'
   | 'retainer_trace'
+  | 'finding_note'
   | 'tool_call';
 
 export interface RecordRound {

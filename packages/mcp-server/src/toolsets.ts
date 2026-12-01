@@ -66,6 +66,7 @@ export const CORE_TOOLS = new Set([
   'memlab_validate_finding',
   'memlab_growth_check',
   'memlab_coverage_check',
+  'memlab_finding_note',
 ]);
 
 function parseSelection(raw: string | undefined): Set<string> | null {
