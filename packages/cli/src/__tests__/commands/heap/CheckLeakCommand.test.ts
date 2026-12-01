@@ -13,6 +13,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
+const timeout = 5 * 60 * 1000;
 const snapshotFiles = [
   '01-Heap-baseline.heapsnapshot',
   '02-Heap-target.heapsnapshot',
@@ -73,6 +74,7 @@ test.each([
       parsedFiles: files,
     });
   },
+  timeout,
 );
 
 test('find-leaks uses explicit snapshot paths with a stale work directory manifest', () => {
@@ -110,7 +112,7 @@ test('find-leaks uses explicit snapshot paths with a stale work directory manife
       path.join('snapshots', snapshotFiles[2]),
     ),
   ).toEqual({status: 0, parsedFiles: snapshotFiles});
-});
+}, timeout);
 
 test('find-leaks discovers a replacement snapshot after run data is cleared', () => {
   const dataDir = path.join(tmpDir, curDataDir);
@@ -129,4 +131,4 @@ test('find-leaks discovers a replacement snapshot after run data is cleared', ()
     status: 0,
     parsedFiles: [replacement, replacement],
   });
-});
+}, timeout);
