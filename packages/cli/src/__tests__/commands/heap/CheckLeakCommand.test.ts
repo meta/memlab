@@ -44,8 +44,8 @@ function writeSnapshots(dir: string, files: string[]): void {
   );
 }
 
-function runCLI(...args: string[]) {
-  const {status, stderr} = spawnSync(
+function invokeCLI(...args: string[]) {
+  return spawnSync(
     process.execPath,
     [path.join(__dirname, '../../../runner.js'), ...args],
     {
@@ -54,6 +54,10 @@ function runCLI(...args: string[]) {
       env: {...process.env, TMPDIR: tmpDir, TMP: tmpDir, TEMP: tmpDir},
     },
   );
+}
+
+function runCLI(...args: string[]) {
+  const {status, stderr} = invokeCLI(...args);
   const parsedFiles = [
     ...stderr.matchAll(/parsing (.*\.heapsnapshot) \.\.\./g),
   ].map(([, file]) => path.basename(file));
@@ -73,6 +77,19 @@ test.each([
       status: 0,
       parsedFiles: files,
     });
+  },
+  timeout,
+);
+
+test(
+  'find-leaks --snapshot-dir fails clearly when the snapshot count does not match the steps',
+  () => {
+    const dir = path.join(tmpDir, 'snapshots');
+    writeSnapshots(dir, [...snapshotFiles, '04-Heap-extra.heapsnapshot']);
+
+    const {status, stderr} = invokeCLI('find-leaks', '--snapshot-dir', dir);
+    expect(status).toBe(1);
+    expect(stderr).toContain(`expected 3 heap snapshots in ${dir}, found 4`);
   },
   timeout,
 );

@@ -1334,14 +1334,16 @@ function loadTabsOrder(metaFile: Optional<string> = void 0): E2EStepInfo[] {
     file === config.externalSnapshotVisitOrderFile &&
     config.externalSnapshotDir
   ) {
-    const files = getSnapshotFilesInDir(
-      path.resolve(config.externalSnapshotDir),
-    );
-    if (files.length === tabsOrder.length) {
-      tabsOrder.forEach((tab, index) => {
-        tab.snapshotFile = files[index];
-      });
+    const dir = path.resolve(config.externalSnapshotDir);
+    const files = getSnapshotFilesInDir(dir);
+    if (files.length !== tabsOrder.length) {
+      throw haltOrThrow(
+        `expected ${tabsOrder.length} heap snapshots in ${dir}, found ${files.length}`,
+      );
     }
+    tabsOrder.forEach((tab, index) => {
+      tab.snapshotFile = files[index];
+    });
   }
   return tabsOrder;
 }
