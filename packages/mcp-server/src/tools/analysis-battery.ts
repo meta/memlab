@@ -48,6 +48,7 @@ import {
   workerHeapSummary,
 } from '../run-manifest.js';
 import {readArms} from './ab-compare.js';
+import type {TraceTarget} from './leak-report.js';
 import type {Arm} from './ab-compare.js';
 import {hasInvariants} from '../judges.js';
 import {resolveProbeSet} from '../probe-sets.js';
@@ -389,6 +390,55 @@ interface Step {
   args: Record<string, unknown>;
   /** Output file stem, when the tool's name alone would not tell runs apart. */
   stem?: string;
+  /**
+   * A `memlab_retainer_trace` of the leak report's Nth trace target (0 is
+   * the strongest). Its args are filled in when it runs, and it is skipped
+   * when the report named fewer targets.
+   */
+  traceRank?: number;
+}
+
+/**
+ * Retainer traces of the leak report's top candidates, one step per rank,
+ * run on the final rung once the deep dive has loaded it.
+ */
+export function traceSteps(count: number): Step[] {
+  return Array.from({length: count}, (_, rank) => ({
+    tool: 'memlab_retainer_trace',
+    args: {},
+    stem: `memlab_retainer_trace.${rank + 1}`,
+    traceRank: rank,
+  }));
+}
+
+/** Insert `steps` right after the plan's `memlab_load_snapshot`, if it has one. */
+export function withTraceSteps(plan: Step[], steps: Step[]): Step[] {
+  const at = plan.findIndex(st => st.tool === 'memlab_load_snapshot');
+  if (at < 0 || steps.length === 0) return plan;
+  return [...plan.slice(0, at + 1), ...steps, ...plan.slice(at + 1)];
+}
+
+/**
+ * The trace target a `traceRank` step traces: the report's Nth target, if
+ * its node id belongs to `finalRung`, the rung the deep dive loads.
+ */
+export function traceTargetFor(
+  targets: readonly TraceTarget[],
+  rank: number,
+  finalRung: string,
+): TraceTarget | null {
+  const target = targets.at(rank);
+  if (target == null) return null;
+  return path.resolve(target.snapshot) === path.resolve(finalRung)
+    ? target
+    : null;
+}
+
+/** `trace_targets` from a `memlab_leak_report` result, or none. */
+export function traceTargetsOf(result: unknown): TraceTarget[] {
+  const targets = (result as {structuredContent?: {trace_targets?: unknown}})
+    ?.structuredContent?.trace_targets;
+  return Array.isArray(targets) ? (targets as TraceTarget[]) : [];
 }
 
 /**
@@ -847,6 +897,12 @@ const DIGEST_PATTERNS: ReadonlyArray<{tool: RegExp; re: RegExp; max: number}> =
       tool: /leak_report/,
       re: /^\*\*Settle: |^> ⚠️ \*\*UNSETTLED|^\| [A-Za-z(]/,
       max: 10,
+    },
+    // Which candidate, and whether the path shown is its only holder.
+    {
+      tool: /retainer_trace/,
+      re: /^Leak candidate #|^(Production r|R)etainer trace for @|^⚠ \*\*This is ONE path/,
+      max: 3,
     },
     // The headline, not the table: "N HELD / M DRAINED" is the one line that
     // tells a reader whether the round's leak list means anything.
@@ -1589,6 +1645,16 @@ export function registerAnalysisBattery(server: McpServer): void {
         .describe(
           'How many TABLE rows each row-shaped tool contributes to the digest (default 5). `memlab_leak_report` printed 8 rows with full retainer strings on every round of a sweep, and with the idle floor subtracted most rounds have one or two interesting ones. Headline lines are never budgeted away, and the full table is always in `<out_dir>/<tool>.txt`.',
         ),
+      trace_top: z
+        .number()
+        .int()
+        .min(0)
+        .max(5)
+        .optional()
+        .default(3)
+        .describe(
+          "Retainer-trace this many of the leak report's top candidates (default 3, at most 5, 0 for none): a `memlab_retainer_trace` of each one's largest traceable instance in the final rung, written to `memlab_retainer_trace.<rank>.txt` and recorded with the round, so a candidate arrives with the path that holds it rather than a call to make. Not run on an A/B round or a split ladder, whose report and deep dive read different rungs.",
+        ),
       skip: z
         .array(z.string())
         .optional()
@@ -1626,6 +1692,7 @@ export function registerAnalysisBattery(server: McpServer): void {
         wait_timeout_ms,
         skip,
         probes,
+        trace_top,
         async: runAsync,
         isolate,
       },
@@ -1810,7 +1877,7 @@ export function registerAnalysisBattery(server: McpServer): void {
             ? perArmPlan(basePlan, ab, run_dir, probeSet?.name ?? null)
             : splitSegment != null
               ? segmentPlan(basePlan, splitSegment)
-              : basePlan,
+              : withTraceSteps(basePlan, traceSteps(trace_top)),
           skip,
         );
 
@@ -1878,6 +1945,7 @@ export function registerAnalysisBattery(server: McpServer): void {
           let finished = 0;
 
           const stems = outputStems(plan);
+          let traceTargets: TraceTarget[] = [];
           // Ladder steps share rungs: keep each parsed rung for the next step.
           const {stats: rungStats} = await runWithRungRetention(async () => {
             for (const [stepIndex, step] of plan.entries()) {
@@ -1911,6 +1979,24 @@ export function registerAnalysisBattery(server: McpServer): void {
                 skip();
                 continue;
               }
+              let args = step.args;
+              let traced: TraceTarget | null = null;
+              if (step.traceRank != null) {
+                // Fewer candidates than ranks, or a report on another rung,
+                // is nothing to trace rather than a failure.
+                traced = traceTargetFor(
+                  traceTargets,
+                  step.traceRank,
+                  finalRung,
+                );
+                if (traced == null) {
+                  skipped++;
+                  tracked.doneSteps = finished;
+                  skip();
+                  continue;
+                }
+                args = {node_id: traced.node_id};
+              }
               const entry = getRegisteredTool(step.tool);
               if (entry == null) {
                 // A profile naming a tool this build does not have is a bug in the
@@ -1928,11 +2014,18 @@ export function registerAnalysisBattery(server: McpServer): void {
               try {
                 const parsed =
                   entry.shape != null
-                    ? z.object(entry.shape as never).parse(step.args)
-                    : step.args;
-                text = textOf(
-                  await runWithReadScope(async () => entry.handler(parsed, {})),
+                    ? z.object(entry.shape as never).parse(args)
+                    : args;
+                const result = await runWithReadScope(async () =>
+                  entry.handler(parsed, {}),
                 );
+                text = textOf(result);
+                if (step.tool === 'memlab_leak_report') {
+                  traceTargets = traceTargetsOf(result);
+                }
+                if (traced != null) {
+                  text = `Leak candidate #${(step.traceRank ?? 0) + 1}: \`${traced.class}\` (${traced.type})\n\n${text}`;
+                }
               } catch (err: unknown) {
                 text = `ERROR: ${err instanceof Error ? err.message : String(err)}`;
                 failures.push(`${step.tool}: ${text.slice(0, 160)}`);
@@ -2381,6 +2474,7 @@ export function registerAnalysisBattery(server: McpServer): void {
               digest_rows,
               skip,
               probes,
+              trace_top,
             })
           : executeAndMark();
         void work.then(

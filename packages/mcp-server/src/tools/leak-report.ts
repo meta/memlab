@@ -9,6 +9,7 @@
  */
 
 import {samplesSection} from '../run-samples.js';
+import {structuredResult} from '../structured.js';
 import {
   explainedTotals,
   familiesSection,
@@ -203,6 +204,18 @@ const PROSE_NAME_MAX = 60;
  * A CLIPPED name still reads as pasteable and matches nothing.
  */
 const PASTEABLE_NAME_MAX = 200;
+
+/** Candidates the structured result names an example node of, strongest first. */
+const TRACE_TARGETS_MAX = 5;
+
+/** A leak candidate's largest traceable instance in the report's final rung. */
+export interface TraceTarget {
+  class: string;
+  type: string;
+  node_id: number;
+  /** The rung file `node_id` belongs to. */
+  snapshot: string;
+}
 
 function proseName(row: {name: string; type: string}): string {
   const flat = displayName(row).replace(/\s+/g, ' ').trim();
@@ -988,6 +1001,7 @@ export function registerLeakReport(server: McpServer): void {
             : null;
 
         const evidence = new Map<string, Evidence>();
+        let traceTargets: TraceTarget[] = [];
         for (const c of candidates) {
           evidence.set(c.key, {
             total: 0,
@@ -1972,7 +1986,7 @@ export function registerLeakReport(server: McpServer): void {
         // NOT a row the table just disowned. This filtered artifacts only,
         // so a report whose top row reads "dev-only MODULE — must not be
         // filed" still closed by telling the reader to retainer-trace it.
-        const strongest = candidates.find(r => {
+        const traceable = candidates.filter(r => {
           const e = evidence.get(r.key);
           if (e == null || e.example == null) return false;
           if (r.artifact != null || r.trend !== 'monotonic-up') return false;
@@ -1980,6 +1994,15 @@ export function registerLeakReport(server: McpServer): void {
           const devShare = e.total > 0 ? e.devOnly / e.total : 0;
           return !(showDevOnly && devShare >= DEV_ONLY_SHARE);
         });
+        const strongest = traceable.at(0);
+        // For a program that traces them, e.g. the analysis battery's
+        // `trace_top` steps. The ids are only valid in `snapshot`.
+        traceTargets = traceable.slice(0, TRACE_TARGETS_MAX).map(r => ({
+          class: clampLabel(r.name, PASTEABLE_NAME_MAX),
+          type: r.type,
+          node_id: (evidence.get(r.key)?.example as IHeapNode).id,
+          snapshot: steps[n - 1].localPath,
+        }));
         if (strongest) {
           const ev = evidence.get(strongest.key) as Evidence;
           const example = ev.example as IHeapNode;
@@ -2058,13 +2081,14 @@ export function registerLeakReport(server: McpServer): void {
               .join('\n')
               .replace(/\n{3,}/g, '\n\n')
           : lines.join('\n');
-        return toolResult(
+        return structuredResult(
           capReportSize(
             compact == null && isCompact
               ? `${AUTO_COMPACT_NOTE}\n\n${kept}`
               : kept,
           ),
-          pathsHeader(steps.map(s => s.label)),
+          {trace_targets: traceTargets},
+          {snapshot: null, header: pathsHeader(steps.map(s => s.label))},
         );
       } catch (err) {
         return errorResult(err);
