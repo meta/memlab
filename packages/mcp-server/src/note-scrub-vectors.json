@@ -45,6 +45,26 @@
       "name": "control characters are dropped and CRLF becomes LF",
       "in": "line one\r\nline\u0007 two",
       "out": "line one\nline two"
+    },
+    {
+      "name": "quoted URLs are hashed by their own text",
+      "in": "\"https://a.example/x\" and \"https://b.example/y\"",
+      "out": "(string c8218c617b3b) and (string 603a6087fdde)"
+    },
+    {
+      "name": "a single-quoted span with an apostrophe in it is hashed",
+      "in": "said 'don't tell anyone' twice",
+      "out": "said (string 68b7f4f2aeca) twice"
+    },
+    {
+      "name": "a quoted span of any length is hashed",
+      "in": "key \"x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x\" end",
+      "out": "key (string 3e3d38ae9fe4) end"
+    },
+    {
+      "name": "home, temp and data paths are hashed, routes and ratios stay",
+      "in": "saved to /tmp/leakhunt-ab/snapshots/s3.heapsnapshot and ~/notes/r1.md; /api/rounds grew 3/4 objects/cycle",
+      "out": "saved to (path 98c145102230) and (path 9e0427cf6e4a); /api/rounds grew 3/4 objects/cycle"
     }
   ]
 }

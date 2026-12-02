@@ -14,8 +14,9 @@ import {createHash} from 'crypto';
  * Prose written about a finding (an explanation, a root cause, a fix's
  * rationale, a round write-up) leaves the host in a record, so it is scrubbed
  * first. What an agent quotes from a heap or a page is replaced by a short
- * hash: URLs, email addresses, quoted strings, long digit and hex runs (ids,
- * tokens) and identifiers carrying such a run. A hash is the same in every
+ * hash: URLs, file paths under a home or temp directory, email addresses,
+ * quoted strings, long digit and hex runs (ids, tokens) and identifiers
+ * carrying such a run. A hash is the same in every
  * session, so two notes that quote the same value still match. Class names,
  * edge names, code identifiers, counts and diff numbers stay readable.
  *
@@ -31,20 +32,28 @@ function shortHash(text: string): string {
 }
 
 const RULES: ReadonlyArray<{kind: string; pattern: RegExp}> = [
+  // Quoted spans first, of any length on one line, so a quoted URL or path is
+  // hashed by its own text.
+  {kind: 'string', pattern: /"[^"\n]+"/g},
+  {kind: 'string', pattern: /“[^”\n]+”/g},
+  // A single-quoted span opens and closes between word boundaries, and an
+  // apostrophe between two letters inside it (`'don't'`) does not close it,
+  // so a lone apostrophe (the app's state) is left alone.
+  {kind: 'string', pattern: /(?<![\w'])'(?:[^'\n]|(?<=\w)'(?=\w))+'(?![\w'])/g},
   {
     kind: 'url',
     pattern:
-      /\b(?:https?|wss?|ftp|file|blob|data|mailto|javascript|chrome-extension):[^\s<>"'`)\]]+/gi,
+      // eslint-disable-next-line no-control-regex -- stops at a placeholder's delimiter
+      /\b(?:https?|wss?|ftp|file|blob|data|mailto|javascript|chrome-extension):[^\s<>"'`)\]\u0000]+/gi,
+  },
+  // A snapshot, screenshot or home path names the person and the round.
+  {
+    kind: 'path',
+    pattern:
+      // eslint-disable-next-line no-control-regex -- stops at a placeholder's delimiter
+      /(?<![\w.~/-])(?:~|\/(?:tmp|home|data|Users|var|private|root|mnt|run|opt))\/[^\s<>"'`()[\],;\u0000]*/g,
   },
   {kind: 'email', pattern: /[\w.%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g},
-  {kind: 'string', pattern: /"[^"\n]{1,500}"/g},
-  {kind: 'string', pattern: /“[^”\n]{1,500}”/g},
-  // A single-quoted span only between word boundaries, so an apostrophe
-  // (the app's state) is left alone.
-  {
-    kind: 'string',
-    pattern: /(?<![\w'])'[^'\n]{1,200}'(?![\w'])/g,
-  },
   {kind: 'value', pattern: /\b[A-Za-z][A-Za-z0-9]*[_-]\d{4,}\w*/g},
   {kind: 'hex', pattern: /\b[0-9a-f]{16,}\b/gi},
   {kind: 'number', pattern: /\b\d{9,}\b/g},

@@ -129,7 +129,16 @@ test('a note without any prose, or with a bad fix reference, is refused', async 
     ],
     [
       {run_dir: dir, fingerprint: 'A', explanation: 'x', fix_diff: 'D1 D2'},
-      /short reference/,
+      /diff number/,
+    ],
+    [
+      {
+        run_dir: dir,
+        fingerprint: 'A',
+        explanation: 'x',
+        fix_diff: 'user_88123',
+      },
+      /diff number/,
     ],
     [
       {run_dir: dir, fingerprint: 'A', fix_rationale: 'because'},

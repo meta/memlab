@@ -24,8 +24,8 @@ const NOTE_FIELDS = [
   'fix_rationale',
 ] as const;
 
-/** A diff, task or other reference to the fix: `D123`, `T123`, a short slug. */
-const FIX_REF = /^[A-Za-z0-9_.:-]{1,64}$/;
+/** The fix's diff number. Nothing else, since it is stored as given. */
+const FIX_REF = /^D\d{1,12}$/;
 
 export function registerFindingNote(server: McpServer): void {
   server.tool(
@@ -87,7 +87,7 @@ export function registerFindingNote(server: McpServer): void {
         }
         if (params.fix_diff != null && !FIX_REF.test(params.fix_diff)) {
           return errorResult(
-            '`fix_diff` must be a short reference such as D123 (letters, digits, `_`, `.`, `:`, `-`).',
+            "`fix_diff` must be the fix's diff number, such as D123456789.",
           );
         }
         if (params.fix_rationale != null && params.fix_diff == null) {
