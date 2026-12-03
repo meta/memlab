@@ -1300,6 +1300,12 @@ export function registerLoadSnapshot(server: McpServer): void {
         .describe(
           "Print the standing notes about the app — duplicated strings, high instance counts — again. They are shown ONCE PER APP per session, because they describe the application rather than the capture and are identical on every rung of a ladder; loading a second app shows that app's own notes.",
         ),
+      verbose: z
+        .boolean()
+        .optional()
+        .describe(
+          'Print every note on this load: the standing notes about the app (duplicated strings, high instance counts) and the full replace-mode advice, which are otherwise printed once per app (notes) or once per session (advice). Unlike `repeat_notes`, it does not change what later loads print.',
+        ),
       quiet: z
         .boolean()
         .optional()
@@ -1370,6 +1376,7 @@ export function registerLoadSnapshot(server: McpServer): void {
         keep_previous,
         quiet,
         repeat_notes,
+        verbose,
         suppress_suggestions,
         max_file_size_mb,
         max_nodes,
@@ -1393,6 +1400,7 @@ export function registerLoadSnapshot(server: McpServer): void {
           keep_previous,
           quiet,
           repeat_notes,
+          verbose,
           suppress_suggestions,
           max_file_size_mb,
           max_nodes,
@@ -1871,10 +1879,19 @@ export function registerLoadSnapshot(server: McpServer): void {
         const envLabel = envLabelOf({env, realm});
         const lines: string[] = [];
         if (evictionNote != null) lines.push(evictionNote);
+        // The advice once per session; after that a replace says only what
+        // it replaced, and nothing when the eviction note above already did.
         if (previousMeta && !keep_previous) {
-          lines.push(
-            `⚠ Replacing previously loaded snapshot "${previousMeta.fileName}" — pass \`keep_previous: true\` to hold BOTH resident and diff them (memlab_diff_snapshots, memlab_explain_delta, memlab_identity_diff, memlab_population_diff all need two). An A/B that evicts its own baseline pays for a second full load of it.`,
-          );
+          // Evaluated first, as the standing notes are: a verbose load still
+          // marks the advice given.
+          const firstAdvice = shouldEmitNote('load-snapshot:replace-advice');
+          if (firstAdvice || verbose === true) {
+            lines.push(
+              `⚠ Replacing previously loaded snapshot "${previousMeta.fileName}" — pass \`keep_previous: true\` to hold BOTH resident and diff them (memlab_diff_snapshots, memlab_explain_delta, memlab_identity_diff, memlab_population_diff all need two). An A/B that evicts its own baseline pays for a second full load of it.`,
+            );
+          } else if (evictionNote == null) {
+            lines.push(`Replaced "${previousMeta.fileName}".`);
+          }
         }
         if (fetchedFrom) {
           lines.push(`Fetched from Manifold: ${fetchedFrom}`);
@@ -1988,9 +2005,12 @@ export function registerLoadSnapshot(server: McpServer): void {
         // The key is consumed only when there IS something to suppress, so a
         // load with no standing notes does not spend the first-load slot.
         if (standing.length > 0) {
-          if (shouldEmitNote(standingNoteKey(snapshot, file_path))) {
+          const noteKey = standingNoteKey(snapshot, file_path);
+          // Evaluated first: a verbose load still marks the notes shown.
+          const first = shouldEmitNote(noteKey);
+          if (first || verbose === true) {
             lines.push('', ...standing);
-          } else {
+          } else if (shouldEmitNote(`${noteKey}:placeholder`)) {
             lines.push(
               '',
               // Describes what is ACTUALLY in `standing`. The fixed
@@ -2001,7 +2021,7 @@ export function registerLoadSnapshot(server: McpServer): void {
               // `standing.length > 0`, and every push into `standing`
               // records its kind alongside, so the set cannot be empty
               // here — a fallback would be dead text implying otherwise.
-              `_${standing.length} standing note(s) about this app (${[...standingKinds].join(', ')}) shown once per app per session — \`repeat_notes: true\` to see them again._`,
+              `_${standing.length} standing note(s) about this app (${[...standingKinds].join(', ')}) shown once per app per session — \`verbose: true\` prints them on one load, \`repeat_notes: true\` on the next of each app. Not said again for this app._`,
             );
           }
         }

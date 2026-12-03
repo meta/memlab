@@ -580,7 +580,7 @@ Load and parse a `.heapsnapshot` (or `.heapsnapshot.gz`) file. Builds indexes, c
 Input:  { file_path, alias?, keep_previous?: false, light?: false,
           max_file_size_mb?, max_nodes?, max_edges?, force?: false,
           force_reload?: false, quiet?, suppress_suggestions?, repeat_notes?: false,
-          orient? }
+          verbose?, orient? }
 Output: status, file path, node/edge counts, total size, handle, quick diagnosis
 ```
 

@@ -130,6 +130,11 @@ leave it out:
 - **Explanations are printed once per session.** A tool prints the note that
   explains its figures the first time in a session, and after that only says
   how many notes it left out. `repeat_notes: true` prints them again.
+  `memlab_load_snapshot` prints the notes about the app (duplicated strings,
+  high instance counts) on the first load of that app's snapshots, says once
+  that it left them out, and then stays quiet; the advice about replacing a
+  loaded snapshot is printed once per session. `verbose: true` prints all of
+  them on one load.
 - **Long retainer paths are folded.** `memlab_retainer_trace` prints a
   repeating pattern (such as a scope chain alternating closures and Contexts)
   once, with its repeat count, and keeps only the first and last 20 steps of

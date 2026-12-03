@@ -993,6 +993,61 @@ await check(
 );
 
 await check(
+  'load_snapshot: standing notes once per app, placeholder once, verbose prints them',
+  async () => {
+    const dir = path.join(tmp, 'notes-app');
+    fs.mkdirSync(dir, {recursive: true});
+    const copies = ['a', 'b', 'c', 'd'].map(n => {
+      const p = path.join(dir, `${n}.heapsnapshot`);
+      fs.copyFileSync(nodeSnapshot, p);
+      return p;
+    });
+    const load = (file_path, extra = {}) =>
+      call('memlab_load_snapshot', {file_path, light: true, ...extra});
+    const standing = text =>
+      (text.match(/^⚠ .*(duplicated \d|× `)/gm) ?? []).length;
+    const first = await load(copies[0]);
+    assert(
+      standing(first.text) > 0,
+      `no standing notes: ${first.text.slice(0, 600)}`,
+    );
+    const second = await load(copies[1]);
+    assert(
+      standing(second.text) === 0 &&
+        /standing note\(s\) about this app .*`verbose: true`/.test(
+          second.text,
+        ) &&
+        // The advice was given earlier this session; the eviction note
+        // already names what this load replaced, so no line repeats it.
+        /Replacing previously loaded snapshot/.test(second.text) === false &&
+        /This replace-mode load unloaded `a`/.test(second.text) &&
+        !/^Replaced "/m.test(second.text),
+      `second load: ${second.text.slice(0, 900)}`,
+    );
+    const third = await load(copies[2]);
+    assert(
+      standing(third.text) === 0 && !/standing note\(s\)/.test(third.text),
+      `third load: ${third.text.slice(0, 900)}`,
+    );
+    const verbose = await load(copies[3], {verbose: true});
+    assert(
+      standing(verbose.text) === standing(first.text) &&
+        /Replacing previously loaded snapshot "c\.heapsnapshot"/.test(
+          verbose.text,
+        ),
+      `verbose load: ${verbose.text.slice(0, 900)}`,
+    );
+    // A verbose load that gives the advice first marks it given.
+    await load(copies[0], {repeat_notes: true, verbose: true});
+    const after = await load(copies[1]);
+    assert(
+      !/Replacing previously loaded snapshot/.test(after.text),
+      `load after a verbose first advice: ${after.text.slice(0, 900)}`,
+    );
+  },
+);
+
+await check(
   'model_duplicates: identity escaping preserves character boundaries',
   async () => {
     const {showIdentity} = await import(
