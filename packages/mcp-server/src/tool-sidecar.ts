@@ -210,14 +210,44 @@ export function clearToolSidecars(outDir: string): void {
   }
 }
 
-/** Every battery sidecar in `dirs`, by stem, the first directory winning. */
-export function readToolSidecars(dirs: readonly string[]): ToolSidecar[] {
-  const out = new Map<string, ToolSidecar>();
+export interface SidecarSet {
+  /** The directory the sidecars come from, or null when no directory has one. */
+  dir: string | null;
+  sidecars: ToolSidecar[];
+  /** Other directories holding sidecars, all older: an earlier battery's. */
+  older: string[];
+}
+
+/**
+ * The sidecars of the latest battery among `dirs`: those of the directory
+ * whose newest sidecar was written last (the earlier directory on a tie). A
+ * battery clears and writes only its own output directory, so merging two
+ * directories would mix an earlier battery's verdicts in with this one's.
+ */
+export function readToolSidecars(dirs: readonly string[]): SidecarSet {
+  let best: {dir: string; mtime: number; sidecars: ToolSidecar[]} | null = null;
+  const found: string[] = [];
   for (const d of dirs) {
+    const sidecars: ToolSidecar[] = [];
+    let mtime = -Infinity;
     for (const name of jsonFiles(d) ?? []) {
-      const v = readSidecarFile(path.join(d, name));
-      if (v != null && !out.has(v.stem)) out.set(v.stem, v);
+      const file = path.join(d, name);
+      const v = readSidecarFile(file);
+      if (v == null) continue;
+      sidecars.push(v);
+      try {
+        mtime = Math.max(mtime, fs.statSync(file).mtimeMs);
+      } catch {
+        // removed since it was read
+      }
     }
+    if (sidecars.length === 0) continue;
+    found.push(d);
+    if (best == null || mtime > best.mtime) best = {dir: d, mtime, sidecars};
   }
-  return [...out.values()];
+  return {
+    dir: best?.dir ?? null,
+    sidecars: best?.sidecars ?? [],
+    older: found.filter(d => d !== best?.dir),
+  };
 }

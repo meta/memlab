@@ -351,7 +351,7 @@ export function registerRoundDigest(server: McpServer): void {
         .optional()
         .default('table')
         .describe(
-          '"table" (default) is the verdict table. "doc_markdown" is a short section for a team write-up: run, audit, heap and app_delta, detached DOM, leak candidates and settle from the battery output, a Next line naming the specialist calls for the leak candidates, and the interpretation left as TODO. "json" is one JSON object for a program: the audit verdict and its blocking/caveat checks, the ladder, sample counters, and every battery tool\'s sidecar (`<out_dir>/<tool>.json`: `{tool, stem, status, verdict?, headline?, columns, rows (at most 20), rows_total, structured?}`), also as `structuredContent`.',
+          '"table" (default) is the verdict table. "doc_markdown" is a short section for a team write-up: run, audit, heap and app_delta, detached DOM, leak candidates and settle from the battery output, a Next line naming the specialist calls for the leak candidates, and the interpretation left as TODO. "json" is one JSON object for a program: the audit verdict and its blocking/caveat checks, the ladder, sample counters, and every tool sidecar of the latest battery (`<out_dir>/<tool>.json`: `{tool, stem, status, verdict?, headline?, columns, rows (at most 20), rows_total, structured?}`), also as `structuredContent`. `sidecar_dir` names the directory they come from; an earlier battery\'s sidecars in another directory are not merged and are listed in `older_sidecar_dirs`.',
         ),
       compare_to: z
         .string()
@@ -634,7 +634,11 @@ export function roundJson(
 ): Record<string, unknown> {
   const audit = withStanding(dir, manifest, auditManifest(manifest));
   const rungs = manifest.rungs ?? [];
-  const tools = readToolSidecars(analysisDirs(dir));
+  const {
+    dir: sidecarDir,
+    sidecars: tools,
+    older,
+  } = readToolSidecars(analysisDirs(dir));
   const checks = (status: string) =>
     audit.checks
       .filter(c => c.status === status)
@@ -660,6 +664,8 @@ export function roundJson(
     stop_reason: manifest.stop_reason ?? null,
     sample_counters: counterSeries(readSamples(dir) ?? []),
     tools,
+    sidecar_dir: sidecarDir,
+    ...(older.length > 0 ? {older_sidecar_dirs: older} : {}),
     ...(tools.length === 0
       ? {
           note: 'No battery sidecars (<tool>.json) beside the manifest or in analysis/: run memlab_analysis_battery on this round first.',

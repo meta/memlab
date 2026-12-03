@@ -180,7 +180,7 @@ test("the digest merges a round's sidecars as JSON", async () => {
   fs.writeFileSync(path.join(analysis, 'battery.done.json'), '{"done": true}');
   fs.writeFileSync(path.join(analysis, 'broken.json'), '{');
   assert.deepEqual(
-    readToolSidecars([analysis]).map(x => x.stem),
+    readToolSidecars([analysis]).sidecars.map(x => x.stem),
     ['memlab_leak_report'],
   );
   const run = handlerOf(registerRoundDigest);
@@ -193,11 +193,65 @@ test("the digest merges a round's sidecars as JSON", async () => {
   assert.equal(data.tools.length, 1);
   assert.equal(data.tools[0].verdict, 'LEAK');
   assert.equal(data.note, undefined);
+  assert.equal(data.sidecar_dir, analysis);
+  assert.equal(data.older_sidecar_dirs, undefined);
   fs.rmSync(analysis, {recursive: true});
   const none = JSON.parse(
     (await run({run_dir: dir, format: 'json'})).content[0].text,
   );
   assert.deepEqual(none.tools, []);
   assert.match(none.note, /run memlab_analysis_battery/);
+  fs.rmSync(dir, {recursive: true});
+});
+
+test("an earlier battery's sidecars in another directory are not merged", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tool-sidecar-'));
+  const analysis = path.join(dir, 'analysis');
+  fs.mkdirSync(analysis);
+  fs.writeFileSync(
+    path.join(dir, 'run.json'),
+    JSON.stringify({manifest_version: 1, run_id: 'r2', rungs: [], caveats: []}),
+  );
+  // The earlier battery wrote to analysis/, with a tool the later one omits.
+  const old = Date.now() / 1000 - 3600;
+  for (const stem of ['memlab_leak_report', 'memlab_census']) {
+    assert.equal(
+      writeToolSidecar(analysis, stem, stem, 'Verdict: **LEAK**'),
+      null,
+    );
+    fs.utimesSync(path.join(analysis, `${stem}.json`), old, old);
+  }
+  // The later battery wrote beside the manifest.
+  assert.equal(
+    writeToolSidecar(
+      dir,
+      'memlab_leak_report',
+      'memlab_leak_report',
+      'Verdict: **NO LEAK**',
+    ),
+    null,
+  );
+  const set = readToolSidecars([analysis, dir]);
+  assert.equal(set.dir, dir);
+  assert.deepEqual(set.older, [analysis]);
+  assert.deepEqual(
+    set.sidecars.map(x => [x.stem, x.verdict]),
+    [['memlab_leak_report', 'NO LEAK']],
+  );
+  const run = handlerOf(registerRoundDigest);
+  const data = JSON.parse(
+    (await run({run_dir: dir, format: 'json'})).content[0].text,
+  );
+  assert.deepEqual(
+    data.tools.map(x => [x.stem, x.verdict]),
+    [['memlab_leak_report', 'NO LEAK']],
+  );
+  assert.equal(data.sidecar_dir, dir);
+  assert.deepEqual(data.older_sidecar_dirs, [analysis]);
+  assert.deepEqual(readToolSidecars([path.join(dir, 'gone')]), {
+    dir: null,
+    sidecars: [],
+    older: [],
+  });
   fs.rmSync(dir, {recursive: true});
 });

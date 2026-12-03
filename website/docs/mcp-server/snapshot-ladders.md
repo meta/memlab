@@ -152,7 +152,10 @@ rungs: 3 cached / 1 parsed · re-parsed 1 evicted rung(s) (21s): batch per-rung 
   the audit verdict and the ladder into one JSON object, so a script reads a
   round's findings without scraping its reports. A step that is skipped or
   whose summary cannot be written has no `<tool>.json`, even if an earlier
-  battery left one.
+  battery left one. When sidecars sit both in `analysis/` and beside the
+  manifest, the digest reads only the directory written last (`sidecar_dir`)
+  and lists the other in `older_sidecar_dirs`, so an earlier battery's
+  verdicts are not reported as this one's.
 - It writes `battery.done.json` to its output directory last, so a script can
   wait for that one file. Its `timings` array has every step's `elapsed_ms`,
   output `chars` and `status` (ok, error or skipped), and the report names
