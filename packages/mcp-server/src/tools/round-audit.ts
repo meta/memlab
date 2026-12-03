@@ -589,6 +589,22 @@ export function verdictOf(checks: readonly AuditCheck[]): Verdict {
       : 'TRUSTWORTHY';
 }
 
+/**
+ * Why a round is not TRUSTWORTHY, one bullet per check, for the line right
+ * under a verdict: every blocking check, or every caveat when nothing blocks.
+ * Empty for a TRUSTWORTHY round.
+ *
+ * A bare `UNTRUSTWORTHY` sent a reader to the audit file for the reason, and
+ * they did not go: a round whose fault matched 0 requests was written up as a
+ * fault round from a battery that printed the verdict with no reason.
+ */
+export function verdictReasonLines(checks: readonly AuditCheck[]): string[] {
+  const blocking = checks.filter(c => c.status === 'blocking');
+  const shown =
+    blocking.length > 0 ? blocking : checks.filter(c => c.status === 'caveat');
+  return shown.map(c => `- ${ICON[c.status]} **${c.name}**: ${c.detail}`);
+}
+
 const ARM_NAMES = ['off', 'on', 'off2'] as const;
 type ArmName = (typeof ARM_NAMES)[number];
 
@@ -1067,6 +1083,7 @@ export function registerRoundAudit(server: McpServer): void {
           ),
           '',
           `**Verdict: ${verdict}**`,
+          ...verdictReasonLines(checks),
           '',
         ];
         if (verdict === 'UNTRUSTWORTHY') {

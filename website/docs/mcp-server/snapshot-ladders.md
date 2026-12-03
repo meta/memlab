@@ -179,7 +179,11 @@ is at least 25% larger than any scanned so far.
   only named, not repeated.
 - `memlab_round_audit` checks the round itself. A check that an earlier round
   of the sweep showed word for word is folded into one "N check(s) unchanged
-  since …" line; the verdict always shows. The audit also names each recorded
+  since …" line; the verdict always shows. A round that is not TRUSTWORTHY
+  lists every blocking check (or, when nothing blocks, every caveat) with its
+  detail on the lines right under the verdict, in the audit, the battery digest
+  and `memlab_round_digest` alike, and a blocking reason is never folded. The
+  audit also names each recorded
   fix whose `fixed_behind` flag the build doesn't serve, because that round
   ran without the fix.
 - The audit verdict is about the round, not the sweep. An environment caveat

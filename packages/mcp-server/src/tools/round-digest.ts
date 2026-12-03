@@ -13,7 +13,11 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {z} from 'zod';
 import fs from 'fs';
 import path from 'path';
-import {auditManifest, withStanding} from './round-audit.js';
+import {
+  auditManifest,
+  verdictReasonLines,
+  withStanding,
+} from './round-audit.js';
 import {rungMetricsSection} from '../rung-metrics.js';
 import {
   AUTO_COMPACT_NOTE,
@@ -415,14 +419,24 @@ export function registerRoundDigest(server: McpServer): void {
           ...(compactArg == null && compact ? [AUTO_COMPACT_NOTE, ''] : []),
           ...(provenance != null ? [provenance, ''] : []),
           `**Audit verdict: ${audit.verdict}**`,
+          // Inline under the verdict, never only in a table below it.
+          ...verdictReasonLines(audit.checks),
           '',
         ];
+        const reasonStatus = audit.checks.some(c => c.status === 'blocking')
+          ? 'blocking'
+          : 'caveat';
 
         // Only the checks that change what a reader may claim. An "ok" check is
-        // the absence of a problem and does not need a row.
+        // the absence of a problem and does not need a row; the reasons above
+        // are not repeated.
         const notable = audit.checks.filter(
-          c => c.status !== 'ok' && (!compact || c.status !== 'info'),
+          c =>
+            c.status !== 'ok' &&
+            c.status !== reasonStatus &&
+            (!compact || c.status !== 'info'),
         );
+        const reasons = audit.checks.filter(c => c.status === reasonStatus);
         const infos = compact
           ? audit.checks.filter(c => c.status === 'info')
           : [];
@@ -434,7 +448,7 @@ export function registerRoundDigest(server: McpServer): void {
             ),
             '',
           );
-        } else if (infos.length === 0) {
+        } else if (infos.length === 0 && reasons.length === 0) {
           lines.push('_All audit checks passed._', '');
         }
         if (infos.length > 0) {
@@ -664,6 +678,8 @@ interface RoundFacts {
   rungs: number;
   verdict: string;
   blocking: string[];
+  /** One bullet per blocking check (or caveat when none blocks). */
+  reasons: string[];
   heap: [number, number] | null;
   /** First and last post-GC heap of each A/B arm, when the ladder splits. */
   armHeaps: Array<[number, number]> | null;
@@ -798,6 +814,7 @@ function roundFacts(dir: string, m: RunManifest): RoundFacts {
     blocking: audit.checks
       .filter(c => c.status === 'blocking')
       .map(c => c.name),
+    reasons: verdictReasonLines(audit.checks),
     heap: first != null && last != null ? [first, last] : null,
     armHeaps: (() => {
       const cut = m.ladder_splits_after_rung?.[0];
@@ -852,6 +869,7 @@ function docMarkdown(f: RoundFacts, prev: RoundFacts | null): string {
     '',
     `- **Run:** ${run}.`,
     `- **Audit:** ${f.verdict}${f.blocking.length > 0 ? ` (blocking: ${f.blocking.join(', ')})` : ''}.`,
+    ...f.reasons.map(r => `  ${r}`),
     `- **Heap:** post-GC ${
       f.armHeaps != null
         ? f.armHeaps

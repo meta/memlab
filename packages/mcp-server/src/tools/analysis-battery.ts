@@ -912,7 +912,15 @@ const USER_CONTENT_CENSUS = [
 
 const DIGEST_PATTERNS: ReadonlyArray<{tool: RegExp; re: RegExp; max: number}> =
   [
-    {tool: /round_audit/, re: /^\*\*Verdict:.*$|^\| [⚠✅❌]/, max: 10},
+    // The verdict and the bullets under it: every blocking check (or caveat)
+    // with its detail. The table rows are not lifted: a run of passing rows
+    // filled the budget and the one failing row was cut, so the digest said
+    // UNTRUSTWORTHY with no reason.
+    {
+      tool: /round_audit/,
+      re: /^\*\*Verdict:.*$|^- (❌|⚠️) \*\*/,
+      max: 20,
+    },
     {
       tool: /artifact_budget/,
       re: /not the application|^\*\*app_delta|^\| (App|TOTAL) /,
@@ -1082,7 +1090,7 @@ export function sweepOptimizationReason(
 const ROW_TABLE_TOOLS =
   /leak_report|cache_analysis|stale_collections|growth_signals|react_update_queues/;
 
-function digestFor(
+export function digestFor(
   tool: string,
   text: string,
   digestRows?: number,
@@ -1220,10 +1228,15 @@ export function freshSuggestions(
 /**
  * `round_audit` digest rows a previous round of the sweep already showed,
  * word for word, collapsed into one line naming their checks. A row whose
- * figures changed is new and stays.
+ * figures changed is new and stays, and a BLOCKING reason always stays: it is
+ * why this round's verdict is what it is.
  */
 export function freshAuditRows(runDir: string, lines: string[]): string[] {
-  const isRow = (l: string) => /^\| [⚠✅❌]/.test(l);
+  const isRow = (l: string) => /^\| [⚠✅]|^- ⚠️ \*\*/.test(l);
+  const checkName = (l: string) =>
+    l.startsWith('- ')
+      ? (/\*\*([^*]+)\*\*/.exec(l)?.[1] ?? '?')
+      : (l.split('|')[2]?.trim() ?? '?');
   const rows = lines.filter(isRow);
   if (rows.length === 0) return lines;
   const keys = rows.map(r => `audit:${r.replace(/\s+/g, ' ').trim()}`);
@@ -1234,7 +1247,7 @@ export function freshAuditRows(runDir: string, lines: string[]): string[] {
     if (!isRow(l)) return true;
     const k = `audit:${l.replace(/\s+/g, ' ').trim()}`;
     if (freshSet.has(k)) return true;
-    unchanged.push(l.split('|')[2]?.trim() ?? '?');
+    unchanged.push(checkName(l));
     return false;
   });
   if (unchanged.length > 0) {
