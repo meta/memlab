@@ -13,6 +13,7 @@ import {
   evictionsSince,
   recordEviction,
   timedLoad,
+  takeEvictedPath,
 } from './perf-stats.js';
 import {currentProgress} from './progress.js';
 import {releaseMemory} from './memory-release.js';
@@ -78,19 +79,78 @@ function retainCap(): number {
   return capFromEnv('MEMLAB_RETAIN_RUNGS', 8);
 }
 
+/** The session cap before any rung is parsed, and with a fixed one. */
+export const DEFAULT_SESSION_RUNGS = 6;
+const MIN_ADAPTIVE_RUNGS = 2;
+const MAX_ADAPTIVE_RUNGS = 16;
+
+/**
+ * How many rungs the session cache may keep, from free memory: the rungs it
+ * holds now plus as many more of their typical size (`rungMB`, each one's
+ * parse estimate times the headroom factor) as fit in both the machine's
+ * free memory and the JS heap's headroom. A fixed 6 evicted rungs of an
+ * 8-rung A/B ladder on a machine with room for all of them, and each evicted
+ * rung cost a 10-30 s re-parse on the next call.
+ */
+export function adaptiveRungCap(
+  rungMB: readonly number[],
+  freeMB: number,
+  heapHeadroomMB: number | null,
+): number {
+  const sizes = rungMB.filter(v => Number.isFinite(v) && v > 0);
+  if (sizes.length === 0) return DEFAULT_SESSION_RUNGS;
+  const sorted = [...sizes].sort((a, b) => a - b);
+  const typical = sorted[Math.floor(sorted.length / 2)];
+  const room = Math.min(freeMB, heapHeadroomMB ?? Infinity);
+  const more = Math.max(0, Math.floor(room / typical));
+  return Math.max(
+    MIN_ADAPTIVE_RUNGS,
+    Math.min(MAX_ADAPTIVE_RUNGS, sizes.length + more),
+  );
+}
+
+/** True when `MEMLAB_SESSION_RUNGS` fixes the cap. */
+export function sessionRungCapFixed(): boolean {
+  const raw = process.env.MEMLAB_SESSION_RUNGS;
+  return raw != null && raw.trim() !== '' && Number.isFinite(Number(raw));
+}
+
+function sessionCapNow(): number {
+  if (sessionRungCapFixed()) {
+    return capFromEnv('MEMLAB_SESSION_RUNGS', DEFAULT_SESSION_RUNGS);
+  }
+  const rungMB = sessionRetention.handles
+    .map(h => getMetadataByHandle(h))
+    .filter(m => m != null)
+    .map(
+      m =>
+        headroomFactor() *
+        estimateLoadHeapMB(
+          {nodeCount: m.nodeCount ?? 0, edgeCount: m.edgeCount ?? 0},
+          false,
+        ),
+    );
+  return adaptiveRungCap(
+    rungMB,
+    os.freemem() / (1024 * 1024),
+    getHeapHeadroomMB(),
+  );
+}
+
 /**
  * Rungs kept parsed between calls, for every caller with no scope of its
  * own. Interactive ladder calls used to parse every rung on every call (a
  * `ladder_probe` per metric re-read the same five rungs), while only the
- * battery kept them. Bounded by `MEMLAB_SESSION_RUNGS` (0 disables) and by
- * the free heap, and dropped by the idle unloader like any resident snapshot.
+ * battery kept them. Bounded by `adaptiveRungCap` (or a fixed
+ * `MEMLAB_SESSION_RUNGS`, 0 disables) and by the free heap, and dropped by
+ * the idle unloader like any resident snapshot.
  */
 const sessionRetention: RungRetention = {
   handles: [],
   parses: 0,
   reuses: 0,
   evicted: 0,
-  cap: () => capFromEnv('MEMLAB_SESSION_RUNGS', 6),
+  cap: () => sessionCapNow(),
 };
 
 interface RungCallStats {
@@ -98,11 +158,18 @@ interface RungCallStats {
   cached: number;
 }
 
-/** The session rung cache's count cap (`MEMLAB_SESSION_RUNGS`). */
+/** The session rung cache's count cap now (`MEMLAB_SESSION_RUNGS` or adaptive). */
 export function sessionRungCap(): number {
   return sessionRetention.cap();
 }
 const rungStatsStore = new AsyncLocalStorage<RungCallStats>();
+
+/** Rungs a call parsed again because they had been evicted, and the cost. */
+export interface RungReparses {
+  count: number;
+  ms: number;
+}
+const reparsesOf = new WeakMap<RungCallStats, RungReparses>();
 /**
  * Rungs a call already counted. A nested borrow of a rung the call is
  * already holding (a probe inside ab_compare's own visit) is the same read,
@@ -125,11 +192,14 @@ export async function runWithRungStats<T>(fn: () => Promise<T>): Promise<{
   result: T;
   stats: RungCallStats;
   evicted: ReturnType<typeof evictionsSince>;
+  reparsed: RungReparses;
 }> {
   const stats: RungCallStats = {parsed: 0, cached: 0};
+  const reparsed: RungReparses = {count: 0, ms: 0};
+  reparsesOf.set(stats, reparsed);
   const seq = evictionSeq();
   const result = await rungStatsStore.run(stats, fn);
-  return {result, stats, evicted: evictionsSince(seq)};
+  return {result, stats, evicted: evictionsSince(seq), reparsed};
 }
 
 /**
@@ -280,9 +350,15 @@ function retain(
       pinnedVictims.push(victim);
       continue;
     }
-    const file = getMetadataByHandle(victim)?.fileName ?? victim;
+    const victimMeta = getMetadataByHandle(victim);
+    const file = victimMeta?.fileName ?? victim;
     removeSnapshot(victim);
-    recordEviction(victim, file, overCap ? 'cap' : 'memory');
+    recordEviction(
+      victim,
+      file,
+      overCap ? 'cap' : 'memory',
+      victimMeta?.filePath,
+    );
     r.evicted++;
     releaseMemory(1);
     if (victim === handle) break;
@@ -391,6 +467,13 @@ export async function withSnapshotAt<T>(
       currentProgress().note?.(
         `loaded ${name} in ${Math.round((Date.now() - started) / 1000)}s`,
       );
+      // Only after the parse: a failed load keeps the marker for the retry.
+      const again = takeEvictedPath(localPath);
+      const reparses = stats != null ? reparsesOf.get(stats) : undefined;
+      if (again && reparses != null) {
+        reparses.count++;
+        reparses.ms += Date.now() - started;
+      }
       const meta = setSnapshot(
         snapshot,
         localPath,

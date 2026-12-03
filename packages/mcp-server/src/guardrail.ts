@@ -16,7 +16,11 @@ import {
   snapshotRefConflict,
   withSnapshotRef,
 } from './snapshot-ref.js';
-import {runWithRungStats, sessionRungCap} from './snapshot-borrow.js';
+import {
+  runWithRungStats,
+  sessionRungCap,
+  sessionRungCapFixed,
+} from './snapshot-borrow.js';
 import {
   AUTO_JOB_TOOLS,
   attachedJobReply,
@@ -507,7 +511,7 @@ export function serverMemoryLine(evicted: Evicted): string {
     const resident = listSnapshots({includeCached: true});
     const cachedRungs = resident.filter(m => isCachedHandle(m.handle)).length;
     parts.push(
-      `${resident.length} resident (rung cache ${cachedRungs}/${sessionRungCap()})`,
+      `${resident.length} resident (rung cache ${cachedRungs}/${sessionRungCap()}${sessionRungCapFixed() ? '' : ' auto'})`,
     );
   }
   if (evicted.count > 0) {
@@ -521,6 +525,16 @@ export function serverMemoryLine(evicted: Evicted): string {
 }
 
 /**
+ * `re-parsed N evicted rung(s) (Xs)`, or '' when the call re-parsed none: a
+ * caller that sees it can batch per-rung work into one call, or raise the
+ * cache (`MEMLAB_SESSION_RUNGS`).
+ */
+export function reparseNote(r: {count: number; ms: number}): string {
+  if (r.count === 0) return '';
+  return `re-parsed ${r.count} evicted rung(s) (${(r.ms / 1000).toFixed(0)}s): batch per-rung work in one call (\`memlab_batch\`, the battery) or raise MEMLAB_SESSION_RUNGS`;
+}
+
+/**
  * `rungs: k cached / n parsed` under a result that read snapshot files, so a
  * slow call says whether it paid for parsing, followed by the server's memory
  * and cache state (`serverMemoryLine`), which says why.
@@ -530,6 +544,7 @@ export function withRungLine<T>(
   parsed: number,
   cached: number,
   evicted: Evicted = {count: 0, recent: []},
+  reparsed: {count: number; ms: number} = {count: 0, ms: 0},
 ): T {
   if (parsed + cached === 0) return result;
   const content = (result as {content?: Array<{type: string; text?: string}>})
@@ -543,7 +558,7 @@ export function withRungLine<T>(
       ...content.slice(0, -1),
       {
         ...last,
-        text: `${last.text}\n\n_${[`rungs: ${cached} cached / ${parsed} parsed`, serverMemoryLine(evicted)].filter(Boolean).join(' · ')}_`,
+        text: `${last.text}\n\n_${[`rungs: ${cached} cached / ${parsed} parsed`, reparseNote(reparsed), serverMemoryLine(evicted)].filter(Boolean).join(' · ')}_`,
       },
     ],
   };
@@ -665,6 +680,7 @@ export function installAnalysisGuardrail(server: McpServer): void {
             result: unknown,
             rungs: {parsed: number; cached: number},
             evicted: Evicted,
+            reparsed?: {count: number; ms: number},
           ): unknown =>
             wantsJson(name, params)
               ? jsonOutput(name, params, result)
@@ -673,6 +689,7 @@ export function installAnalysisGuardrail(server: McpServer): void {
                   rungs.parsed,
                   rungs.cached,
                   evicted,
+                  reparsed,
                 );
           const est = shouldAutoJob(name, params);
           const key = est != null ? jobKey(name, params) : null;
@@ -687,18 +704,21 @@ export function installAnalysisGuardrail(server: McpServer): void {
             const job = startJob(
               name,
               async jobExtra => {
-                const {result, stats, evicted} = await runWithRungStats(() =>
-                  withFileSizeLimit(fileLimitOf(params), () =>
-                    runWithReadScope(() =>
-                      withToolCallRecord(name, params, async () =>
-                        ref != null
-                          ? withSnapshotRef(ref, () => inner(params, jobExtra))
-                          : inner(params, jobExtra),
+                const {result, stats, evicted, reparsed} =
+                  await runWithRungStats(() =>
+                    withFileSizeLimit(fileLimitOf(params), () =>
+                      runWithReadScope(() =>
+                        withToolCallRecord(name, params, async () =>
+                          ref != null
+                            ? withSnapshotRef(ref, () =>
+                                inner(params, jobExtra),
+                              )
+                            : inner(params, jobExtra),
+                        ),
                       ),
                     ),
-                  ),
-                );
-                return finish(result, stats, evicted);
+                  );
+                return finish(result, stats, evicted, reparsed);
               },
               key,
             );
@@ -720,6 +740,7 @@ export function installAnalysisGuardrail(server: McpServer): void {
             result,
             stats: rungs,
             evicted,
+            reparsed,
           } = await runWithRungStats(() =>
             runWithProgress(
               makeProgressReporter(extra, name.replace(/^memlab_/, '')),
@@ -735,7 +756,7 @@ export function installAnalysisGuardrail(server: McpServer): void {
                 ),
             ),
           );
-          return finish(result, rungs, evicted);
+          return finish(result, rungs, evicted, reparsed);
         } catch (e) {
           if (e instanceof ScanTimeoutError) {
             const ran = Math.round(activeElapsedMs() / 1000);

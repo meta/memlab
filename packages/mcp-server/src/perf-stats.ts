@@ -60,11 +60,25 @@ export function recordLoad(entry: LoadRecord): void {
   if (loads.length > MAX_LOADS) loads.shift();
 }
 
+// Full paths of evicted snapshots, so a later parse of one is known to be a
+// re-parse (`takeEvictedPath`). Bounded; the oldest is forgotten first.
+const EVICTED_PATHS_MAX = 256;
+const evictedPaths = new Set<string>();
+
 export function recordEviction(
   handle: string,
   file: string,
   reason: EvictionReason,
+  filePath?: string,
 ): void {
+  if (filePath != null && filePath !== '') {
+    evictedPaths.delete(filePath);
+    evictedPaths.add(filePath);
+    if (evictedPaths.size > EVICTED_PATHS_MAX) {
+      const oldest = evictedPaths.values().next().value;
+      if (oldest != null) evictedPaths.delete(oldest);
+    }
+  }
   evictions.push({
     seq: ++lastEvictionSeq,
     handle,
@@ -73,6 +87,11 @@ export function recordEviction(
     at: Date.now(),
   });
   if (evictions.length > MAX_LOADS) evictions.shift();
+}
+
+/** True once per eviction: whether `filePath` was evicted since it was last parsed. */
+export function takeEvictedPath(filePath: string): boolean {
+  return evictedPaths.delete(filePath);
 }
 
 /** Sequence number of the latest eviction; pass it to `evictionsSince`. */

@@ -36,11 +36,19 @@ if (!fs.existsSync(path.join(dist, 'heap-state.js'))) {
   process.exit(1);
 }
 const hs = await import(pathToFileURL(path.join(dist, 'heap-state.js')).href);
-const {withRungLine} = await import(
+const {reparseNote, withRungLine} = await import(
   pathToFileURL(path.join(dist, 'guardrail.js')).href
 );
-const {mapResidentFirst, residentFirst, runWithRungStats, withSnapshotAt} =
-  await import(pathToFileURL(path.join(dist, 'snapshot-borrow.js')).href);
+const {
+  adaptiveRungCap,
+  DEFAULT_SESSION_RUNGS,
+  mapResidentFirst,
+  residentFirst,
+  runWithRungStats,
+  sessionRungCap,
+  sessionRungCapFixed,
+  withSnapshotAt,
+} = await import(pathToFileURL(path.join(dist, 'snapshot-borrow.js')).href);
 const {perfSnapshot} = await import(
   pathToFileURL(path.join(dist, 'perf-stats.js')).href
 );
@@ -218,7 +226,7 @@ test('a result that read rungs says how many were cached', () => {
   const r = withRungLine({content: [{type: 'text', text: 'done'}]}, 1, 3);
   assert.match(
     r.content[0].text,
-    /^done\n\n_rungs: 3 cached \/ 1 parsed · server RSS [\d.]+ GB \(peak [\d.]+ GB\) · 0 resident \(rung cache 0\/\d+\)_$/,
+    /^done\n\n_rungs: 3 cached \/ 1 parsed · server RSS [\d.]+ GB \(peak [\d.]+ GB\) · 0 resident \(rung cache 0\/\d+( auto)?\)_$/,
   );
   const none = {content: [{type: 'text', text: 'done'}]};
   assert.equal(withRungLine(none, 0, 0), none);
@@ -367,5 +375,65 @@ test('a rung evicted during a call is named with its reason', async () => {
       r.content[0].text,
       / · 1 resident \(rung cache 1\/1\) · evicted e0\.heapsnapshot \(cap\), e1\.heapsnapshot \(cap\)_$/,
     );
+  });
+});
+
+test('the rung cache cap follows free memory unless it is fixed', async () => {
+  // No rung parsed yet: nothing to size by.
+  assert.equal(adaptiveRungCap([], 1e6, null), DEFAULT_SESSION_RUNGS);
+  // Two 1 GB rungs held, 10 GB free: room for ten more.
+  assert.equal(adaptiveRungCap([1000, 1000], 10_000, null), 12);
+  // The JS heap's headroom binds before the machine's free memory.
+  assert.equal(adaptiveRungCap([1000], 100_000, 3000), 4);
+  assert.equal(adaptiveRungCap([100], 1e9, null), 16);
+  assert.equal(adaptiveRungCap([5000], 0, 0), 2);
+  assert.equal(adaptiveRungCap([5000, 5000, 5000], 100, null), 3);
+  await withEnv({MEMLAB_SESSION_RUNGS: '3'}, () => {
+    assert.equal(sessionRungCap(), 3);
+    assert.equal(sessionRungCapFixed(), true);
+  });
+  await withEnv({MEMLAB_SESSION_RUNGS: ''}, () => {
+    assert.equal(sessionRungCapFixed(), false);
+    assert.ok(sessionRungCap() >= 2);
+  });
+});
+
+test('a call that re-parses an evicted rung says so, with the cost', async () => {
+  hs.clearAllSnapshots();
+  await withEnv({MEMLAB_SESSION_RUNGS: '1'}, async () => {
+    const snap = name => v8.writeHeapSnapshot(path.join(dir, name));
+    const [a, b] = ['ra', 'rb'].map(n => snap(`${n}.heapsnapshot`));
+    const first = await runWithRungStats(async () => {
+      await withSnapshotAt(a, () => null);
+      await withSnapshotAt(b, () => null);
+    });
+    assert.equal(first.reparsed.count, 0);
+    const again = await runWithRungStats(() => withSnapshotAt(a, () => null));
+    assert.equal(again.reparsed.count, 1);
+    assert.ok(again.reparsed.ms >= 0);
+    // Counted once per eviction: a's parse cleared it; b was evicted now.
+    const once = await runWithRungStats(() => withSnapshotAt(a, () => null));
+    assert.equal(once.reparsed.count, 0);
+    // A failed parse of an evicted rung (b) keeps the marker for the retry.
+    // A corrupt archive fails in the decompression, before the parser.
+    fs.renameSync(b, `${b}.away`);
+    fs.writeFileSync(`${b}.gz`, 'not gzip');
+    await assert.rejects(runWithRungStats(() => withSnapshotAt(b, () => null)));
+    fs.unlinkSync(`${b}.gz`);
+    fs.renameSync(`${b}.away`, b);
+    const retry = await runWithRungStats(() => withSnapshotAt(b, () => null));
+    assert.equal(retry.reparsed.count, 1);
+    const r = withRungLine(
+      {content: [{type: 'text', text: 'done'}]},
+      1,
+      0,
+      again.evicted,
+      {count: 1, ms: 12_400},
+    );
+    assert.match(
+      r.content[0].text,
+      /rungs: 0 cached \/ 1 parsed · re-parsed 1 evicted rung\(s\) \(12s\): batch per-rung work/,
+    );
+    assert.equal(reparseNote({count: 0, ms: 0}), '');
   });
 });

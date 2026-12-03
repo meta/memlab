@@ -109,19 +109,26 @@ puts the same calls on its Next line.
 and writes a digest of their results. It keeps rungs parsed between its steps
 while memory allows (`MEMLAB_RETAIN_RUNGS` caps how many).
 
-Outside a battery, the server keeps up to 6 rungs parsed between calls
-(`MEMLAB_SESSION_RUNGS`), as long as the next parse still fits in memory
-(`MEMLAB_SESSION_RUNG_HEADROOM`). The ladder tools read the rungs already
+Outside a battery, the server keeps rungs parsed between calls. How many
+follows free memory: the rungs it holds plus as many more of their typical
+parsed size as fit in both the machine's free memory and the JS heap's
+headroom (2 to 16; 6 before the first rung is parsed).
+`MEMLAB_SESSION_RUNGS` fixes the number instead. A rung is kept only while
+the next parse still fits in memory (`MEMLAB_SESSION_RUNG_HEADROOM`). The
+ladder tools read the rungs already
 parsed first, so a repeat call over a ladder longer than the cache still
 reuses every cached rung. Each result that read rungs ends with a line that
 says what the call cost and why:
 
 ```text
-rungs: 3 cached / 1 parsed · server RSS 5.1 GB (peak 7.9 GB) · 4 resident (rung cache 3/6) · evicted rung_00.heapsnapshot (memory)
+rungs: 3 cached / 1 parsed · re-parsed 1 evicted rung(s) (21s): batch per-rung work in one call (`memlab_batch`, the battery) or raise MEMLAB_SESSION_RUNGS · server RSS 5.1 GB (peak 7.9 GB) · 4 resident (rung cache 3/9 auto) · evicted rung_00.heapsnapshot (memory)
 ```
 
+- `re-parsed` counts the rungs this call parsed again because an earlier call's
+  rung had been evicted, and what those parses cost. Ask several questions of a
+  ladder in one call to avoid it.
 - `resident` counts every snapshot in memory; the rung cache part is the cached
-  rungs against `MEMLAB_SESSION_RUNGS`.
+  rungs against the cap (`auto` when it follows free memory).
 - `evicted` lists the snapshots dropped while the call ran, with the reason:
   `cap` (the cache was full), `memory` (no room for the next parse), `idle`
   (the idle unloader), `rss-cap` (`MEMLAB_RSS_SOFT_CAP_MB`) or `load-headroom`

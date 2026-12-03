@@ -48,10 +48,15 @@ export function reaperSettings(): {idleMin: number; rssCapMb: number | null} {
   };
 }
 
-function record(reason: ReaperEvent['reason'], handle: string, file: string) {
+function record(
+  reason: ReaperEvent['reason'],
+  handle: string,
+  file: string,
+  filePath?: string,
+) {
   events.push({at: Date.now(), reason, handle, file});
   if (events.length > 50) events.shift();
-  recordEviction(handle, file, reason);
+  recordEviction(handle, file, reason, filePath);
   process.stderr.write(
     `[memlab] unloaded ${handle} (${file}): ${reason === 'idle' ? 'idle' : 'RSS over the soft cap'}\n`,
   );
@@ -62,7 +67,7 @@ export function reapOnce(now = Date.now()): void {
   const {idleMin, rssCapMb} = reaperSettings();
   if (idleMin > 0) {
     for (const m of unloadIdleSnapshots(idleMin * 60_000, now)) {
-      record('idle', m.handle, m.fileName);
+      record('idle', m.handle, m.fileName, m.filePath);
     }
   }
   if (rssCapMb != null && process.memoryUsage().rss / 1048576 > rssCapMb) {
@@ -72,7 +77,7 @@ export function reapOnce(now = Date.now()): void {
     // The next pass, a minute later, sees what this one freed.
     const m = evictLeastRecentlyUsed();
     if (m != null) {
-      record('rss-cap', m.handle, m.fileName);
+      record('rss-cap', m.handle, m.fileName, m.filePath);
       releaseMemory(1);
     }
   }
