@@ -296,3 +296,42 @@ test('a fault cold start split is the measurement, not a broken ladder', () => {
     /fewer than 2 rungs/,
   );
 });
+
+test('a traced round where most media requests failed is caveated as environment', () => {
+  const traced = patterns => ({...base(), network_trace: {patterns}});
+  const media = (requests, finished, failed) => ({
+    glob: '*/media/*',
+    media: true,
+    requests,
+    finished,
+    failed,
+    errors: {'net::ERR_NAME_NOT_RESOLVED': failed},
+  });
+  const bad = auditManifest(traced([media(270, 10, 260)]));
+  assert.equal(status(bad, 'media requests'), 'caveat');
+  assert.equal(bad.verdict, 'CAVEATED');
+  const detail = bad.checks.find(c => c.name === 'media requests').detail;
+  assert.match(
+    detail,
+    /^≥50% of media requests failed \(environment\): 260 of 270/,
+  );
+  assert.match(detail, /net::ERR_NAME_NOT_RESOLVED ×260/);
+  // Working media, too few requests, or a failing non-media glob: info only.
+  assert.equal(
+    status(auditManifest(traced([media(100, 95, 5)])), 'media requests'),
+    'info',
+  );
+  assert.equal(
+    status(auditManifest(traced([media(5, 0, 5)])), 'media requests'),
+    'info',
+  );
+  assert.equal(
+    status(
+      auditManifest(traced([{...media(100, 0, 100), media: false}])),
+      'media requests',
+    ),
+    'info',
+  );
+  // No trace, no row.
+  assert.equal(status(auditManifest(base()), 'media requests'), undefined);
+});

@@ -114,6 +114,18 @@ interface RunManifest {
       reloaded?: boolean;
     } | null;
   } | null;
+  /** The runner's `--network-trace` record: request lifecycles per URL glob. */
+  network_trace?: {
+    patterns?: Array<{
+      glob?: string;
+      /** A media URL glob: its failure rate is an environment check. */
+      media?: boolean;
+      requests?: number;
+      finished?: number;
+      failed?: number;
+      errors?: Record<string, number>;
+    }>;
+  } | null;
 }
 
 /**
@@ -248,6 +260,8 @@ export function auditManifest(
   if (armCheck != null) checks.push(armCheck);
   const fault = faultCheck(m);
   if (fault != null) checks.push(fault);
+  const network = networkCheck(m);
+  if (network != null) checks.push(network);
 
   const steps = m.steps ?? {};
   const stepNames = Object.keys(steps);
@@ -754,6 +768,61 @@ function faultCheck(m: RunManifest): AuditCheck | null {
             .map(([k, n]) => `${k} failed ${formatNumber(n)} request(s)`)
             .join('; ') + '.',
       };
+}
+
+/** At or above this share of failed media requests, the environment failed. */
+export const MEDIA_FAILURE_RATE = 0.5;
+/** Fewer finished media requests than this say nothing about the rate. */
+const MIN_MEDIA_REQUESTS = 20;
+
+/**
+ * A round whose media requests mostly failed measured the app's failure and
+ * retry path, not its media path: growth that follows the failures (retry
+ * queues, error state, placeholders) is the environment's, until a round with
+ * working media shows it too.
+ */
+function networkCheck(m: RunManifest): AuditCheck | null {
+  const patterns = m.network_trace?.patterns ?? [];
+  if (patterns.length === 0) return null;
+  const done = (p: (typeof patterns)[number]) =>
+    (p.finished ?? 0) + (p.failed ?? 0);
+  const line = (p: (typeof patterns)[number]) => {
+    const n = done(p);
+    const rate = n > 0 ? Math.round((100 * (p.failed ?? 0)) / n) : 0;
+    const top = Object.entries(p.errors ?? {})
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 2)
+      .map(([text, count]) => `${text} ×${formatNumber(count)}`);
+    return (
+      `\`${p.glob ?? '?'}\`${p.media ? ' (media)' : ''}: ${formatNumber(p.requests ?? 0)} request(s), ` +
+      `${formatNumber(p.failed ?? 0)} failed (${rate}%)${top.length > 0 ? ` — ${top.join(', ')}` : ''}`
+    );
+  };
+  const failing = patterns.filter(
+    p =>
+      p.media === true &&
+      done(p) >= MIN_MEDIA_REQUESTS &&
+      (p.failed ?? 0) / done(p) >= MEDIA_FAILURE_RATE,
+  );
+  if (failing.length > 0) {
+    const failed = failing.reduce((n, p) => n + (p.failed ?? 0), 0);
+    const total = failing.reduce((n, p) => n + done(p), 0);
+    return {
+      name: 'media requests',
+      status: 'caveat',
+      detail:
+        `≥${Math.round(MEDIA_FAILURE_RATE * 100)}% of media requests failed (environment): ` +
+        `${formatNumber(failed)} of ${formatNumber(total)}. ${failing.map(line).join('; ')}. ` +
+        'The round drove the media failure and retry path; growth that follows the failures ' +
+        '(retry queues, error state, placeholders) is not evidence about the working path. ' +
+        'Re-drive where media loads, or answer media requests with fixtures, before calling it a leak.',
+    };
+  }
+  return {
+    name: 'media requests',
+    status: 'info',
+    detail: `Network trace: ${patterns.map(line).join('; ')}.`,
+  };
 }
 
 const MIN_ARM_RUNGS = 2;

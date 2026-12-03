@@ -231,6 +231,13 @@ is at least 25% larger than any scanned so far.
   `ladder_splits_after_rung`. The audit accepts that one split (a caveat when a
   side has fewer than 2 rungs), and the ladder tools read each side as its own
   segment.
+- A runner that traces request lifecycles records run.json `network_trace:
+  {patterns: [{glob, media, requests, finished, failed, failure_rate,
+  errors}]}`. When at least half of the finished requests of a `media: true`
+  glob failed (20 or more finished), the audit adds the caveat "≥50% of media
+  requests failed (environment)": the round drove the media failure and retry
+  path, so growth that follows the failures is not evidence about the working
+  path. Otherwise it lists the traced globs as an info row.
 - A structure found once to be dev-only or capped (a profiler list, a trace
   buffer) can be registered in the round's families file with
   `"kind": "dev_only"` or `"bounded_window"` and a `"locator"` (the stable key
