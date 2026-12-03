@@ -546,6 +546,65 @@ function growthRetainer(ev: Evidence): {
  * row is correctly rejected and only a ratio that really does land on an
  * integer survives.
  */
+/**
+ * Whether a growing row may be read as "a whole number per unit of content".
+ * Not when the class is held mostly through dev/automation roots or reached
+ * through a dev-only module (`dev`), nor when more of its instances are held
+ * only through dev roots than the ratio's 2% tolerance absorbs (`partly-dev`):
+ * the dev-only count is the last rung's, not the growth's, so subtracting it
+ * produced ratios of its own on a real round. On a dev build, Fast Refresh
+ * bookkeeping grew by exactly one per rendered message.
+ */
+/**
+ * The whole-number-per-unit section: the ratio rows, else (content given by
+ * the caller or read from the run alike) what was left out, so an empty
+ * section never hides an exclusion.
+ */
+export function contentRatioLines(
+  hits: readonly string[],
+  leftOutLine: string | null,
+): string[] {
+  if (hits.length === 0) return leftOutLine != null ? ['', leftOutLine] : [];
+  return [
+    '',
+    '### Growth that lands on a whole number per unit of content',
+    '',
+    ...hits,
+    ...(leftOutLine != null ? ['', leftOutLine] : []),
+    '',
+    '_A clean integer ratio names the leaked UNIT, which a total cannot. It also changes the severity: ' +
+      'a population that scales with the content the user already has grows with their data, not merely ' +
+      'with how long they keep the tab open. Confirm by re-driving against an account with a different ' +
+      'content count — the ratio should hold and the absolute number should not._',
+  ];
+}
+
+/**
+ * The end of the "content counts" line: a clean result is claimed only for
+ * the classes the ratios tested, not for those left out of them.
+ */
+export function contentCountsEnd(hits: number, leftOut: number): string {
+  if (hits > 0) return '._';
+  return leftOut > 0
+    ? '; no growing class outside those left out below grew by a whole number per unit of them._'
+    : '; no growing class grew by a whole number per unit of them._';
+}
+
+export function contentRatioExclusion(
+  netCount: number,
+  ev: {total: number; devOnly: number} | undefined,
+  devRootsFound: boolean,
+  /** The row's verdict is "reached only through a dev-only module". */
+  devModuleDriven = false,
+): 'dev' | 'partly-dev' | null {
+  if (devModuleDriven) return 'dev';
+  if (ev == null || !devRootsFound) return null;
+  const devShare = ev.total > 0 ? ev.devOnly / ev.total : 0;
+  if (devShare >= DEV_ONLY_SHARE) return 'dev';
+  if (ev.devOnly > Math.max(0, netCount) * 0.02) return 'partly-dev';
+  return null;
+}
+
 export function integerRatios(
   netCount: number,
   content: Record<string, number>,
@@ -1929,8 +1988,22 @@ export function registerLeakReport(server: McpServer): void {
 
         if (content != null && Object.keys(content).length > 0) {
           const hits: string[] = [];
+          const leftOut = {dev: 0, 'partly-dev': 0};
           for (const r of candidates) {
             if (r.artifact != null) continue;
+            const ev = evidence.get(r.key);
+            const why = contentRatioExclusion(
+              r.netCount,
+              ev,
+              showDevOnly,
+              ev != null &&
+                isDevModuleOnly(ev) &&
+                ev.devModule > ev.gatedModule,
+            );
+            if (why != null) {
+              leftOut[why]++;
+              continue;
+            }
             for (const {key, per} of integerRatios(r.netCount, content)) {
               hits.push(
                 `- \`${proseName(r)}\` grew by **${formatNumber(per)} per ${key}** ` +
@@ -1938,6 +2011,7 @@ export function registerLeakReport(server: McpServer): void {
               );
             }
           }
+          const devLeftOut = leftOut.dev + leftOut['partly-dev'];
           if (contentFromRun) {
             lines.push(
               '',
@@ -1948,24 +2022,23 @@ export function registerLeakReport(server: McpServer): void {
                 .join(
                   ', ',
                 )}${inputs.manifest?.viewport ? ` (viewport ${inputs.manifest.viewport})` : ''}` +
-                (hits.length > 0
-                  ? '._'
-                  : '; no growing class grew by a whole number per unit of them._'),
+                contentCountsEnd(hits.length, devLeftOut),
             );
           }
-          if (hits.length > 0) {
-            lines.push(
-              '',
-              '### Growth that lands on a whole number per unit of content',
-              '',
-              ...hits,
-              '',
-              '_A clean integer ratio names the leaked UNIT, which a total cannot. It also changes the severity: ' +
-                'a population that scales with the content the user already has grows with their data, not merely ' +
-                'with how long they keep the tab open. Confirm by re-driving against an account with a different ' +
-                'content count — the ratio should hold and the absolute number should not._',
-            );
-          }
+          const leftOutLine =
+            devLeftOut > 0
+              ? `_Ratios leave out ${[
+                  leftOut.dev > 0
+                    ? `${formatNumber(leftOut.dev)} growing class(es) held by dev/automation (≥${DEV_ONLY_SHARE * 100}% of instances only through dev roots, or reached through a dev-only module)`
+                    : '',
+                  leftOut['partly-dev'] > 0
+                    ? `${formatNumber(leftOut['partly-dev'])} growing class(es) with more instances held only through dev roots than the ratio's 2% tolerance`
+                    : '',
+                ]
+                  .filter(x => x !== '')
+                  .join('; ')}._`
+              : null;
+          lines.push(...contentRatioLines(hits, leftOutLine));
         }
 
         const units = growthUnits(candidates.filter(r => r.artifact == null));

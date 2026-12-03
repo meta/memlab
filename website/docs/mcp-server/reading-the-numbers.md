@@ -53,6 +53,15 @@ Other tools apply similar rules:
   round drove, with the step it matches. For example, an interaction that
   opens two chats per cycle shows 2.000 per cycle for one record per opened
   chat, and the table says `1 per open-chat`.
+- **Growth per unit of content counts app memory only.** When the round
+  records how much content the account holds (chats, messages, rows),
+  `memlab_leak_report` lists growing classes whose growth is a whole number
+  per unit of it. A class held at least 80% through development or
+  automation roots, or reached through a devtools module, is left out, and so
+  is one with more instances held only through those roots than 2% of its
+  growth (the ratio's tolerance), and the report counts both. On a
+  development build, Fast Refresh bookkeeping otherwise grows by exactly one
+  per rendered item.
 - **Bounded windows are reported apart.** A collection that the app empties
   on a timer (a 30-minute trace buffer, a cache with an expiry) fills for as
   long as its window lasts, so on a short ladder it looks like steady app
