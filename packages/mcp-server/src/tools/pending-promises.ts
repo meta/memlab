@@ -9,6 +9,8 @@
  */
 
 import type {IHeapNode} from '@memlab/core';
+import memlabCore from '@memlab/core';
+const {utils, NumericSet} = memlabCore;
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {z} from 'zod';
 import {getSnapshot} from '../heap-state.js';
@@ -21,9 +23,11 @@ import {
 } from '../run-manifest.js';
 import {snapshotExists} from '../snapshot-index.js';
 import {settleVerdict, type SettleVerdict} from '../ladder-shape.js';
+import {cachedPathLabeler} from '../heap-families.js';
 import {
   isPendingPromise,
   pendingPromises,
+  promiseChains,
   promiseReactions,
   reactionHandlers,
   reactionNativeCost,
@@ -228,6 +232,214 @@ function settleNoteLines(settle: Settle): string[] {
 const VERDICT_NOTE =
   '_**At settle**: `HELD` = more than a tenth of the growth was still pending after idle + GC; `DRAINED` = it settled (in-flight work, not a leak). Only a HELD grower is a leak candidate._';
 
+/** One chain's row key and size, as a ladder reads it across rungs. */
+interface ChainRow {
+  owner: string;
+  creator: string;
+  chains: number;
+  depth: number;
+  promises: number;
+  retained: number;
+  root: number;
+}
+
+/**
+ * Chains by `<root owner> ⟵ <head creator>`: the root promise's owner path
+ * label (what the app holds) and the first `.then` handler of the head (what
+ * is waiting). Both mean the same thing in every rung and isolate.
+ */
+export function chainRows(snapshot: IHeapSnapshot): Map<string, ChainRow> {
+  const labeler = cachedPathLabeler(snapshot);
+  const out = new Map<string, ChainRow>();
+  for (const c of promiseChains(snapshot)) {
+    const owner = labeler.labelOf(c.root);
+    const creator = creatorOf(snapshot, c.head);
+    const key = `${owner} ⟵ ${creator}`;
+    const ids = new NumericSet();
+    for (const id of c.memberIds) ids.add(id);
+    const retained = utils.aggregateDominatorMetrics(
+      ids,
+      snapshot,
+      () => true,
+      (n: IHeapNode) => n.retainedSize,
+    );
+    const row = out.get(key);
+    if (row == null) {
+      out.set(key, {
+        owner,
+        creator,
+        chains: 1,
+        depth: c.depth,
+        promises: c.promises,
+        retained,
+        root: c.root.id,
+      });
+    } else {
+      row.chains++;
+      row.promises += c.promises;
+      row.retained += retained;
+      if (c.depth > row.depth) {
+        row.depth = c.depth;
+        row.root = c.root.id;
+      }
+    }
+  }
+  return out;
+}
+
+const CHAIN_NOTE =
+  "_A chain is pending promises linked because one settles when another does: a reaction's derived promise (what `.then` returns) or the promise its resolving functions settle (a promise resolved with another promise). **Depth** is the longest such path in promises. A depth that grows by one per turn of some loop and is still there at settle is the recursive `step().then(() => step())` retry/poll anti-pattern: each turn returns a new pending promise the previous one waits on, so the first one never settles. Every link has one reaction, so a ranking by reactions per promise does not see it._";
+
+function chainCell(r: ChainRow | undefined): string {
+  return r == null ? '—' : formatNumber(r.depth);
+}
+
+/** Chain depth per `<owner> ⟵ <creator>` at every rung, with settle. */
+async function chainLadder(
+  rungPaths: string[],
+  axisIn: number[] | null,
+  top: number,
+  title: string,
+  settle: Settle = NO_SETTLE,
+): Promise<string[]> {
+  if (rungPaths.length < 2) return [title, '', 'Need at least two rungs.'];
+  const perRung: Array<Map<string, ChainRow>> = [];
+  for (const p of rungPaths) perRung.push(await withSnapshotAt(p, chainRows));
+  const atSettle =
+    settle.path != null ? await withSnapshotAt(settle.path, chainRows) : null;
+  const axis =
+    axisIn != null && axisIn.length === rungPaths.length ? axisIn : null;
+  const xs = axis ?? rungPaths.map((_, i) => i);
+  const unit = axis != null ? 'cycle' : 'rung';
+  const last = perRung[perRung.length - 1];
+  const keys = [...last.entries()]
+    .sort((a, b) => b[1].depth - a[1].depth || b[1].promises - a[1].promises)
+    .slice(0, top)
+    .map(([k]) => k);
+  let growing = 0;
+  let drained = 0;
+  const flagged: string[] = [];
+  const rows = keys.map(k => {
+    const r = last.get(k) as ChainRow;
+    const series = perRung.map(m => m.get(k)?.depth ?? 0);
+    const slope = linearFit(xs, series).slope;
+    const settled = atSettle != null ? (atSettle.get(k)?.depth ?? 0) : null;
+    const verdict = settleVerdict(
+      series[0],
+      series[series.length - 1],
+      settled,
+    );
+    const grows = series[series.length - 1] > series[0] && slope > 0;
+    if (grows && verdict === 'DRAINED') drained++;
+    else if (grows) {
+      growing++;
+      flagged.push(
+        `\`${r.owner}\` ⟵ ${r.creator}: depth ${series.map(formatNumber).join(' → ')}` +
+          (settled != null ? ` → ${formatNumber(settled)} at settle` : '') +
+          ` (root @${r.root})`,
+      );
+    }
+    return [
+      `\`${r.owner}\``,
+      r.creator,
+      ...perRung.map(m => chainCell(m.get(k))),
+      ...(atSettle != null ? [chainCell(atSettle.get(k))] : []),
+      `${slope >= 0 ? '+' : ''}${slope.toFixed(3)}`,
+      ...(atSettle != null ? [verdict ?? '—'] : []),
+      formatNumber(r.promises),
+      formatBytes(r.retained),
+    ];
+  });
+  if (rows.length === 0) {
+    return [
+      title,
+      '',
+      ...settleNoteLines(settle),
+      'No chain of linked pending promises on the last rung.',
+    ];
+  }
+  const n = rungPaths.length;
+  const s = atSettle != null ? 1 : 0;
+  return [
+    title,
+    '',
+    ...settleNoteLines(settle),
+    markdownTable(
+      [
+        'Root owner',
+        'Head creator (first handler)',
+        ...rungPaths.map((p, i) =>
+          axis != null ? `c${xs[i]}` : p.replace(/^.*\//, ''),
+        ),
+        ...(atSettle != null ? ['settle'] : []),
+        `Δ depth/${unit}`,
+        ...(atSettle != null ? ['At settle'] : []),
+        'Promises (last rung)',
+        'Retained (last rung)',
+      ],
+      rows,
+      new Set(
+        Array.from({length: n + s + 1}, (_, i) => i + 2).concat([
+          n + 2 * s + 3,
+          n + 2 * s + 4,
+        ]),
+      ),
+    ),
+    '',
+    growing > 0
+      ? `**${growing} chain(s) grow every ${unit}${atSettle != null ? ' and survive settle' : ''}** — the recursive retry/poll loop signature:\n${flagged.map(f => `- ${f}`).join('\n')}`
+      : '_No chain grows across the ladder' +
+        (drained > 0 ? ' and survives settle' : '') +
+        '._',
+    ...(drained > 0
+      ? [
+          '',
+          `**${drained} chain(s) grew while driven but DRAINED at settle** — in-flight work, not a leak.`,
+        ]
+      : []),
+    '',
+    CHAIN_NOTE,
+    ...(atSettle != null ? ['', VERDICT_NOTE] : []),
+  ];
+}
+
+/** The loaded snapshot's deepest chains. */
+function chainTable(snapshot: IHeapSnapshot, top: number): string[] {
+  const rows = [...chainRows(snapshot).values()]
+    .sort((a, b) => b.depth - a.depth || b.promises - a.promises)
+    .slice(0, top);
+  if (rows.length === 0) {
+    return ['No chain of linked pending promises in this snapshot.'];
+  }
+  return [
+    markdownTable(
+      [
+        'Root owner',
+        'Head creator (first handler)',
+        'Depth',
+        'Chains',
+        'Promises',
+        'Retained',
+        'Root',
+      ],
+      rows.map(r => [
+        `\`${r.owner}\``,
+        r.creator,
+        formatNumber(r.depth),
+        formatNumber(r.chains),
+        formatNumber(r.promises),
+        formatBytes(r.retained),
+        `@${r.root}`,
+      ]),
+      new Set([2, 3, 4, 5]),
+    ),
+    '',
+    CHAIN_NOTE,
+    '',
+    '_Pass `run_dir` to see whether a chain deepens per cycle and survives settle._',
+  ];
+}
+
 export function registerPendingPromises(server: McpServer): void {
   server.tool(
     'memlab_pending_promises',
@@ -252,11 +464,11 @@ export function registerPendingPromises(server: McpServer): void {
         .default(10)
         .describe('How many promises to report (default 10).'),
       group_by: z
-        .enum(['promise', 'creator'])
+        .enum(['promise', 'creator', 'chain'])
         .optional()
         .default('promise')
         .describe(
-          'With `run_dir` / `paths`: "promise" (default) tracks the top promises by id or owner path; "creator" sums every pending promise\'s reactions per first `.then` handler (function and module), which is stable across rungs and isolates.',
+          'With `run_dir` / `paths`: "promise" (default) tracks the top promises by id or owner path; "creator" sums every pending promise\'s reactions per first `.then` handler (function and module), which is stable across rungs and isolates. "chain" (also on the loaded snapshot) collapses linked pending promises — a reaction\'s derived promise, or the promise its resolving functions settle — into chains, keyed by the root promise\'s owner path and the head\'s first handler, with depth, promises and retained size per rung; a chain that deepens across rungs and survives settle is flagged (the recursive `step().then(() => step())` retry/poll loop).',
         ),
       include_settle: z
         .boolean()
@@ -270,6 +482,15 @@ export function registerPendingPromises(server: McpServer): void {
       try {
         if (run_dir == null && (paths == null || paths.length === 0)) {
           const snapshot = getSnapshot();
+          if (group_by === 'chain') {
+            return toolResult(
+              [
+                '## Pending promise chains',
+                '',
+                ...chainTable(snapshot, top),
+              ].join('\n'),
+            );
+          }
           const all = pendingPromises(snapshot);
           const rows = all
             .slice(0, top)
@@ -353,7 +574,12 @@ export function registerPendingPromises(server: McpServer): void {
         if (segments == null && rungPaths.length < 2) {
           return errorResult(new Error('Need at least two rungs.'));
         }
-        const run = group_by === 'creator' ? creatorLadder : promiseLadder;
+        const run =
+          group_by === 'creator'
+            ? creatorLadder
+            : group_by === 'chain'
+              ? chainLadder
+              : promiseLadder;
         if (segments != null) {
           const out: string[] = [
             `## Unsettled promises: ${segments.length} isolate segments`,

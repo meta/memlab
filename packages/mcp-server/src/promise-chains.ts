@@ -150,3 +150,173 @@ export function reactionHandlers(promise: IHeapNode, limit = 20): IHeapNode[] {
   }
   return out;
 }
+
+/**
+ * One chain of pending promises: promises linked because one settles when
+ * another does.
+ *
+ * A recursive `step().then(() => step())` retry or poll loop never settles
+ * its first promise: each turn returns a NEW pending promise that the previous
+ * one waits on, so the chain gains one promise (with one reaction) per turn.
+ * Ranking single promises by reaction count misses it — every link has one
+ * reaction. The links followed are a reaction's derived promise (`.then`'s
+ * return value) and the promise a reaction's resolving functions settle (a
+ * thenable resolution); both are found by node type, not by edge name.
+ */
+export interface PromiseChain {
+  /** The promise the chain settles last: nothing waits downstream of it. */
+  root: IHeapNode;
+  /** The promise waiting on real work: the far end from the root. */
+  head: IHeapNode;
+  /** Promises in the chain. */
+  promises: number;
+  /** Longest link path from a head to the root, in promises. */
+  depth: number;
+  /** Reactions attached across the chain. */
+  reactions: number;
+  memberIds: number[];
+}
+
+/** The promises a reaction settles: its derived promise, its resolvers'. */
+function settledBy(reaction: IHeapNode): IHeapNode[] {
+  const out: IHeapNode[] = [];
+  for (const e of reaction.references) {
+    const t = e.toNode;
+    if (t.type === 'object' && t.name === 'Promise') {
+      out.push(t);
+    } else if (t.type === 'closure' && t.name === '') {
+      // Built-in resolving functions are anonymous and keep their promise in
+      // a hidden context slot; an app closure's variables are `context` edges.
+      for (const ce of t.references) {
+        if (ce.name_or_index !== 'context') continue;
+        for (const pe of ce.toNode.references) {
+          if (pe.type === 'context') continue;
+          const p = pe.toNode;
+          if (p.type === 'object' && p.name === 'Promise') out.push(p);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Every chain of two or more linked pending promises, deepest first. A
+ * promise with no link is not a chain; `pendingPromises` ranks those.
+ */
+export function promiseChains(
+  snapshot: IHeapSnapshot,
+  opts: {maxReactions?: number} = {},
+): PromiseChain[] {
+  const maxReactions = opts.maxReactions ?? 10_000;
+  // Downstream links by node index, over pending promises and what they settle.
+  const down = new Map<number, number[]>();
+  const up = new Map<number, number[]>();
+  const reactionsOf = new Map<number, number>();
+  const nodeAt = new Map<number, IHeapNode>();
+  const link = (from: IHeapNode, to: IHeapNode) => {
+    if (from.nodeIndex === to.nodeIndex) return;
+    nodeAt.set(from.nodeIndex, from);
+    nodeAt.set(to.nodeIndex, to);
+    const d = down.get(from.nodeIndex) ?? [];
+    if (!d.includes(to.nodeIndex)) d.push(to.nodeIndex);
+    down.set(from.nodeIndex, d);
+    const u = up.get(to.nodeIndex) ?? [];
+    if (!u.includes(from.nodeIndex)) u.push(from.nodeIndex);
+    up.set(to.nodeIndex, u);
+  };
+  snapshot.nodes.forEach((node: IHeapNode) => {
+    if (node.type !== 'object' || node.name !== 'Promise') return;
+    const first = firstReaction(node);
+    if (first == null) return;
+    const {ids} = promiseReactions(node, maxReactions);
+    reactionsOf.set(node.nodeIndex, ids.length);
+    for (const id of ids) {
+      const r = snapshot.getNodeById(id);
+      if (r == null) continue;
+      for (const p of settledBy(r)) link(node, p);
+    }
+  });
+  // Connected components (links either way).
+  const comp = new Map<number, number>();
+  const members: number[][] = [];
+  for (const start of nodeAt.keys()) {
+    if (comp.has(start)) continue;
+    const c = members.length;
+    const list: number[] = [];
+    const stack = [start];
+    comp.set(start, c);
+    while (stack.length > 0) {
+      const i = stack.pop() as number;
+      list.push(i);
+      for (const j of [...(down.get(i) ?? []), ...(up.get(i) ?? [])]) {
+        if (comp.has(j)) continue;
+        comp.set(j, c);
+        stack.push(j);
+      }
+    }
+    members.push(list);
+  }
+  // Depth: the longest path down to a sink, in promises, from the sinks up
+  // (Kahn's order on the downstream links). A promise on a cycle keeps the
+  // deepest value reached before the cycle.
+  const depthOf = new Map<number, number>();
+  const pendingDown = new Map<number, number>();
+  const queue: number[] = [];
+  for (const i of nodeAt.keys()) {
+    const n = (down.get(i) ?? []).length;
+    pendingDown.set(i, n);
+    if (n === 0) {
+      depthOf.set(i, 1);
+      queue.push(i);
+    }
+  }
+  while (queue.length > 0) {
+    const i = queue.pop() as number;
+    const d = depthOf.get(i) ?? 1;
+    for (const u of up.get(i) ?? []) {
+      depthOf.set(u, Math.max(depthOf.get(u) ?? 1, d + 1));
+      const left = (pendingDown.get(u) ?? 1) - 1;
+      pendingDown.set(u, left);
+      if (left === 0) queue.push(u);
+    }
+  }
+  const depth = (i: number): number => depthOf.get(i) ?? 1;
+  const out: PromiseChain[] = [];
+  for (const list of members) {
+    if (list.length < 2) continue;
+    const sinks = list.filter(i => (down.get(i) ?? []).length === 0);
+    const sources = list.filter(i => (up.get(i) ?? []).length === 0);
+    let head = sources[0] ?? list[0];
+    let deepest = 0;
+    for (const s of sources.length > 0 ? sources : list) {
+      const d = depth(s);
+      if (d > deepest) {
+        deepest = d;
+        head = s;
+      }
+    }
+    // The root the head drains into: follow the first link to a sink.
+    let root = head;
+    const walked = new Set<number>([root]);
+    for (;;) {
+      const next = (down.get(root) ?? []).find(j => !walked.has(j));
+      if (next == null) break;
+      walked.add(next);
+      root = next;
+    }
+    if (sinks.length > 0 && (down.get(root) ?? []).length > 0) root = sinks[0];
+    let reactions = 0;
+    for (const i of list) reactions += reactionsOf.get(i) ?? 0;
+    out.push({
+      root: nodeAt.get(root) as IHeapNode,
+      head: nodeAt.get(head) as IHeapNode,
+      promises: list.length,
+      depth: deepest,
+      reactions,
+      memberIds: list.map(i => (nodeAt.get(i) as IHeapNode).id),
+    });
+  }
+  out.sort((a, b) => b.depth - a.depth || b.promises - a.promises);
+  return out;
+}

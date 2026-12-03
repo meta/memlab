@@ -69,7 +69,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_pending_promises',
-        'Unsettled Promises ranked by reaction-chain length, tracked across a ladder by id or owner path — one never-settling promise gaining `.then`s per cycle — with the Blink task-attribution / soft-navigation memory each reaction keeps alive. With `run_dir`, the settle rung is a final column and each grower reads HELD or DRAINED.',
+        'Unsettled Promises ranked by reaction-chain length, tracked across a ladder by id or owner path — one never-settling promise gaining `.then`s per cycle — with the Blink task-attribution / soft-navigation memory each reaction keeps alive. With `run_dir`, the settle rung is a final column and each grower reads HELD or DRAINED. `group_by: "chain"` collapses linked pending promises into chains (root owner, head handler, depth per rung) and flags a chain that deepens and survives settle — the recursive retry-loop pattern.',
       ],
       [
         'memlab_sweep',

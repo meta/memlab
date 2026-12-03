@@ -275,6 +275,14 @@ Some leaks are invisible in every heap figure. These tools find them:
 - **`memlab_pending_promises`** shows the native memory behind promises that
   never settle. Chrome keeps task-attribution state for every `.then`
   reaction, about 1 KB each, which no JavaScript retainer path shows.
+  `group_by: "chain"` collapses pending promises linked because one settles
+  when another does (a `.then`'s derived promise, or a promise resolved with
+  another promise) into chains: per chain, the root promise's owner path, the
+  head's first `.then` handler, the depth at every rung and at settle, and
+  the retained size. A chain whose depth grows every rung and survives settle
+  is flagged: it is the recursive `step().then(() => step())` retry or poll
+  loop, where every link has a single reaction, so a ranking by reactions
+  per promise misses it.
 
 ## Who Holds the Growth
 
