@@ -248,6 +248,22 @@ is at least 25% larger than any scanned so far.
   the rest of the sweep. Every later battery checks them again and names any
   whose PASS or FAIL changed since the previous round. `unwatch: [label]`
   drops one.
+- `memlab_hypothesis_sweep({run_dir})` runs a fixed library of named probes
+  on the settle rung: pending promises, their reactions and chains (and the
+  deepest chain), stale React context reads and the bytes only they retain,
+  deleted Map/Set slots and the largest Map/Set, listeners across event
+  registries and on the busiest event, and detached elements. It compares
+  each value with the previous round of the same combo (same app and combo
+  list, started earlier) and flags any that rose by more than 10%. When the
+  two rounds ran a different kind of build, browser or served code (from
+  run.json), it says so and flags nothing. The values
+  are kept per app and combo under `MEMLAB_STATE_DIR`, so the previous round
+  can be in another sweep directory, and written to the round's
+  `analysis/hypothesis_sweep.json`. A probe that failed in the previous round
+  is compared with the latest round before it where it ran (that round is
+  named beside the value). An unreadable values file is reported and left
+  alone: the round is not recorded over it. Servers recording at once take
+  turns on a lock, so neither drops the other's round.
 
 ### A/B Rounds
 

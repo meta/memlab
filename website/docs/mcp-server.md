@@ -32,6 +32,10 @@ The assistant picks the tools, runs them, and explains what it finds.
 - **Is the number real?** Whether memory is held only by DevTools, a browser
   extension, a development build or the test harness driving the page, rather
   than by your app. A custom query can ask the same of any single object.
+- **Did anything move since the last time this ran?** A fixed set of checks
+  (pending promises, stale React context, Map and Set slots, listeners per
+  event, detached elements) run on the idle snapshot and compared with the
+  previous run of the same interaction.
 - **Which tool explains this growth?** For each class that grows, the leak
   report names the dedicated tool to run next (listener duplicates, detached
   DOM, pending promises, timers, React update queues), with its arguments

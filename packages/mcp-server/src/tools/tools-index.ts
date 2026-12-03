@@ -383,6 +383,10 @@ const GROUPS: Group[] = [
         'Test MANY predicates against every rung in ONE pass each, with an `expect` per predicate for a PASS/FAIL column. Use it instead of hand-writing a `memlab_eval` per theory — a second forEach over a multi-million-node graph aborts on the cumulative node budget. `watch: true` keeps them for the sweep, and each later battery reports which ones flipped. For whole eval programs as hypotheses, `memlab_ladder_probe` metrics `{code, expect}`.',
       ],
       [
+        'memlab_hypothesis_sweep',
+        'A fixed library of named probes on the settle rung (pending promises, reactions and chains, stale React context reads, deleted Map/Set slots, listeners per event registry, detached elements), each compared with the previous round of the same combo; probes that rose are flagged, unless the build kind, browser or served code changed between the two. Values are kept per app and combo, so the previous round is found across sweeps.',
+      ],
+      [
         'memlab_verify_fix',
         "Did the fix work? Compares per-cycle growth RATES between a before ladder and an after ladder — from two sets of snapshot FILES, so no runtime gate is needed and an ungated or build-only fix is verified the same way. Each rate is a slope over every rung with a 95% interval, and the verdict is FIX CONFIRMED, FIX FALLS SHORT or INCONCLUSIVE (with the reason and the reduction the run could confirm). `before_repeat_paths` adds a second ladder of the unfixed build, whose spread widens the interval; with `setup_name` that spread is recorded once and reused by later checks on the same setup. A setup check reads each round's run.json and withholds the verdict when the code, isolate, build kind or browser changed. `second_pair` reads the verdict off two pairs and reports whether their order cancels drift.",
       ],
