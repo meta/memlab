@@ -21,7 +21,7 @@ import {cachedModuleScopes, sourceOfNode} from './module-attribution.js';
 import {
   describeSegmentSelection,
   resolveLadderInputs,
-  segmentArg,
+  segmentEachArg,
 } from '../run-manifest.js';
 import {
   armScanBudgetFor,
@@ -415,7 +415,7 @@ export function registerEventRegistry(server: McpServer): void {
         .describe(
           "A leak-hunt round's output directory. Switches to LADDER mode: listener records per `event -> callback` at every rung, with Δ/cycle and a shape verdict (STEP / STEP+LINEAR / LINEAR / ONSET / SATURATING / DRAINS) per row.",
         ),
-      segment: segmentArg(),
+      segment: segmentEachArg(),
       group_by: z
         .array(z.enum(GROUP_KEYS))
         .min(1)
@@ -436,7 +436,7 @@ export function registerEventRegistry(server: McpServer): void {
         if (run_dir != null && run_dir !== '') {
           return await listenerLadder({
             run_dir,
-            segment,
+            segment: segment === 'each' ? undefined : segment,
             minEvents: min_events,
             limit,
             groupBy: group_by ?? DEFAULT_GROUP,

@@ -30,7 +30,7 @@ import {
   ladderSpanSeconds,
   resolveLadderInputs,
   describeSegmentSelection,
-  segmentArg,
+  segmentEachArg,
   settleRungForSegment,
   retentionWindowCaveat,
 } from '../run-manifest.js';
@@ -663,7 +663,7 @@ export function registerLeakReport(server: McpServer): void {
         .describe(
           "A leak-hunt round's output directory (the one holding run.json and snapshots/). PREFERRED over `paths`: the rung paths and the exact cycles driven are read from run.json, so the per-cycle axis is measured rather than assumed. Rungs are placed on a schedule, so a real ladder is unevenly spaced (e.g. 0/200/375/450).",
         ),
-      segment: segmentArg(),
+      segment: segmentEachArg(),
       paths: z
         .array(z.string())
         .optional()

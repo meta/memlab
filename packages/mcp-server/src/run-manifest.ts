@@ -807,6 +807,27 @@ export function segmentArg(description: string = SEGMENT_ARG_DESCRIPTION) {
     .describe(description);
 }
 
+/**
+ * {@link segmentArg} plus `"each"`: run the tool once per segment, one section
+ * each (see segment-each.ts). The default on an A/B round.
+ */
+export function segmentEachArg() {
+  return z
+    .preprocess(
+      numericStringToNumber,
+      z.union([
+        z.number().int().nonnegative(),
+        z.literal('all'),
+        z.literal('each'),
+      ]),
+    )
+    .optional()
+    .describe(
+      SEGMENT_ARG_DESCRIPTION +
+        ' `"each"` runs the tool once per segment and prints one section per segment; it is the DEFAULT when run.json records an A/B round (`ab`), where each arm is its own segment and the sections are named OFF / ON.',
+    );
+}
+
 /** {@link segmentArg} for a tool that measures exactly one segment (no `"all"`). */
 export function segmentIndexArg(description: string) {
   return z
@@ -843,12 +864,12 @@ export function describeSegments(segments: LadderSegment[]): string {
  * four separate rounds — a caveat next to a plausible-looking number does not
  * survive contact with a hurry.
  */
-export function resolveLadderInputs(args: {
+export function resolveLadderInputs(input: {
   run_dir?: string;
   paths?: string[];
   cycles?: number;
   cycles_per_rung?: number[];
-  segment?: number | 'all';
+  segment?: number | 'all' | 'each';
 }): {
   paths: string[];
   cyclesPerRung: number[] | null;
@@ -873,6 +894,12 @@ export function resolveLadderInputs(args: {
    */
   spanSeconds: number | null;
 } {
+  // segment-each.ts runs the tool once per segment before it gets here; a
+  // call it did not split (no run_dir) reads the ladder as given.
+  const args = {
+    ...input,
+    segment: input.segment === 'each' ? undefined : input.segment,
+  };
   if (args.run_dir != null && args.run_dir !== '') {
     const manifest = loadRunManifest(args.run_dir);
     const segments = ladderSegments(manifest);

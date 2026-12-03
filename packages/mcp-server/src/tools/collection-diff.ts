@@ -28,7 +28,7 @@ import {recordLead} from '../lead-registry.js';
 import {cachedModuleScopes} from './module-attribution.js';
 import {moduleOfScope} from '../module-registry.js';
 import {resolveRunOrPaths} from './ladder.js';
-import {segmentArg} from '../run-manifest.js';
+import {segmentEachArg} from '../run-manifest.js';
 import {
   fileSizeRefusal,
   precheckFileSizes,
@@ -550,7 +550,7 @@ export function registerCollectionDiff(server: McpServer): void {
         .describe(
           "A leak-hunt round's output directory. Supplies the rungs and the cycle axis from run.json, instead of `paths` and `cycles`.",
         ),
-      segment: segmentArg(),
+      segment: segmentEachArg(),
       paths: z
         .array(z.string())
         .min(1)
@@ -650,7 +650,7 @@ export function registerCollectionDiff(server: McpServer): void {
       try {
         const {paths: resolved, cyclesPerRung} = resolveRunOrPaths({
           run_dir,
-          segment,
+          segment: segment === 'each' ? undefined : segment,
           paths,
         });
         const cycles =

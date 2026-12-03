@@ -50,7 +50,7 @@ import {
 import {
   describeSegmentSelection,
   resolveLadderInputs,
-  segmentArg,
+  segmentEachArg,
   settleRungForSegment,
 } from '../run-manifest.js';
 import {formatProductionPath} from '../dev-edges.js';
@@ -927,7 +927,7 @@ export function registerDetachedDom(server: McpServer): void {
         .describe(
           'Ordered snapshot paths (oldest first), as an alternative to `run_dir`. Ignored when `run_dir` is given.',
         ),
-      segment: segmentArg(),
+      segment: segmentEachArg(),
       include_settle: z
         .boolean()
         .optional()
@@ -985,7 +985,7 @@ export function registerDetachedDom(server: McpServer): void {
           return await detachedLadder({
             run_dir,
             paths,
-            segment,
+            segment: segment === 'each' ? undefined : segment,
             limit,
             includeSettle: include_settle,
           });

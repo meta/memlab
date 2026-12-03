@@ -232,6 +232,16 @@ the arm was still settling)". The table prints the rate over all rungs
 beside the steady one, and when leaving out that warm-up changes the verdict,
 the verdict says so.
 
+Outside the battery, the ladder tools that take `segment`
+(`memlab_leak_report`, `memlab_growth_atlas`, `memlab_collection_diff`,
+`memlab_shape_census_diff`, `memlab_react_update_queues`,
+`memlab_event_registry`, `memlab_census_diff` and `memlab_detached_dom`)
+default to `segment: "each"` on an A/B round: called with only `run_dir`, they
+run once per arm and print an `OFF arm` and an `ON arm` section, each over its
+own rungs, instead of asking for a segment. `segment: <n>` still runs one arm,
+and on a round that reloaded mid-ladder without arms, `segment: "each"` gives
+one section per segment.
+
 To measure your own probes on both arms, call `memlab_ladder_probe` once with
 `segment: "all"`. On an A/B round it measures every arm in one pass, fits each
 on its own, and returns the `memlab_ab_compare` table. One call replaces a

@@ -13,7 +13,7 @@ import type {IHeapNode, IHeapSnapshot} from '@memlab/core';
 import fs from 'fs';
 import path from 'path';
 import {z} from 'zod';
-import {resolveLadderInputs, segmentArg} from '../run-manifest.js';
+import {resolveLadderInputs, segmentEachArg} from '../run-manifest.js';
 import {withSnapshotAt} from '../snapshot-borrow.js';
 import {
   errorResult,
@@ -342,7 +342,7 @@ export function registerGrowthAtlas(server: McpServer): void {
         .describe(
           "A leak-hunt round's output directory: the rungs and the cycle count come from run.json, and the atlas goes to its `analysis/`.",
         ),
-      segment: segmentArg(),
+      segment: segmentEachArg(),
       paths: z
         .array(z.string())
         .optional()

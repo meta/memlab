@@ -68,6 +68,7 @@ import {getRegisteredTool, recordToolHandler} from './tool-registry.js';
 import {translateAliases} from './param-aliases.js';
 import {noteRunJsonRead} from './run-manifest.js';
 import {resolveRoundDir} from './round-index.js';
+import {withSegmentEach} from './segment-each.js';
 import {
   invalidParamMessage,
   invalidParams,
@@ -576,7 +577,9 @@ export function installAnalysisGuardrail(server: McpServer): void {
     const handler = toolArgs[lastIdx];
     let params: string[] = [];
     if (typeof handler === 'function') {
-      const inner = handler as AnyFn;
+      // `segment: "each"` (the default on an A/B round) runs a ladder tool
+      // once per segment, here, so every caller gets it.
+      const inner = withSegmentEach(name, handler as AnyFn) as AnyFn;
       // Index the raw handler plus its zod shape so tools can dispatch to each
       // other in-process without re-entering the budget, and without losing the
       // schema defaults the SDK would normally apply (see tool-registry.ts).

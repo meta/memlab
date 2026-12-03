@@ -29,7 +29,7 @@ import {
   armScanBudgetFor,
   scaledTimeoutMs,
 } from '../snapshot-borrow.js';
-import {resolveLadderInputs, segmentArg} from '../run-manifest.js';
+import {resolveLadderInputs, segmentEachArg} from '../run-manifest.js';
 import {snapshotParam, withSnapshotRef} from '../snapshot-ref.js';
 import {
   nearestFiber,
@@ -962,7 +962,7 @@ export function registerReactUpdateQueues(server: McpServer): void {
         .describe(
           'Ordered snapshot paths (oldest first), as an alternative to `run_dir`. Ignored when `run_dir` is given.',
         ),
-      segment: segmentArg(),
+      segment: segmentEachArg(),
       snapshot: snapshotParam(),
       format: jsonFormatParam,
     },
@@ -985,7 +985,7 @@ export function registerReactUpdateQueues(server: McpServer): void {
           return await ladderReport({
             paths,
             run_dir,
-            segment,
+            segment: segment === 'each' ? undefined : segment,
             max_chain,
             max_hops,
             limit,
