@@ -41,6 +41,7 @@ import {
   shapeFamilyOf,
 } from '../heap-families.js';
 import {pathLabelWithSource} from '../path-source-label.js';
+import {artifactFamilyOf} from '../heap-budget.js';
 import {isSettleRungFilename} from '../run-manifest.js';
 import {
   moduleExportProp,
@@ -1741,6 +1742,7 @@ const HELPER_NAMES = [
   'hasShape',
   'histogram',
   'hooks',
+  'isArtifact',
   'isNodeWorthInspecting',
   'isOrphaned',
   'isRealDetached',
@@ -2324,6 +2326,7 @@ export function registerEval(server: McpServer): void {
             'promiseReactions(promiseOrId, {cap?})->{count, ids, truncated, state, handlers: [{id, fn, where}]}|null (the `.then` reactions attached to an UNSETTLED promise, walked by node type — count 0 / state "settled" means it settled; state "not a promise" means the id is not a Promise; handlers are the first 20 distinct `.then` callbacks with module and position), ' +
             'pathTree()->{subtreeBytes(id), parent(id), children(id, {minBytes?, limit?})->[{id,name,edge,bytes}], roots()} (the shortest-path tree with app bytes per subtree — it partitions the heap, so shared caches keep their size; built ONCE per snapshot and kept across calls), ' +
             "familyOf(nodeOrId)->family|null (nearest framework family on the dominator chain, as memlab_memory_partition counts it), pathLabel(nodeOrId)->`module:<Name>.<export>`|`global:<name>`|`script:<file>:<line>:<col>`|… (first owner on the shortest path; minification-safe; `script:` names the nearest closure's code when the path has no module or global owner), shapeFamily(nodeOrId)->family|null (the node's own record family by property names) — all memoized per snapshot, " +
+            'isArtifact(nodeOrId)->family|null (the dev/automation or known-artifact family memlab_artifact_budget files the node under: "harness", "reactFastRefresh", "devEdge", "console", "ax", …; null = app memory), ' +
             'rootPathAvoidingDev(nodeOrId)->[{id,name,type,edge}]|null (shortest GC-root path using no React DEV/Fast Refresh/devtools edge; null = the node does not exist in a production build; throws if the analysis budget runs out first), ' +
             "fiberHooks(componentName, {limit?, onlyPending?, aggregate?})->[{fiber, hooks:[{index, statefulOrdinal, kind, memoizedState, pending, lastRenderedState, bailout}]}] (a component's hook list in order; statefulOrdinal counts only useState/useReducer, so it maps to the Nth such call in source; `pending` is null when nothing is queued, else [{value, count}]; `onlyPending` keeps only hooks (and fibers) with something queued; `aggregate` instead returns [{hookIndex, statefulOrdinal, kind, value, count, fibers}] summed over every fiber), " +
             "fiberOf(nodeOrId)->fiberId|null (a DOM node's `__reactFiber$…` fiber, or the node itself if it is a fiber), componentName(nodeOrId)->string|null, hooks(nodeOrId)->[same rows as fiberHooks]|null (one fiber's hooks), memoCacheSlots(nodeOrId, {limit?})->[{block, slot, id, value}]|null (React Compiler cache: `updateQueue.memoCache.data[block][slot]`, the slots that keep a compiled component's stale closures and elements alive; [] when the fiber has no cache; small integers emit no edge and are not listed), " +
@@ -3564,6 +3567,10 @@ export async function runEval({
       return node == null
         ? null
         : cachedFamilyResolver(snapshot).familyOf(node);
+    };
+    const isArtifactHelper = (x: number | {id: number}): string | null => {
+      const node = resolveNode(x);
+      return node == null ? null : artifactFamilyOf(snapshot, node);
     };
     const pathLabelHelper = (x: number | {id: number}): string | null => {
       const node = resolveNode(x);
@@ -6625,6 +6632,7 @@ export async function runEval({
       promiseReactions: promiseReactionsHelper,
       pathTree: pathTreeHelper,
       familyOf: familyOfHelper,
+      isArtifact: isArtifactHelper,
       pathLabel: pathLabelHelper,
       shapeFamily: shapeFamilyHelper,
       stringsWithPrefix,
@@ -7808,6 +7816,7 @@ function describeEnvLines(): string[] {
     '- `helpers.fiberText(componentName, {limit=20, maxLen=300}) -> [{fiber, text}]` — what each mounted instance of a component renders (text fibers and single string children of its subtree, joined like `textContent`), a fiber and its alternate once. Reads rows below the fold that no screenshot shows.',
     '- `helpers.dominates(id, {population?, limit?}) -> {count, selfSize, ids, truncated}` — what this node actually owns (bounded 500-hop dominator walk). `population` is a predicate over nodes.',
     '- `helpers.pathTree() -> {subtreeBytes(id), parent(id), children(id, {minBytes?, limit?}), roots()}` — the shortest-path tree with app bytes per subtree (loaded code and bundle text count 0). It PARTITIONS the heap, so a shared cache keeps its size. Built once per snapshot and kept across eval calls; `memlab_path_tree` prints it.',
+    "- `helpers.isArtifact(nodeOrId) -> family | null` — the reason `memlab_artifact_budget` does not count the node as app memory, as a family name: a dev/automation family when it is a dev root or reachable only through dev roots (`harness` for the measurement harness's wrappers and `__memlab*` globals, `console`, `a11y`, `devGlobal`, `reactDebugStack`, `reactFastRefresh`, `devEdge` for a React DEV edge or a devtools module), else a known-artifact kind (`ax`, `cdp-network`, `cdp-perf`, `cdp-console`, `stack-capture`, `warmup`). Null for app memory, and for loaded code, bundle text and other realms. Built once per snapshot; filter an owner tally with it, e.g. `ids.filter(id => helpers.isArtifact(id) == null)`.",
     "- `helpers.familyOf(nodeOrId)`, `helpers.pathLabel(nodeOrId)`, `helpers.shapeFamily(nodeOrId)` — the memoized attribution `memlab_memory_partition` uses: nearest framework family on the dominator chain; first `module:<Name>.<export>` / `global:<name>` owner on the shortest path (else `script:<file>:<line>:<col>` of the nearest closure); the node's own record family. Per-snapshot memos persist across calls, so a whole-heap attribution walk costs one pass the first time and almost nothing after.",
     '- `helpers.owner(idOrNode, {maxHops?}) -> {id, name, type, hops, selfSize, named} | null` — nearest dominator carrying a class identity, skipping V8 containers (`Object`, `Array`, `system / …`, `(closure)`); memoized per snapshot at the default `maxHops`. Minified single-letter names are KEPT: in a production bundle they are the only identity there is — pair with `memlab_identify`. `named:false` means the walk found only containers and is reporting the furthest node reached.',
     '- `helpers.defineFn(name, src)` / `helpers.fn(name)` / `helpers.listFns()` / `helpers.forgetFn(name)` — persist CODE, not just data. `save`/`load` and `remember`/`recall` keep values; there was nothing for the edge-name walk that gets rewritten, slightly differently, in every fourth eval. `src` is a FUNCTION EXPRESSION (`"id => helpers.props(id).foo"`), compiled at definition time so a syntax error is reported there rather than inside a later probe, and compiled inside the running eval\'s context so it sees `helpers` and `snapshot`. Stored on disk, so it survives into a later session. For setup that is only needed for THIS call, pass `prelude` instead — it runs in the same context immediately before `code`, and `memlab_ladder_probe` applies it to every metric.',

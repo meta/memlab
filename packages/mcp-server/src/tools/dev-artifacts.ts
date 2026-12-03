@@ -832,34 +832,18 @@ const CATEGORY_BIT: Record<DevRootCategory, number> = {
 };
 
 /**
- * Whole-heap total of everything retained ONLY via dev/automation roots, plus a
- * per-source breakdown.
- *
- * This is deliberately independent of any display threshold. The previous
- * implementation accumulated the total inside the same loop that filtered
- * candidates by `min_retained_size`, so the headline number only counted
- * objects above the cutoff. With the 512 KB default that made a heap holding
- * thousands of small console-retained objects report **0 B dev-only** — read by
- * a caller as "this is production-real". Whole classes of artifact (per-event
- * log strings, one logged object per interaction) are individually tiny and
- * collectively large, which is exactly the case that matters.
- *
- * Attribution is a single BFS over the dev-only subgraph, seeded from each dev
- * root's dev-only successors and OR-ing a category bit as it goes, so a subtree
- * co-retained by several artifact families is counted under each.
+ * Per node index, the OR of `CATEGORY_BIT` of every dev/automation family that
+ * reaches it through dev-only nodes (0 for a production-reachable node).
  */
-export function summarizeDevOnly(
+export function devOnlyFamilyMask(
   snapshot: IHeapSnapshot,
   devRoots: DevRoots,
   reached: Uint8Array,
-): DevOnlyTotals {
+): Uint8Array {
   const {byId, categoryById} = devRoots;
   const devModules = devModuleNodes(snapshot);
   const mask = new Uint8Array(snapshot.nodes.length);
   const stack: IHeapNode[] = [];
-  const devOnlyIds = new NumericSet();
-  let nodes = 0;
-
   // Seed: dev-only successors of each dev root, tagged with that root's family,
   // and dev-only targets of refused dev edges.
   snapshot.nodes.forEach(node => {
@@ -893,6 +877,42 @@ export function summarizeDevOnly(
       stack.push(to);
     });
   }
+
+  return mask;
+}
+
+/** The families set in a `devOnlyFamilyMask` entry, most specific first. */
+export function devFamiliesOfBits(bits: number): DevRootCategory[] {
+  return (Object.keys(CATEGORY_BIT) as DevRootCategory[]).filter(
+    cat => (bits & CATEGORY_BIT[cat]) !== 0,
+  );
+}
+
+/**
+ * Whole-heap total of everything retained ONLY via dev/automation roots, plus a
+ * per-source breakdown.
+ *
+ * This is deliberately independent of any display threshold. The previous
+ * implementation accumulated the total inside the same loop that filtered
+ * candidates by `min_retained_size`, so the headline number only counted
+ * objects above the cutoff. With the 512 KB default that made a heap holding
+ * thousands of small console-retained objects report **0 B dev-only** — read by
+ * a caller as "this is production-real". Whole classes of artifact (per-event
+ * log strings, one logged object per interaction) are individually tiny and
+ * collectively large, which is exactly the case that matters.
+ *
+ * Attribution is a single BFS over the dev-only subgraph, seeded from each dev
+ * root's dev-only successors and OR-ing a category bit as it goes, so a subtree
+ * co-retained by several artifact families is counted under each.
+ */
+export function summarizeDevOnly(
+  snapshot: IHeapSnapshot,
+  devRoots: DevRoots,
+  reached: Uint8Array,
+): DevOnlyTotals {
+  const mask = devOnlyFamilyMask(snapshot, devRoots, reached);
+  const devOnlyIds = new NumericSet();
+  let nodes = 0;
 
   const byCategory = new Map<
     DevRootCategory,

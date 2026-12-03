@@ -123,6 +123,12 @@ it.
   `helpers.getProp` on the `Window / <url>` proxy reads through to it.
   `helpers.byEdgeName(name)` returns the HOLDERS of an edge, so for a page
   global it returns the global object, not the value.
+- `helpers.isArtifact(id)` says why `memlab_artifact_budget` does not count a
+  node as app memory: a dev or automation family (`harness` for the
+  measurement harness's wrappers, `reactFastRefresh`, `devEdge` for a React
+  DEV edge or a devtools module, `console`, …) or a known artifact kind
+  (`ax`, `cdp-network`, …). It returns null for app memory. Filter an owner
+  tally with it, e.g. `ids.filter(id => helpers.isArtifact(id) == null)`.
 - Helpers do common work: `helpers.ctxVars(node)` lists a scope's variables,
   `helpers.arrayLen(node)` counts a collection's entries, and
   `helpers.firstRetainer(node)` names the object one hop up.

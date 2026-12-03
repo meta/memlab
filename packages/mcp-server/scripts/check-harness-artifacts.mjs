@@ -11,7 +11,8 @@
 /**
  * Unit tests for harness-wrapper and dev-module classification
  * (harness-marks.ts, dev-edges.ts `devModuleNodes`, tools/dev-artifacts.ts
- * `collectDevRoots`, heap-families.ts path labels, heap-budget.ts): the
+ * `collectDevRoots`, heap-families.ts path labels, heap-budget.ts and its
+ * `helpers.isArtifact`): the
  * measurement harness's injected timer wrappers and a devtools module found
  * only by its registry record count as Dev/automation-retained, while the app
  * function a wrapper passes through to stays app memory.
@@ -44,7 +45,8 @@ const {collectDevRoots, computeReachableWithoutDevRoots, hasDevSignal} =
   await load('tools/dev-artifacts.js');
 const {devModuleNodes} = await load('dev-edges.js');
 const {cachedPathLabeler, ownerLabelKind} = await load('heap-families.js');
-const {computeHeapBudget} = await load('heap-budget.js');
+const {computeHeapBudget, artifactFamilyOf} = await load('heap-budget.js');
+const {runEval} = await load('tools/eval.js');
 const {withSnapshotAt} = await load('snapshot-borrow.js');
 const {registerRetentionWindows} = await load('tools/retention-windows.js');
 
@@ -252,5 +254,42 @@ test('retention_windows does not list the global timer APIs', async () => {
   await withSnapshotAt(file, async () => {
     const text = textOf(await run({limit: 200}));
     assert.ok(!/\| (setTimeout|clearTimeout) \|/.test(text), text);
+  });
+});
+
+test('helpers.isArtifact names the family the budget files a node under', async () => {
+  await withSnapshotAt(file, async snap => {
+    const id = n => n.id;
+    const [dev] = byClass(snap, 'DevMetricsFixture');
+    const [store] = byClass(snap, 'AppStoreFixture');
+    const [timers] = byClass(snap, 'AppTimerRegistryFixture');
+    const key = closureNamed(snap, 'harnessKeyFixture');
+    const app = closureNamed(snap, 'appSetTimeoutFixture');
+    assert.equal(artifactFamilyOf(snap, dev), 'devEdge');
+    assert.equal(artifactFamilyOf(snap, key), 'harness');
+    assert.equal(artifactFamilyOf(snap, store), null);
+    assert.equal(artifactFamilyOf(snap, timers), null);
+    assert.equal(artifactFamilyOf(snap, app), null);
+    assert.equal(
+      artifactFamilyOf(snap, key, {harness: false}),
+      null,
+      'harness_as_app counts the wrapper state as app',
+    );
+    let value;
+    const r = await runEval({
+      code: `result = [${[dev, key, store, app].map(id).join(', ')}].map(x => helpers.isArtifact(x)).concat(helpers.isArtifact({id: ${key.id}}), helpers.isArtifact(1e12));`,
+      onResult: x => {
+        value = x;
+      },
+    });
+    assert.ok(value != null, r.content?.[0]?.text?.slice(0, 600));
+    assert.deepEqual(JSON.parse(JSON.stringify(value)), [
+      'devEdge',
+      'harness',
+      null,
+      null,
+      'harness',
+      null,
+    ]);
   });
 });

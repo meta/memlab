@@ -54,6 +54,7 @@ test('help: one line per helper under the result budget; one helper in full', ()
   // In full: past the first sentence.
   assert.match(helperHelp('byEdgeName'), /`helpers\.global\(name\)` or/);
   assert.match(helperHelp('globl'), /does not exist\. Did you mean: .*global/);
+  assert.match(all, /^isArtifact\(nodeOrId\) -> family \| null — /m);
 });
 
 test('global: the global object and a page global, getProp and byEdgeName on it', async () => {

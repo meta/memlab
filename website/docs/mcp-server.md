@@ -30,7 +30,7 @@ The assistant picks the tools, runs them, and explains what it finds.
   it alive, and which reference to break.
 - **Is the number real?** Whether memory is held only by DevTools, a browser
   extension, a development build or the test harness driving the page, rather
-  than by your app.
+  than by your app. A custom query can ask the same of any single object.
 - **Which tool explains this growth?** For each class that grows, the leak
   report names the dedicated tool to run next (listener duplicates, detached
   DOM, pending promises, timers, React update queues), with its arguments

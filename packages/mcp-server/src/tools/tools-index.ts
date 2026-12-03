@@ -730,7 +730,7 @@ const GROUPS: Group[] = [
     tools: [
       [
         'memlab_eval',
-        'Arbitrary JS over the snapshot, with indexed helpers (`byClass`, `iterByType`, `classCounts`, `entries`, `dominates`, `pathBetween`). `result = helpers.help()` lists every helper with its signature (`helpers.help("name")` for one in full), `helpers.global("name")` reads a page global, and `mode:"describe_env"` gives the calling convention. This is the escape hatch when no fixed-shape tool matches the question.',
+        'Arbitrary JS over the snapshot, with indexed helpers (`byClass`, `iterByType`, `classCounts`, `entries`, `dominates`, `pathBetween`). `result = helpers.help()` lists every helper with its signature (`helpers.help("name")` for one in full), `helpers.global("name")` reads a page global, `helpers.isArtifact(id)` names the dev/harness/artifact family a node belongs to (null = app), and `mode:"describe_env"` gives the calling convention. This is the escape hatch when no fixed-shape tool matches the question.',
       ],
       [
         'memlab_eval_across',

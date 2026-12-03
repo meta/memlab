@@ -12,9 +12,15 @@ import type {IHeapNode, IHeapSnapshot} from '@memlab/core';
 import {isNonPageRealm, realmClasses} from './realm-tags.js';
 import {classifyArtifact} from './artifact-classes.js';
 import type {ArtifactKind} from './artifact-classes.js';
-import {cachedDevReach, summarizeDevOnly} from './tools/dev-artifacts.js';
+import {
+  cachedDevReach,
+  devFamiliesOfBits,
+  devOnlyFamilyMask,
+  summarizeDevOnly,
+} from './tools/dev-artifacts.js';
 import type {
   DevOnlyTotals,
+  DevReach,
   DevRootCategory,
   DevRootOptions,
 } from './tools/dev-artifacts.js';
@@ -185,4 +191,41 @@ export function devFamilyBytes(
   }
   out.sort((a, b) => b.selfBytes - a.selfBytes);
   return out;
+}
+
+const familyMasks = new WeakMap<DevReach, Uint8Array>();
+
+/**
+ * Why `computeHeapBudget` does not count one node as app memory, when the
+ * reason is an artifact: its dev/automation family (`harness`, `console`,
+ * `a11y`, `devGlobal`, `reactDebugStack`, `reactFastRefresh`, `devEdge` for a
+ * React DEV edge or dev module) when it is a dev root or reachable only
+ * through dev roots, else its known-artifact kind (`ax`, `cdp-network`, …).
+ * Null for app memory and for loaded code, bundle text and other realms,
+ * which the budget splits out without calling them artifacts. The family mask
+ * is built once per snapshot and options.
+ */
+export function artifactFamilyOf(
+  snapshot: IHeapSnapshot,
+  node: IHeapNode,
+  opts: DevRootOptions = {},
+): string | null {
+  if (node.id <= 3) return null;
+  const reach = cachedDevReach(snapshot, opts);
+  const {devRoots, reached} = reach;
+  if (devRoots.byId.has(node.id)) {
+    return devRoots.categoryById.get(node.id) ?? 'devGlobal';
+  }
+  if (reached != null && reached[node.nodeIndex] === 0) {
+    let mask = familyMasks.get(reach);
+    if (mask == null) {
+      mask = devOnlyFamilyMask(snapshot, devRoots, reached);
+      familyMasks.set(reach, mask);
+    }
+    return devFamiliesOfBits(mask[node.nodeIndex])[0] ?? 'devOnly';
+  }
+  if (CODE_TYPES.has(node.type) || BUNDLE_NAME_RE.test(node.name)) {
+    return null;
+  }
+  return classifyArtifact(node.name);
 }
