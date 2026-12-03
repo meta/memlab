@@ -413,6 +413,10 @@ const GROUPS: Group[] = [
         'Live React state pointing at dead UI: effect cleanups on MOUNTED fibers that captured now-detached DOM (grouped by component and variable, with hook scope and module), and Map/Set/object registries holding scope instances, DOM nodes or fibers of UNMOUNTED components, with bytes freed by deleting them.',
       ],
       [
+        'memlab_stale_context_snapshots',
+        'React context consumers still holding an OLD context value: `dependencies.firstContext*.memoizedValue` differs from what the nearest provider supplies now (or the context default), so the old value and what it closes over stay alive through that record. Grouped by context and consumer component, with the bytes only the stale snapshot retains and whether the consumer is mounted.',
+      ],
+      [
         'memlab_population_vs_owners',
         'STRUCTURAL or ACCUMULATING? One record per live owner is a baseline; many records per owner is a leak.',
       ],

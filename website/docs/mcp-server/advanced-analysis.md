@@ -59,6 +59,27 @@ module from a production capture with `memlab_module_source` and
 
 :::
 
+### Stale React Context Values
+
+Every React fiber that reads a context records the value it read, in
+`fiber.dependencies.firstContext → {context, memoizedValue, next}`. When the
+provider's value changes, a consumer that has not rendered since still holds
+the old value, and everything that value keeps alive: an old `Map`, the
+closures stored with it, and any detached element those closures captured.
+This is neither a provider leak nor a `{current}` ref, so the ref tools don't
+report it.
+
+`memlab_stale_context_snapshots` compares each consumer's `memoizedValue`
+with what its nearest provider supplies now (the provider fiber's
+`memoizedProps.value`, or its alternate's), or with the context's default
+when no provider is above it. Rows are grouped by context and consumer
+component, with how many consumers are still mounted and the bytes only the
+stale value keeps alive (its retained size when its dominator chain runs
+through the consumer's dependency record: what rendering that consumer again
+would free). Run it on a settle rung with `snapshot`. Outside a render,
+`_currentValue` holds the context's default, not the provided value, which is
+why the tool reads the provider fiber instead.
+
 ## Served Source
 
 A browser snapshot keeps the source text of every script the page loaded, so
