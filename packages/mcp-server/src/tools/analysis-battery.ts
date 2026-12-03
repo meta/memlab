@@ -33,6 +33,7 @@
  */
 
 import {refreshIndexedRound} from '../round-index.js';
+import {clearToolSidecars, writeToolSidecar} from '../tool-sidecar.js';
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -1956,6 +1957,7 @@ export function registerAnalysisBattery(server: McpServer): void {
           // lines.
           const perToolText = new Map<string, string>();
           const failures: string[] = [];
+          const sidecarFailures: string[] = [];
           let skipped = 0;
           // Every step whose args name no snapshot of their own reads whatever
           // `memlab_load_snapshot` left resident. If that load failed, running
@@ -1983,6 +1985,9 @@ export function registerAnalysisBattery(server: McpServer): void {
           let finished = 0;
 
           const stems = outputStems(plan);
+          // A previous battery's sidecar must not stand in for a step that
+          // this plan omits, skips or fails.
+          clearToolSidecars(outDir);
           let traceTargets: TraceTarget[] = [];
           // Ladder steps share rungs: keep each parsed rung for the next step.
           const {stats: rungStats} = await runWithRungRetention(async () => {
@@ -2049,6 +2054,7 @@ export function registerAnalysisBattery(server: McpServer): void {
               tracked.currentTool = step.tool;
               progress.phase(finished, plan.length, step.tool);
               let text: string;
+              let toolResultValue: unknown = null;
               try {
                 const parsed =
                   entry.shape != null
@@ -2057,6 +2063,7 @@ export function registerAnalysisBattery(server: McpServer): void {
                 const result = await runWithReadScope(async () =>
                   entry.handler(parsed, {}),
                 );
+                toolResultValue = result;
                 text = textOf(result);
                 if (step.tool === 'memlab_leak_report') {
                   traceTargets = traceTargetsOf(result);
@@ -2107,6 +2114,20 @@ export function registerAnalysisBattery(server: McpServer): void {
                 failures.push(
                   `${step.tool}: output not written — ${err instanceof Error ? err.message : String(err)}`,
                 );
+              }
+              // The machine-read summary beside it (`memlab_round_digest
+              // ({format: "json"})` merges them); only beside a written report.
+              if (written.some(w => w.tool === stem)) {
+                const sidecarError = writeToolSidecar(
+                  outDir,
+                  step.tool,
+                  stem,
+                  text,
+                  toolResultValue,
+                );
+                if (sidecarError != null) {
+                  sidecarFailures.push(`${stem}.json: ${sidecarError}`);
+                }
               }
               tracked.doneSteps = finished;
 
@@ -2304,6 +2325,12 @@ export function registerAnalysisBattery(server: McpServer): void {
             lines.push('## Failed steps', '');
             for (const f of failures) lines.push(`- ${f}`);
             lines.push('');
+          }
+          if (sidecarFailures.length > 0) {
+            lines.push(
+              `_${sidecarFailures.length} JSON sidecar(s) not written (their \`.txt\` reports were): ${sidecarFailures.slice(0, 3).join('; ')}._`,
+              '',
+            );
           }
 
           lines.push('## Files', '');

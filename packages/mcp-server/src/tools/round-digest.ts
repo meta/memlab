@@ -18,7 +18,12 @@ import {
   verdictReasonLines,
   withStanding,
 } from './round-audit.js';
-import {sampleCountersSection} from '../run-samples.js';
+import {
+  counterSeries,
+  readSamples,
+  sampleCountersSection,
+} from '../run-samples.js';
+import {readToolSidecars} from '../tool-sidecar.js';
 import {rungMetricsSection} from '../rung-metrics.js';
 import {
   AUTO_COMPACT_NOTE,
@@ -342,11 +347,11 @@ export function registerRoundDigest(server: McpServer): void {
         .default(25)
         .describe('Maximum metric rows to show (default 25).'),
       format: z
-        .enum(['table', 'doc_markdown'])
+        .enum(['table', 'doc_markdown', 'json'])
         .optional()
         .default('table')
         .describe(
-          '"table" (default) is the verdict table. "doc_markdown" is a short section for a team write-up: run, audit, heap and app_delta, detached DOM, leak candidates and settle from the battery output, a Next line naming the specialist calls for the leak candidates, and the interpretation left as TODO.',
+          '"table" (default) is the verdict table. "doc_markdown" is a short section for a team write-up: run, audit, heap and app_delta, detached DOM, leak candidates and settle from the battery output, a Next line naming the specialist calls for the leak candidates, and the interpretation left as TODO. "json" is one JSON object for a program: the audit verdict and its blocking/caveat checks, the ladder, sample counters, and every battery tool\'s sidecar (`<out_dir>/<tool>.json`: `{tool, stem, status, verdict?, headline?, columns, rows (at most 20), rows_total, structured?}`), also as `structuredContent`.',
         ),
       compare_to: z
         .string()
@@ -386,6 +391,14 @@ export function registerRoundDigest(server: McpServer): void {
           fs.readFileSync(manifestPath, 'utf8'),
         ) as RunManifest;
         const dir = path.dirname(manifestPath);
+
+        if (format === 'json') {
+          const data = roundJson(dir, manifest);
+          return {
+            content: [{type: 'text' as const, text: JSON.stringify(data)}],
+            structuredContent: data,
+          };
+        }
 
         if (format === 'doc_markdown') {
           let prev: RoundFacts | null = null;
@@ -612,6 +625,47 @@ export function registerRoundDigest(server: McpServer): void {
       }
     },
   );
+}
+
+/** `memlab_round_digest({format: "json"})`: the round and its tool sidecars. */
+export function roundJson(
+  dir: string,
+  manifest: RunManifest,
+): Record<string, unknown> {
+  const audit = withStanding(dir, manifest, auditManifest(manifest));
+  const rungs = manifest.rungs ?? [];
+  const tools = readToolSidecars(analysisDirs(dir));
+  const checks = (status: string) =>
+    audit.checks
+      .filter(c => c.status === status)
+      .map(c => ({name: c.name, detail: c.detail}));
+  return {
+    run_id: manifest.run_id ?? path.basename(dir),
+    dir,
+    audit: {
+      verdict: audit.verdict,
+      blocking: checks('blocking'),
+      caveats: checks('caveat'),
+    },
+    cycles: manifest.totals?.cycles ?? null,
+    rungs: rungs.length,
+    post_gc_mb:
+      rungs.length > 0
+        ? {
+            first: rungs[0].post_gc_heap_mb ?? null,
+            last: rungs[rungs.length - 1].post_gc_heap_mb ?? null,
+          }
+        : null,
+    ladder_splits_after_rung: manifest.ladder_splits_after_rung ?? [],
+    stop_reason: manifest.stop_reason ?? null,
+    sample_counters: counterSeries(readSamples(dir) ?? []),
+    tools,
+    ...(tools.length === 0
+      ? {
+          note: 'No battery sidecars (<tool>.json) beside the manifest or in analysis/: run memlab_analysis_battery on this round first.',
+        }
+      : {}),
+  };
 }
 
 /** PASS / FAIL / MIXED (p/f) / n/a from the controls table's rows, not its prose. */

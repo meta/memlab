@@ -139,6 +139,18 @@ rungs: 3 cached / 1 parsed · re-parsed 1 evicted rung(s) (21s): batch per-rung 
 
 - After each step, the battery rewrites `battery.partial.json` with the
   results so far, so you can read the first ones while a slow step runs.
+- Beside each tool's `<tool>.txt` it writes `<tool>.json`, a small summary
+  for a program: `{version, tool, stem, status, verdict?, headline?, table,
+  columns, rows, rows_total, structured?}`. `rows` are the first 20 rows of
+  the tool's main table (cells cut to 200 characters), `table` the heading of
+  the section it is in (or null), `verdict` a labelled verdict such as
+  `Verdict: **LEAK**`, `headline` its first finding line, and `structured`
+  the tool's own structured result when it is small; each file stays under
+  24 KB. `memlab_round_digest({run_dir, format: "json"})` merges them with
+  the audit verdict and the ladder into one JSON object, so a script reads a
+  round's findings without scraping its reports. A step that is skipped or
+  whose summary cannot be written has no `<tool>.json`, even if an earlier
+  battery left one.
 - It writes `battery.done.json` to its output directory last, so a script can
   wait for that one file. Its `timings` array has every step's `elapsed_ms`,
   output `chars` and `status` (ok, error or skipped), and the report names
