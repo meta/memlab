@@ -114,6 +114,15 @@ it.
 - The result prints as JSON: a node as `{id, name, type, self_size}`, a Map
   or Set as an object or array, a BigInt as its decimal string. The program's
   own `JSON.stringify` turns a BigInt into a string too, instead of throwing.
+- `result = helpers.help()` lists every helper with its signature and a short
+  purpose; `helpers.help("getProp")` gives one in full. This is the quickest
+  way to find a helper when you drive the server from a script.
+- `helpers.global("clearInterval")` reads a page global: a property of the
+  main realm's global object (the browser's `Window [JSGlobalObject]` with the
+  most edges, or Node.js's `global`); `helpers.global()` is that object.
+  `helpers.getProp` on the `Window / <url>` proxy reads through to it.
+  `helpers.byEdgeName(name)` returns the HOLDERS of an edge, so for a page
+  global it returns the global object, not the value.
 - Helpers do common work: `helpers.ctxVars(node)` lists a scope's variables,
   `helpers.arrayLen(node)` counts a collection's entries, and
   `helpers.firstRetainer(node)` names the object one hop up.

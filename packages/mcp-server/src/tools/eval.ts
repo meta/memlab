@@ -1801,7 +1801,122 @@ const HELPER_NAMES = [
   'withProp',
   'rung',
   'isSettle',
+  'global',
+  'help',
 ] as const;
+
+/** Per helper: its signature and purpose, read off `describe_env`. */
+let helpIndex: Map<string, {signature: string; purpose: string}> | null = null;
+
+function firstSentence(text: string, max = 160): string {
+  const end = text.search(/\.(\s|$)| — /);
+  const one = (end >= 0 ? text.slice(0, end + 1) : text).trim();
+  return one.length > max ? `${one.slice(0, max - 1)}…` : one;
+}
+
+export function helperHelpIndex(): Map<
+  string,
+  {signature: string; purpose: string}
+> {
+  if (helpIndex != null) return helpIndex;
+  const out = new Map<string, {signature: string; purpose: string}>();
+  for (const line of describeEnvLines()) {
+    if (!line.startsWith('- ')) continue;
+    const dash = line.indexOf(' — ');
+    const head = dash >= 0 ? line.slice(0, dash) : line;
+    const purpose = dash >= 0 ? line.slice(dash + 3).trim() : '';
+    // `helpers.name(args) -> shape`, or a bare `name(args)` in the
+    // `helpers` list of the in-scope globals.
+    const inList = head === '- `helpers`';
+    const re = inList
+      ? /`([A-Za-z]+)(\([^`]*\))?([^`]*)`/g
+      : /`helpers\.([A-Za-z]+)(\([^`]*\))?([^`]*)`/g;
+    const scope = inList && dash >= 0 ? line.slice(dash + 3) : head;
+    for (const m of scope.matchAll(re)) {
+      const name = m[1];
+      if (
+        out.has(name) ||
+        !(HELPER_NAMES as readonly string[]).includes(name)
+      ) {
+        continue;
+      }
+      out.set(name, {
+        signature: `${name}${m[2] ?? ''}${m[3] ?? ''}`.trim(),
+        purpose: inList ? '' : purpose,
+      });
+    }
+  }
+  // A helper named only inside another's text still has its call shape there.
+  for (const line of describeEnvLines()) {
+    for (const m of line.matchAll(
+      /`helpers\.([A-Za-z]+)(\([^`]*\))([^`]*)`/g,
+    )) {
+      const name = m[1];
+      if (
+        out.has(name) ||
+        !(HELPER_NAMES as readonly string[]).includes(name)
+      ) {
+        continue;
+      }
+      out.set(name, {signature: `${name}${m[2]}${m[3]}`.trim(), purpose: ''});
+    }
+  }
+  for (const name of HELPER_NAMES) {
+    const shape = HELPER_RETURNS[name];
+    const known = out.get(name);
+    if (known == null) {
+      out.set(name, {
+        signature: shape != null ? `${name}(…) -> ${shape}` : `${name}(…)`,
+        purpose: '',
+      });
+    } else if (shape != null && !known.signature.includes('->')) {
+      known.signature += ` -> ${shape}`;
+    }
+  }
+  helpIndex = out;
+  return out;
+}
+
+/**
+ * `helpers.help(name?)`: one helper's signature and purpose, or every
+ * helper's signature with a short purpose. A script driving the server
+ * never sees the once-per-session hint, and `describe_env` is ~10 KB.
+ */
+export function helperHelp(name?: string): string {
+  const index = helperHelpIndex();
+  if (name != null) {
+    const hit = index.get(name);
+    if (hit != null) {
+      return `helpers.${hit.signature}${hit.purpose !== '' ? ` — ${hit.purpose}` : ''}`;
+    }
+    const lower = name.toLowerCase();
+    const near = [...index.keys()].filter(
+      n =>
+        n.toLowerCase().includes(lower) ||
+        lower.includes(n.toLowerCase()) ||
+        editDistanceWithin(n.toLowerCase(), lower, 2),
+    );
+    return (
+      `helpers.${name} does not exist.` +
+      (near.length > 0
+        ? ` Did you mean: ${near.slice(0, 5).join(', ')}?`
+        : '') +
+      ' `helpers.help()` lists every helper.'
+    );
+  }
+  const rows = [...index.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, h]) => {
+      const sig =
+        h.signature.length > 56 ? `${h.signature.slice(0, 55)}…` : h.signature;
+      const what = firstSentence(h.purpose, 40);
+      return what !== '' ? `${sig} — ${what}` : sig;
+    });
+  return [
+    `${rows.length} helpers. \`helpers.help("name")\` for one in full; \`mode: "describe_env"\` for the calling conventions and every detail.`,
+    ...rows,
+  ].join('\n');
+}
 
 /** True when `a` and `b` are within `max` single-character edits. Cheap bail-out. */
 function editDistanceWithin(a: string, b: string, max: number): boolean {
@@ -2135,6 +2250,7 @@ export function registerEval(server: McpServer): void {
       'The code runs in a sandboxed VM with access to `snapshot` (IHeapSnapshot), ' +
       '`utils` (@memlab/core utils), and `helpers` (plugin utility functions). ' +
       'Assign your result to the `result` variable (or `return` it). ' +
+      '`result = helpers.help()` lists every helper with its signature, `helpers.help("name")` gives one in full, and `helpers.global("name")` reads a page global. ' +
       'No require/process/fs/network access. Read-only heap analysis only. ' +
       'A whole-heap eval that would outlast the client tool timeout: pass `async: true` and poll memlab_job_status (memlab_start_job runs any other tool the same way). ' +
       'The same question at every rung of a round: `memlab_eval_across({run_dir, include_settle: true, code, format: "json"})` runs this code once per rung and returns `{rung: result}`; `helpers.rung` / `helpers.isSettle` say which rung the code is on.\n\n' +
@@ -4026,8 +4142,80 @@ export async function runEval({
         '(internal/shortcut/hidden) and are NOT own JS properties';
       return out;
     };
-    const getProp = (nodeOrId: number | {id: number}, name: string) =>
-      props(nodeOrId)[name];
+    // A global proxy (`Window / <url>`, `[JSGlobalProxy]`) holds no page
+    // globals: they are on the object behind its `global_object` edge.
+    const throughGlobalProxy = (node: IHeapNode): IHeapNode => {
+      const proxy =
+        (node.type === 'native' && node.name.startsWith('Window / ')) ||
+        node.name.includes('[JSGlobalProxy]');
+      if (!proxy) return node;
+      let target: IHeapNode | null = null;
+      forEachTargetRef(node, (e, t) => {
+        if (String(e.name_or_index) !== 'global_object') return;
+        target = t;
+        return false;
+      });
+      return target ?? node;
+    };
+    const getProp = (nodeOrId: number | {id: number}, name: string) => {
+      const value = props(nodeOrId)[name];
+      const node = value === undefined ? resolveNode(nodeOrId) : null;
+      if (node == null) return value;
+      const global = throughGlobalProxy(node);
+      return global === node ? value : props(global)[name];
+    };
+    // The main realm's global object: the `[JSGlobalObject]` with the most
+    // edges (an iframe's or a worker's has fewer), else the object behind a
+    // `Window / <url>` proxy, else (Node.js) the `global` object with the
+    // most edges. Found once per snapshot.
+    const mainGlobal = (): IHeapNode | null => {
+      const scratch = getEvalScratch();
+      if (scratch.__memlabMainGlobal !== undefined) {
+        const id = scratch.__memlabMainGlobal as number | null;
+        return id == null ? null : resolveNode(id);
+      }
+      let best: IHeapNode | null = null;
+      let proxy: IHeapNode | null = null;
+      let nodeGlobal: IHeapNode | null = null;
+      snapshot.nodes.forEach((n: IHeapNode) => {
+        // `object` only: a string can carry the name too (this help text).
+        if (n.type === 'object' && n.name.includes('[JSGlobalObject]')) {
+          if (best == null || n.edge_count > best.edge_count) best = n;
+        } else if (n.type === 'object' && n.name === 'global') {
+          if (nodeGlobal == null || n.edge_count > nodeGlobal.edge_count) {
+            nodeGlobal = n;
+          }
+        } else if (
+          proxy == null &&
+          n.type === 'native' &&
+          n.name.startsWith('Window / ')
+        ) {
+          proxy = n;
+        }
+      });
+      const found: IHeapNode | null =
+        best ?? (proxy != null ? throughGlobalProxy(proxy) : nodeGlobal);
+      scratch.__memlabMainGlobal = found?.id ?? null;
+      return found;
+    };
+    const globalHelper = (name?: string): IHeapNode | null => {
+      const g = mainGlobal();
+      if (g == null || name == null) return g;
+      let hit: IHeapNode | null = null;
+      let named: IHeapNode | null = null;
+      forEachTargetRef(g, (e, t) => {
+        if (String(e.name_or_index) !== name) return;
+        if (e.type === 'property') {
+          hit = t;
+          return false;
+        }
+        // V8's own slots (`map`, …) are not page globals.
+        if (e.type !== 'internal' && e.type !== 'hidden' && e.type !== 'weak') {
+          named ??= t;
+        }
+      });
+      return hit ?? named;
+    };
 
     /**
      * Own JS properties ONLY — no `internal`/`shortcut`/`hidden` edges, no
@@ -6516,6 +6704,8 @@ export async function runEval({
       ownPropNodes,
       rung: rungInfo,
       isSettle: rungInfo?.isSettle === true,
+      global: globalHelper,
+      help: helperHelp,
     } satisfies Record<(typeof HELPER_NAMES)[number], unknown>;
 
     /**
@@ -6562,7 +6752,7 @@ export async function runEval({
                 ? ` Did you mean: ${near.slice(0, 5).join(', ')}?`
                 : '') +
               ` All helpers: ${helperNames.join(', ')}.` +
-              ' Use mode:"describe_env" for signatures.',
+              ' `helpers.help("name")` gives a signature; mode:"describe_env" the whole surface.',
           );
         }
         return Reflect.get(target, prop, receiver);
@@ -6930,7 +7120,7 @@ export async function runEval({
       shouldEmitNote('eval:helper-cheatsheet')
     ) {
       footer.push(
-        'helpers (once per session; `mode:"describe_env"` for full signatures): ' +
+        'helpers (once per session; `helpers.help()` / `helpers.help("name")` for signatures, `mode:"describe_env"` for everything): ' +
           'walk({name: pred}, {collect}) runs SEVERAL predicates in ONE pass — the ' +
           'node budget is cumulative across the eval, so two forEach passes on a ' +
           'multi-million-node graph aborts; byClass, nodesByClass, iterByClass, ' +
@@ -7569,6 +7759,7 @@ function describeEnvLines(): string[] {
     "- Key a tally by heap names with `new Map()` or `Object.create(null)`, not `{}`: a class or property named `constructor`, `toString` or `__proto__` reads the plain object's prototype.",
     '',
     '## In-scope globals',
+    "- `helpers.help(name?) -> string` — every helper's signature with a short purpose, or one helper in full with `name` (with near names when it does not exist). Cheaper than this whole page.",
     '- `snapshot` — IHeapSnapshot: `.nodes.forEach(cb)`, `.edges.forEach(cb)`, `.getNodeById(id)`.',
     '- `utils` — @memlab/core utils (e.g. `aggregateDominatorMetrics`, `isFiberNode`, `isDetachedDOMNode`).',
     '- `helpers` — `serializeNodeSummary`, `serializeNodeDetail`, `formatBytes`, `formatNumber`, `markdownTable`, `isNodeWorthInspecting`, `filterLargestObjects`, `queryNodes`, `groupReferrersByEdge(nodeId)`, `groupByShape(ids, {limit})`, `topRetainers(ids, {limit})`, `referrerChains(id, {depth, limit})`, `edgeWalk(id, [edge names])`, `groupArrayElementsByProperty(arrayNodeId, prop)`, `isOrphaned(nodeId, ownerEdges[])`, `countUniqueTargets(arrayNodeId, prop)`, `retainedSize(id) -> number`, `retainedSizes(ids[]) -> Record<id, bytes>` (an OBJECT keyed by id, NOT an array — use `sizes[id]` or `Object.values(sizes)`, not `.reduce`/`.map` directly).',
@@ -7590,14 +7781,15 @@ function describeEnvLines(): string[] {
     '- `helpers.stringValue(nodeOrId, {maxLen=10000, slices="parent"}) -> string` — text of any string node. Flattens `(concatenated string)` ropes and reads a `(sliced string)` as its whole parent (the snapshot records no slice offset); `slices: "marker"` renders `‹slice›` instead, for grouping. The snapshot keeps only the first 1,024 chars of a flat string, so a longer one comes back cut (with a warning): its `.length` is not the string length, and equal texts are the same string only if `self_size` matches too. `toStringNode().stringValue` returns `<sliced string of @id>` for a slice and throws on a broken rope.',
     '- `helpers.mapEntries(mapId, limit=1000) -> [{key, value}]` and `helpers.setElements(setId, limit=1000) -> [brief]` — CORRECT Map/Set/WeakMap enumeration. Handles browser `internal`-typed backing slots and SMI-value gaps (naive `type === "element"` filtering or positional `[i],[i+1]` pairing silently returns 0 / mispairs). Each brief is a plain summary `{id, name, type, self_size, retained_size, string}`, NOT a node: `.references` on it is undefined. A call that hits its limit prints a warning.',
     '- `helpers.mapEntryNodes(mapId, limit?) -> [{keyNode, valueNode}]` and `helpers.setElementNodes(setId, limit?) -> [node]` — the same enumeration returning NODES (`.references`, `.self_size`, `.id` work; `valueNode` is null for an SMI value), with no default cap. Use these to count entries or walk into them. All four also take the backing store of a Map or Set (`table`), or a hidden class (`system / Map`) that only one Map/Set uses, and read the owning collection (with a note).',
-    "- `helpers.props(nodeOrId) -> {prop: scalar | {ref, name, type}}` and `helpers.getProp(nodeOrId, name)` — read an object's own properties without the `for (const e of n.references) …` boilerplate. Number-valued props surface as a ref to a `smi number`/`heap number` node; their actual numeric value is not in the snapshot format. ⚠️ **`props()` is for INSPECTION, not for SHAPE MATCHING** — on a node with no `property` edges it falls back to a named internal/shortcut/hidden edge walk and adds `length`/`map`/`__via`/`__note`, so a shape test written against `Object.keys(props(id))` returns ZERO matches on objects that plainly have the shape. Use the next line for that.",
+    "- `helpers.props(nodeOrId) -> {prop: scalar | {ref, name, type}}` and `helpers.getProp(nodeOrId, name)` — read an object's own properties without the `for (const e of n.references) …` boilerplate. Number-valued props surface as a ref to a `smi number`/`heap number` node; their actual numeric value is not in the snapshot format. ⚠️ **`props()` is for INSPECTION, not for SHAPE MATCHING** — on a node with no `property` edges it falls back to a named internal/shortcut/hidden edge walk and adds `length`/`map`/`__via`/`__note`, so a shape test written against `Object.keys(props(id))` returns ZERO matches on objects that plainly have the shape. Use the next line for that. On a global proxy (`Window / <url>`, `[JSGlobalProxy]`, which holds no page globals) `getProp` reads through its `global_object` edge.",
+    '- `helpers.global(name?) -> node | null` — the value of a page global (a property of the main realm\'s global object: the `[JSGlobalObject]` with the most edges, else the object behind `Window / <url>`, else the Node.js `global` object), e.g. `helpers.global("clearInterval")`; no `name` returns the global object itself. The main realm\'s globals are where most owner paths start.',
     '- `helpers.shapeKeys(nodeOrId) -> Set<string>`, `helpers.ownProps(nodeOrId) -> {…}` (also `for (const [name, value] of helpers.ownProps(id))`), `helpers.ownPropNodes(nodeOrId) -> [[name, node]]`, `helpers.hasShape(nodeOrId, ["a","b"], {exact?, exclude?}) -> boolean` — own JS properties ONLY (`property` edges, no `__proto__`, no fallback, no provenance keys). **This is the correct way to ask "what shape is this object".** `hasShape(id, ["element","record"], {exact: true})` is the whole test.',
     '- `helpers.rootPath(nodeOrId, {maxHops?, skipDev?}) -> [{id, name, type, edge}]` — the GC-root path for one node, root first, exactly as `memlab_retainer_trace` walks it (`skipDev: true` = the production path on a dev build). Saves hand-writing the `while (cur.hasPathEdge) cur = cur.pathEdge.fromNode` loop inside a larger eval (which gets rewritten, slightly differently, every time a probe needs to name an owner).',
     '- `helpers.shapeSignature(nodeOrId, {maxStringLen?}) -> string` — stable shallow content signature (sorted prop names + scalar values) for duplicate-record detection. Numeric values are NOT captured (see `memlab_duplicate_objects`), so records differing only in a number field hash the same.',
     '- `helpers.byClass(name, {type?}) -> ids[]`, `helpers.byTypename(name) -> ids[]`, `helpers.withProp(name, {edgeTypes?}) -> ids[]` — INDEXED id lookups. The class/typename index is built once per snapshot and memoized in a session scratch, so a follow-up call is index-speed, not another full `snapshot.nodes` scan. `byClass` indexes EVERY node type (closure, string, array, native, …), matching `memlab_find_nodes_by_class`; pass `{type: "object"}` to narrow. `byTypename` is object-only because `__typename` is a JS property. (See also the `memlab_duplicate_objects` tool for a ready-made dedup report.)',
     '- ⚠️ **`withProp` matches `property` AND `context` edges by default.** A variable a closure captured is not a property of anything — it is a `context`-typed edge on a `system / Context / scope` node — so a `property`-only match answers `[]` for a population that is plainly there, and a ladder then fits that all-zero series and calls it a verified negative. Pass `{edgeTypes: ["property"]}` when you mean own properties only. The `withProp(...).filter(hasShape)` recipe is unaffected: scopes carry no property edges, so `hasShape` drops them.',
     '- `helpers.allByEdgeName(name, {edgeTypes?, countEntries?}) -> [{holder, holderName, holderType, edgeType, target, targetName, entries}]` — EVERY holder of that name, with what it points at and how many entries that container has. The plural case as the default: a name is rarely held once (`tracedInteractions` had three holders), and a probe that resolves the name and then `break`s on the first — which is how it gets written — measured ONE of three and reported 1 for a population of 1,206. Sum `entries` across the rows, or pick a holder deliberately.',
-    '- `helpers.byEdgeName(name) -> ids[]` — every holder of an edge NAMED `name`, whatever its type (`property`, `context`, `internal`, `element`, `hidden`, …). Use when you do not know, or do not care, how the name is attached. `helpers.byContextVar(name, {returns?, chain?}) -> ids[]` is the closure-variable case spelled out: the scopes holding a captured variable of that name (`{returns: "closures"}` for the closures instead). Both are indexed.',
+    '- `helpers.byEdgeName(name) -> ids[]` — every holder of an edge NAMED `name`, whatever its type (`property`, `context`, `internal`, `element`, `hidden`, …). Use when you do not know, or do not care, how the name is attached. It returns HOLDERS: for a page global that is the global object itself, never the value (filter it to closures and it is `[]`); `helpers.global(name)` or `helpers.targets(name)` give the value. `helpers.byContextVar(name, {returns?, chain?}) -> ids[]` is the closure-variable case spelled out: the scopes holding a captured variable of that name (`{returns: "closures"}` for the closures instead). Both are indexed.',
     '- `helpers.nodesByClass(name, {type?}) -> node[]` (alias of `iterByClass`) — the same lookup returning NODE OBJECTS. Prefer it over `byClass`: ids from `byClass` are not all resolvable through `snapshot.getNodeById` — native classes such as `AudioContext` / `OpusRecorder` come back null — so the reflexive `byClass(x).map(id => getNodeById(id).referrers)` throws `Cannot read properties of null` and needs defensive `if (!n) continue` boilerplate on every native-touching eval.',
     '- `helpers.iterByClass(name, {type?}) -> node[]` / `helpers.iterByType(type) -> node[]` — indexed iteration; no full scan, index built once per snapshot.',
     '- `helpers.classCounts({pattern?, type?, minCount?, baseline?, minDelta?}) -> [{name, type, count, selfSize, baselineCount?, delta?}]` — one-pass class histogram, cached; `pattern` is a case-insensitive regex (substring fallback). With `baseline` (a resident snapshot handle) it returns only classes that grew by at least `minDelta` (default 1), largest delta first.',
