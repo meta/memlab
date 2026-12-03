@@ -411,27 +411,49 @@ function priorEntries(
 }
 
 /**
+ * A round's name, with its parent directory when another recorded round of
+ * the combo has the same name (two sweeps both have a `round_01`).
+ */
+export function roundLabel(
+  e: SweepEntry,
+  entries: readonly SweepEntry[],
+): string {
+  const dir = path.resolve(e.run_dir);
+  const shared = entries.some(
+    o => o.round === e.round && path.resolve(o.run_dir) !== dir,
+  );
+  return shared ? `${path.basename(path.dirname(dir))}/${e.round}` : e.round;
+}
+
+/**
  * The previous round, with each probe that failed there (null) taken from the
- * latest earlier round where it did not; `from` names that round. A failed
- * probe in one round must not hide a rise in the next.
+ * latest earlier round where it did not; `from` labels that round and
+ * `rounds` holds every round a value came from, the previous one first. A
+ * failed probe in one round must not hide a rise in the next.
  */
 export function previousBaseline(
   entries: readonly SweepEntry[],
   me: {runDir: string; startedEpoch: number | null},
-): {entry: SweepEntry; from: Record<string, string>} | null {
+): {
+  entry: SweepEntry;
+  from: Record<string, string>;
+  rounds: SweepEntry[];
+} | null {
   const prior = priorEntries(entries, me);
   if (prior.length === 0) return null;
   const values: ProbeValues = {...prior[0].values};
   const from: Record<string, string> = {};
+  const rounds: SweepEntry[] = [prior[0]];
   for (const p of SWEEP_PROBES) {
     if (values[p.name] != null) continue;
     const older = prior.find(e => e.values[p.name] != null);
     if (older != null) {
       values[p.name] = older.values[p.name];
-      from[p.name] = older.round;
+      from[p.name] = roundLabel(older, entries);
+      if (!rounds.includes(older)) rounds.push(older);
     }
   }
-  return {entry: {...prior[0], values}, from};
+  return {entry: {...prior[0], values}, from, rounds};
 }
 
 /**
@@ -552,18 +574,11 @@ export function registerHypothesisSweep(server: McpServer): void {
         const baseline = previousBaseline(ledger?.[key] ?? [], facts);
         const previous = baseline?.entry ?? null;
         // Every round the baseline's values come from has to compare.
-        const baselineRounds =
-          baseline != null
-            ? [
-                baseline.entry,
-                ...(ledger?.[key] ?? []).filter(e =>
-                  Object.values(baseline.from).includes(e.round),
-                ),
-              ]
-            : [];
         const incomparable = [
           ...new Set(
-            baselineRounds.flatMap(e => setupDifferences(e, facts.setup)),
+            (baseline?.rounds ?? []).flatMap(e =>
+              setupDifferences(e, facts.setup),
+            ),
           ),
         ];
         const entry: SweepEntry = {

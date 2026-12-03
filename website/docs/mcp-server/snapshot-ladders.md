@@ -271,7 +271,8 @@ is at least 25% larger than any scanned so far.
   can be in another sweep directory, and written to the round's
   `analysis/hypothesis_sweep.json`. A probe that failed in the previous round
   is compared with the latest round before it where it ran (that round is
-  named beside the value). An unreadable values file is reported and left
+  named beside the value, as `<sweep dir>/<round>` when two recorded rounds
+  share a name, and its build, browser and served code are checked too). An unreadable values file is reported and left
   alone: the round is not recorded over it. Servers recording at once take
   turns on a lock, so neither drops the other's round.
 

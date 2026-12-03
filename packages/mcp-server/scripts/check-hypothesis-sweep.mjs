@@ -39,6 +39,7 @@ const {
   registerHypothesisSweep,
   previousEntry,
   previousBaseline,
+  roundLabel,
   setupDifferences,
   comboKey,
   SWEEP_PROBES,
@@ -186,10 +187,46 @@ test('previousBaseline: a probe that failed last round compares with the one bef
   assert.equal(base.entry.round, 'b');
   assert.equal(base.entry.values[probe], 10);
   assert.deepEqual(base.from, {[probe]: 'a'});
+  assert.deepEqual(
+    base.rounds.map(r => r.round),
+    ['b', 'a'],
+  );
   assert.equal(
     previousBaseline(entries, {runDir: '/a', startedEpoch: 10}),
     null,
   );
+});
+
+test('previousBaseline: a source round is the entry it came from, not every round of that name', () => {
+  const probe = SWEEP_PROBES[0].name;
+  const e = (run_dir, started_epoch, v, browser_version) => ({
+    run_dir,
+    round: path.basename(run_dir),
+    started_epoch,
+    values: {[probe]: v},
+    setup: {dev_build: true, browser_version, served_revision: null},
+  });
+  const entries = [
+    e('/sweepA/round_01', 10, 10, 'Chrome/140'),
+    e('/sweepA/round_02', 20, null, 'Chrome/140'),
+    e('/sweepB/round_01', 40, 99, 'Chrome/141'),
+  ];
+  const base = previousBaseline(entries, {
+    runDir: '/sweepA/round_03',
+    startedEpoch: 30,
+  });
+  assert.equal(base.entry.round, 'round_02');
+  assert.deepEqual(base.from, {[probe]: 'sweepA/round_01'});
+  assert.deepEqual(
+    base.rounds.map(r => r.run_dir),
+    ['/sweepA/round_02', '/sweepA/round_01'],
+  );
+  const me = {dev_build: true, browser_version: 'Chrome/140'};
+  assert.deepEqual(
+    base.rounds.flatMap(r => setupDifferences(r, me)),
+    [],
+  );
+  assert.equal(roundLabel(entries[1], entries), 'round_02');
 });
 
 test('an unreadable ledger is reported and left as it is', async () => {
