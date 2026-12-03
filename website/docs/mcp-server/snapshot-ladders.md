@@ -364,6 +364,15 @@ tables. Later ladder calls read the index instead of parsing the rung again:
 `memlab_shape_census_diff` with no filter takes seconds over a ladder that
 already has them.
 
+Within one server process, work that several tools ask of the same parsed
+rung is done once and reused: the parsed index files (until either file
+changes on disk), the dev/automation reachability pass that
+`memlab_leak_report`, `memlab_artifact_budget`, `memlab_explain_delta`,
+`memlab_ab_compare` and `memlab_cohort_owners` all need, the artifact budget
+itself, and in `memlab_eval` the results of `helpers.owner` (at the default
+`maxHops`) and `helpers.pathLabel`. A rung that is parsed again, after it was
+evicted from memory, starts with empty caches.
+
 ## Long-Running Analyses
 
 Ladder analyses can take longer than the assistant waits for a tool call.

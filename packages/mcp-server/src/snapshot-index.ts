@@ -256,14 +256,62 @@ function validateSidecar(
   return parsed;
 }
 
+// Parsed sidecars, by sidecar path, for as long as neither the sidecar nor
+// the snapshot it indexes changes on disk: every ladder tool in a battery
+// reads the same rungs' sidecars, and each read is a gunzip, a parse and a
+// full validation (seconds per rung on a large heap). Callers treat the index
+// as read-only. Bounded: an index is a few MB.
+const SIDECAR_MEMO_MAX = 32;
+const sidecarMemo = new Map<string, {stamp: string; index: SnapshotIndex}>();
+
+function sidecarStamp(file: string, source: fs.Stats): string | null {
+  try {
+    const st = fs.statSync(file);
+    return `${st.size}:${st.mtimeMs}:${source.size}:${source.mtimeMs}`;
+  } catch {
+    return null;
+  }
+}
+
+function memoGet(file: string, stamp: string | null): SnapshotIndex | null {
+  if (stamp == null) return null;
+  const hit = sidecarMemo.get(file);
+  if (hit == null || hit.stamp !== stamp) return null;
+  // Most recently used last.
+  sidecarMemo.delete(file);
+  sidecarMemo.set(file, hit);
+  return hit.index;
+}
+
+function memoPut(
+  file: string,
+  stamp: string | null,
+  index: SnapshotIndex | null,
+): SnapshotIndex | null {
+  if (stamp == null || index == null) return index;
+  sidecarMemo.delete(file);
+  sidecarMemo.set(file, {stamp, index});
+  while (sidecarMemo.size > SIDECAR_MEMO_MAX) {
+    const oldest = sidecarMemo.keys().next().value;
+    if (oldest == null) break;
+    sidecarMemo.delete(oldest);
+  }
+  return index;
+}
+
 export function readSidecar(snapshotPath: string): SnapshotIndex | null {
   if (!indexCacheEnabled()) return null;
   const stat = sourceStat(snapshotPath);
   if (stat == null) return null;
+  const file = sidecarPathFor(snapshotPath);
+  const stamp = sidecarStamp(file, stat);
+  const hit = memoGet(file, stamp);
+  if (hit != null) return hit;
   try {
-    return validateSidecar(
-      JSON.parse(decodeSidecar(sidecarPathFor(snapshotPath))) as SnapshotIndex,
-      stat,
+    return memoPut(
+      file,
+      stamp,
+      validateSidecar(JSON.parse(decodeSidecar(file)) as SnapshotIndex, stat),
     );
   } catch {
     // Absent, truncated or corrupt: rebuild. A cache is never a reason to
@@ -282,12 +330,20 @@ export async function readSidecarAsync(
   if (!indexCacheEnabled()) return null;
   const stat = sourceStat(snapshotPath);
   if (stat == null) return null;
+  const file = sidecarPathFor(snapshotPath);
+  const stamp = sidecarStamp(file, stat);
+  const hit = memoGet(file, stamp);
+  if (hit != null) return hit;
   try {
-    const raw = await fs.promises.readFile(sidecarPathFor(snapshotPath));
+    const raw = await fs.promises.readFile(file);
     const text = isGzip(raw)
       ? (await gunzipAsync(raw)).toString('utf8')
       : raw.toString('utf8');
-    return validateSidecar(JSON.parse(text) as SnapshotIndex, stat);
+    return memoPut(
+      file,
+      stamp,
+      validateSidecar(JSON.parse(text) as SnapshotIndex, stat),
+    );
   } catch {
     return null;
   }
@@ -594,14 +650,25 @@ export async function flushSidecarWrites(): Promise<void> {
   await Promise.all([...pendingWrites]);
 }
 
-/** `classes` as the Map shape the ladder tools already pass around. */
+const classMapMemo = new WeakMap<
+  SnapshotIndex,
+  Map<string, {count: number; selfSize: number}>
+>();
+
+/**
+ * `classes` as the Map shape the ladder tools already pass around, built once
+ * per parsed index. Read-only to callers.
+ */
 export function classMapOf(
   index: SnapshotIndex,
 ): Map<string, {count: number; selfSize: number}> {
+  const hit = classMapMemo.get(index);
+  if (hit != null) return hit;
   const out = new Map<string, {count: number; selfSize: number}>();
   for (const [k, [count, selfSize]] of Object.entries(index.classes)) {
     out.set(k, {count, selfSize});
   }
+  classMapMemo.set(index, out);
   return out;
 }
 

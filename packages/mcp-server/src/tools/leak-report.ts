@@ -68,11 +68,7 @@ import {
   excludedSection,
   type ExcludedFamily,
 } from '../excluded-families.js';
-import {
-  collectDevRoots,
-  computeReachableWithoutDevRoots,
-  hasDevSignal,
-} from './dev-artifacts.js';
+import {cachedDevReach} from './dev-artifacts.js';
 import {getFirstNonFrameworkRetainer} from './detached-dom.js';
 import {cohortOwners} from '../cohort-owners.js';
 import type {OwnerKind} from '../cohort-owners.js';
@@ -1062,10 +1058,7 @@ export function registerLeakReport(server: McpServer): void {
           newestScripts: [],
           sourceScripts: new Map(),
         };
-        const devRoots = collectDevRoots(snapshot);
-        const reached = hasDevSignal(snapshot, devRoots)
-          ? computeReachableWithoutDevRoots(snapshot, devRoots)
-          : null;
+        const {reached} = cachedDevReach(snapshot);
 
         const evidence = new Map<string, Evidence>();
         let traceTargets: TraceTarget[] = [];

@@ -540,6 +540,47 @@ function describeReactRefreshRegistries(
   return out;
 }
 
+export interface DevReach {
+  devRoots: DevRoots;
+  /** `computeReachableWithoutDevRoots`, or null when there is no dev signal. */
+  reached: Uint8Array | null;
+}
+
+const devReachCache = new WeakMap<IHeapSnapshot, Map<string, DevReach>>();
+
+/**
+ * `collectDevRoots` plus, when the snapshot has a dev signal,
+ * `computeReachableWithoutDevRoots`: once per snapshot and options, shared by
+ * every tool in this process (the leak report, the artifact budget, the
+ * cohort-owner vote, the delta and A/B tools all ask the same question of
+ * the same rung). Keyed by the snapshot object, so a rung parsed again after
+ * an eviction starts empty. Callers must not mutate the result.
+ */
+export function cachedDevReach(
+  snapshot: IHeapSnapshot,
+  opts: DevRootOptions = {},
+): DevReach {
+  const key = [
+    opts.harness ?? harnessClassifyEnabled(),
+    process.env.MEMLAB_DEV_ARTIFACT_GLOBALS ?? '',
+    process.env.MEMLAB_DEV_ARTIFACT_NODE_PATTERN ?? '',
+  ].join('\u0000');
+  let bySnap = devReachCache.get(snapshot);
+  if (bySnap == null) {
+    bySnap = new Map();
+    devReachCache.set(snapshot, bySnap);
+  }
+  const hit = bySnap.get(key);
+  if (hit != null) return hit;
+  const devRoots = collectDevRoots(snapshot, opts);
+  const reached = hasDevSignal(snapshot, devRoots)
+    ? computeReachableWithoutDevRoots(snapshot, devRoots)
+    : null;
+  const out = {devRoots, reached};
+  bySnap.set(key, out);
+  return out;
+}
+
 /**
  * Reachability from GC roots with every dev/automation root treated as a sink
  * (its outgoing edges are not followed). Returns a bitmap indexed by

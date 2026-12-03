@@ -850,6 +850,22 @@ interface FiberHookRow {
 
 const baselineCountsCache = new WeakMap<IHeapSnapshot, Map<string, number>>();
 
+interface OwnerHit {
+  id: number;
+  name: string;
+  type: string;
+  hops: number;
+  selfSize: number;
+  named: boolean;
+}
+
+// `helpers.owner` results at the default `maxHops`, by node index, per
+// snapshot: an attribution loop asks the same nodes again on every call. A
+// re-parsed rung is a new snapshot object, so its memo starts empty. Bounded,
+// so a whole-heap walk does not hold a second copy of the heap's labels.
+const OWNER_MEMO_MAX = 500_000;
+const ownerMemo = new WeakMap<IHeapSnapshot, Map<number, OwnerHit | null>>();
+
 /** `type::name` -> count for a baseline snapshot, names truncated like classCounts. */
 function baselineClassCounts(
   snap: IHeapSnapshot,
@@ -5690,21 +5706,33 @@ export async function runEval({
     const owner = (
       nodeOrId: number | {id: number},
       opts?: {maxHops?: number},
-    ): {
-      id: number;
-      name: string;
-      type: string;
-      hops: number;
-      selfSize: number;
-      named: boolean;
-    } | null => {
+    ): OwnerHit | null => {
       requireRetention('owner');
       const start =
         typeof nodeOrId === 'number'
           ? snapshot.getNodeById(nodeOrId)
           : (unwrapNode(nodeOrId) as IHeapNode | null);
       if (start == null) return null;
-      const maxHops = opts?.maxHops ?? 50;
+      if (opts?.maxHops != null && opts.maxHops !== 50) {
+        return ownerUncached(start, opts.maxHops);
+      }
+      let memo = ownerMemo.get(snapshot);
+      if (memo == null) {
+        memo = new Map();
+        ownerMemo.set(snapshot, memo);
+      }
+      let hit = memo.get(start.nodeIndex);
+      if (hit === undefined) {
+        hit = ownerUncached(start, 50);
+        if (memo.size < OWNER_MEMO_MAX) memo.set(start.nodeIndex, hit);
+      }
+      // A copy: the caller's code may annotate what it gets back.
+      return hit == null ? null : {...hit};
+    };
+    const ownerUncached = (
+      start: IHeapNode,
+      maxHops: number,
+    ): OwnerHit | null => {
       let cur: IHeapNode | null = start.dominatorNode ?? null;
       let last: IHeapNode | null = null;
       let hops = 1;
@@ -7534,7 +7562,7 @@ function describeEnvLines(): string[] {
     '- `helpers.dominates(id, {population?, limit?}) -> {count, selfSize, ids, truncated}` — what this node actually owns (bounded 500-hop dominator walk). `population` is a predicate over nodes.',
     '- `helpers.pathTree() -> {subtreeBytes(id), parent(id), children(id, {minBytes?, limit?}), roots()}` — the shortest-path tree with app bytes per subtree (loaded code and bundle text count 0). It PARTITIONS the heap, so a shared cache keeps its size. Built once per snapshot and kept across eval calls; `memlab_path_tree` prints it.',
     "- `helpers.familyOf(nodeOrId)`, `helpers.pathLabel(nodeOrId)`, `helpers.shapeFamily(nodeOrId)` — the memoized attribution `memlab_memory_partition` uses: nearest framework family on the dominator chain; first `module:<Name>.<export>` / `global:<name>` owner on the shortest path; the node's own record family. Per-snapshot memos persist across calls, so a whole-heap attribution walk costs one pass the first time and almost nothing after.",
-    '- `helpers.owner(idOrNode, {maxHops?}) -> {id, name, type, hops, selfSize, named} | null` — nearest dominator carrying a class identity, skipping V8 containers (`Object`, `Array`, `system / …`, `(closure)`). Minified single-letter names are KEPT: in a production bundle they are the only identity there is — pair with `memlab_identify`. `named:false` means the walk found only containers and is reporting the furthest node reached.',
+    '- `helpers.owner(idOrNode, {maxHops?}) -> {id, name, type, hops, selfSize, named} | null` — nearest dominator carrying a class identity, skipping V8 containers (`Object`, `Array`, `system / …`, `(closure)`); memoized per snapshot at the default `maxHops`. Minified single-letter names are KEPT: in a production bundle they are the only identity there is — pair with `memlab_identify`. `named:false` means the walk found only containers and is reporting the furthest node reached.',
     '- `helpers.defineFn(name, src)` / `helpers.fn(name)` / `helpers.listFns()` / `helpers.forgetFn(name)` — persist CODE, not just data. `save`/`load` and `remember`/`recall` keep values; there was nothing for the edge-name walk that gets rewritten, slightly differently, in every fourth eval. `src` is a FUNCTION EXPRESSION (`"id => helpers.props(id).foo"`), compiled at definition time so a syntax error is reported there rather than inside a later probe, and compiled inside the running eval\'s context so it sees `helpers` and `snapshot`. Stored on disk, so it survives into a later session. For setup that is only needed for THIS call, pass `prelude` instead — it runs in the same context immediately before `code`, and `memlab_ladder_probe` applies it to every metric.',
     '- `helpers.remember(name, value)` / `helpers.recall(name?)` — persist a derived fact to disk (`~/.memlab/eval-store.json`, override with `MEMLAB_STATE_DIR`) and read it back in a LATER session. `save`/`load` are per-snapshot and dropped on unload, which is right for id lists (ids are per-capture) and wrong for a conclusion. `recall()` with no name lists the keys.',
     '- `helpers.sample(items, n) -> items[]` — evenly-spaced sample, NOT random: two calls over the same population return the same members, so a follow-up question lands on the objects the first answer described.',

@@ -86,8 +86,27 @@ function isCancelledTask(node: IHeapNode): boolean {
 // Shorter chains are routine (an awaited fetch with a couple of `.then`s).
 const LONG_CHAIN_MIN = 10;
 
+// `ownerLabel` by node index, per snapshot: the promise and timer tools label
+// the same nodes on every call, and each label is a retainer trace. A
+// re-parsed rung is a new snapshot object, so its memo starts empty.
+const OWNER_LABEL_MEMO_MAX = 200_000;
+const ownerLabelMemo = new WeakMap<IHeapSnapshot, Map<number, string>>();
+
 /** The last application hops of a node's production retainer path. */
 export function ownerLabel(snapshot: IHeapSnapshot, node: IHeapNode): string {
+  let memo = ownerLabelMemo.get(snapshot);
+  if (memo == null) {
+    memo = new Map();
+    ownerLabelMemo.set(snapshot, memo);
+  }
+  const hit = memo.get(node.nodeIndex);
+  if (hit != null) return hit;
+  const label = ownerLabelUncached(snapshot, node);
+  if (memo.size < OWNER_LABEL_MEMO_MAX) memo.set(node.nodeIndex, label);
+  return label;
+}
+
+function ownerLabelUncached(snapshot: IHeapSnapshot, node: IHeapNode): string {
   const {steps, route} = getProductionTrace(snapshot, node);
   if (steps == null) return '(no retainer path)';
   const tail = steps

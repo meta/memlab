@@ -21,11 +21,7 @@ import {
 } from '../snapshot-borrow.js';
 import {linearFit, probeRung} from './ladder-probe.js';
 import {BUILTIN, countOne} from './census.js';
-import {
-  collectDevRoots,
-  computeReachableWithoutDevRoots,
-  hasDevSignal,
-} from './dev-artifacts.js';
+import {cachedDevReach} from './dev-artifacts.js';
 import type {IHeapSnapshot} from '@memlab/core';
 import {expandMetricRefs, resolveProbeSet} from '../probe-sets.js';
 import {nativePins} from '../native-pins.js';
@@ -124,10 +120,7 @@ function heapTotals(snap: IHeapSnapshot): {
   prod: number | null;
   native: number;
 } {
-  const devRoots = collectDevRoots(snap);
-  const reached = hasDevSignal(snap, devRoots)
-    ? computeReachableWithoutDevRoots(snap, devRoots)
-    : null;
+  const {reached} = cachedDevReach(snap);
   let raw = 0;
   let prod = 0;
   snap.nodes.forEach(node => {

@@ -32,11 +32,7 @@ import {
 } from '../utils.js';
 import {classifyArtifact, isEngineClass} from '../artifact-classes.js';
 import {normalizeClassName} from './sequence-analysis.js';
-import {
-  collectDevRoots,
-  computeReachableWithoutDevRoots,
-  hasDevSignal,
-} from './dev-artifacts.js';
+import {cachedDevReach} from './dev-artifacts.js';
 import type {DevRootOptions} from './dev-artifacts.js';
 import {renderGrowthAnchors} from './growth-anchors.js';
 
@@ -60,10 +56,7 @@ export function productionReach(
   snapshot: IHeapSnapshot,
   opts: DevRootOptions = {},
 ): Uint8Array | null {
-  const devRoots = collectDevRoots(snapshot, opts);
-  return hasDevSignal(snapshot, devRoots)
-    ? computeReachableWithoutDevRoots(snapshot, devRoots)
-    : null;
+  return cachedDevReach(snapshot, opts).reached;
 }
 
 /**

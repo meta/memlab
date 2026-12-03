@@ -28,11 +28,7 @@ import {
   markdownTable,
   toolResult,
 } from '../utils.js';
-import {
-  collectDevRoots,
-  computeReachableWithoutDevRoots,
-  hasDevSignal,
-} from './dev-artifacts.js';
+import {cachedDevReach} from './dev-artifacts.js';
 import {normalizeClassName} from './sequence-analysis.js';
 
 const STRING_TYPES = new Set([
@@ -161,10 +157,7 @@ export function registerCohortOwners(server: McpServer): void {
             const list = byClass.get(normalizeClassName(node.name));
             if (list != null && node.hasPathEdge) list.push(node);
           });
-          const devRoots = collectDevRoots(snap);
-          const reached = hasDevSignal(snap, devRoots)
-            ? computeReachableWithoutDevRoots(snap, devRoots)
-            : null;
+          const {reached} = cachedDevReach(snap);
           return [...byClass].map(([name, nodes]) => ({
             name,
             population: nodes.length,

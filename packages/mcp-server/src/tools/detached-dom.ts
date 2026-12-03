@@ -508,11 +508,9 @@ async function detachedLadder(args: {
 }
 import type {OutputMode} from '../utils.js';
 import {
-  collectDevRoots,
+  cachedDevReach,
   classifyDevOnly,
-  computeReachableWithoutDevRoots,
   summarizeDevRoots,
-  hasDevSignal,
 } from './dev-artifacts.js';
 
 export function isDetachedDOMNode(node: IHeapNode): boolean {
@@ -1002,14 +1000,12 @@ export function registerDetachedDom(server: McpServer): void {
           );
         }
         const snapshot = getSnapshot();
-        const devRoots = classify_dev_only ? collectDevRoots(snapshot) : null;
         // Reachability pass (dev roots as sinks) so co-retention via multiple
         // dev roots — e.g. detached DOM held by BOTH the DevTools console and
         // the a11y cache — is correctly counted as a dev/automation artifact.
-        const reached =
-          devRoots && hasDevSignal(snapshot, devRoots)
-            ? computeReachableWithoutDevRoots(snapshot, devRoots)
-            : undefined;
+        const devReach = classify_dev_only ? cachedDevReach(snapshot) : null;
+        const devRoots = devReach?.devRoots ?? null;
+        const reached = devReach?.reached ?? undefined;
 
         if (group_by) {
           // Without this the header names only the baseline, as if the

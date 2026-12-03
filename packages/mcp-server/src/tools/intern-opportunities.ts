@@ -24,11 +24,7 @@ import {
   errorResult,
   toolResult,
 } from '../utils.js';
-import {
-  collectDevRoots,
-  computeReachableWithoutDevRoots,
-  hasDevSignal,
-} from './dev-artifacts.js';
+import {cachedDevReach} from './dev-artifacts.js';
 import {buildStringIndex} from '../string-index.js';
 import {
   SNAPSHOT_STRING_LIMIT,
@@ -315,10 +311,7 @@ export function registerInternOpportunities(server: McpServer): void {
         // / join into a long-lived buffer), NOT value duplication, and
         // interning cannot help. Flagging the pattern beats reporting a tiny
         // interning win against it. (Feedback round 7 §4.)
-        const devRoots = collectDevRoots(snapshot);
-        const productionReachable = hasDevSignal(snapshot, devRoots)
-          ? computeReachableWithoutDevRoots(snapshot, devRoots)
-          : null;
+        const {reached: productionReachable} = cachedDevReach(snapshot);
         const isDevOnlyNode = (node: IHeapNode): boolean =>
           productionReachable != null &&
           productionReachable[node.nodeIndex] === 0;

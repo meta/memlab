@@ -12,12 +12,7 @@ import type {IHeapNode, IHeapSnapshot} from '@memlab/core';
 import {isNonPageRealm, realmClasses} from './realm-tags.js';
 import {classifyArtifact} from './artifact-classes.js';
 import type {ArtifactKind} from './artifact-classes.js';
-import {
-  collectDevRoots,
-  computeReachableWithoutDevRoots,
-  hasDevSignal,
-  summarizeDevOnly,
-} from './tools/dev-artifacts.js';
+import {cachedDevReach, summarizeDevOnly} from './tools/dev-artifacts.js';
 import type {
   DevOnlyTotals,
   DevRootCategory,
@@ -106,10 +101,7 @@ export function computeHeapBudget(
   snapshot: IHeapSnapshot,
   opts: DevRootOptions = {},
 ): HeapBudget {
-  const devRoots = collectDevRoots(snapshot, opts);
-  const reached = hasDevSignal(snapshot, devRoots)
-    ? computeReachableWithoutDevRoots(snapshot, devRoots)
-    : null;
+  const {devRoots, reached} = cachedDevReach(snapshot, opts);
 
   let total = 0;
   let code = 0;
