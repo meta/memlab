@@ -253,3 +253,46 @@ test('a standing check must match the earlier detail, not just its name', () => 
   // An older warm isolate is the same caveat.
   assert.equal(status(s, 'baseline isolate age'), 'info');
 });
+
+test('a fault cold start split is the measurement, not a broken ladder', () => {
+  const cold = (after, extra = {}) => ({
+    ...base(),
+    rungs: [0, 1, 2, rung(3, {isolate_restarted: true}), 4, 5].map(r =>
+      typeof r === 'number' ? rung(r) : r,
+    ),
+    ladder_splits_after_rung: [after],
+    faults: {
+      kinds: ['codeload-fail'],
+      matched_requests: {'codeload-fail': 9},
+      window: [15, 35],
+      cold_start: {at_cycle: 15, after_rung: 2, reloaded: true},
+    },
+    ...extra,
+  });
+  const ok = auditManifest(cold(2));
+  assert.equal(status(ok, 'ladder continuity'), 'ok');
+  assert.match(
+    ok.checks.find(c => c.name === 'ladder continuity').detail,
+    /reload after rung 2 is the fault cold start \(the page reloaded at c15/,
+  );
+  // Another reload in the same round still blocks.
+  const stray = cold(2);
+  stray.ladder_splits_after_rung = [0, 2];
+  assert.equal(status(auditManifest(stray), 'ladder continuity'), 'blocking');
+  // A split where the cold start did not happen is not explained by it.
+  assert.equal(status(auditManifest(cold(3)), 'ladder continuity'), 'blocking');
+  // A segment with one rung has no rate of its own.
+  const short = cold(2);
+  short.faults.cold_start.after_rung = 0;
+  short.ladder_splits_after_rung = [0];
+  short.rungs = short.rungs.map(r => ({
+    ...r,
+    isolate_restarted: r.index === 1,
+  }));
+  const s = auditManifest(short);
+  assert.equal(status(s, 'ladder continuity'), 'caveat');
+  assert.match(
+    s.checks.find(c => c.name === 'ladder continuity').detail,
+    /fewer than 2 rungs/,
+  );
+});

@@ -766,7 +766,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_round_audit',
-        'Read a round’s run.json BEFORE analysing it, so a broken bring-up is caught before its numbers travel into a write-up. Flags rungs taken while the app’s error fallback was on screen. Also names recorded fixes whose `fixed_behind` prop the build does not serve (absent from the registry, or read by no served code).',
+        'Read a round’s run.json BEFORE analysing it, so a broken bring-up is caught before its numbers travel into a write-up. Flags rungs taken while the app’s error fallback was on screen. A deliberate reload at a fault window’s start (run.json `faults.cold_start`) is read as two segments, not a broken ladder. Also names recorded fixes whose `fixed_behind` prop the build does not serve (absent from the registry, or read by no served code).',
       ],
       [
         'memlab_load_snapshot',

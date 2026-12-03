@@ -194,6 +194,12 @@ is at least 25% larger than any scanned so far.
 - A round run under a request-failing fault (`codeload-fail`, `xhr-fail`) is
   UNTRUSTWORTHY when the fault matched 0 requests: the app never requested
   what the pattern names, so the round ran unfaulted.
+- A runner that reloads the page on purpose at the start of a fault window,
+  so the window loads code cold, records it in run.json
+  `faults.cold_start: {at_cycle, after_rung}` along with the split in
+  `ladder_splits_after_rung`. The audit accepts that one split (a caveat when a
+  side has fewer than 2 rungs), and the ladder tools read each side as its own
+  segment.
 - A structure found once to be dev-only or capped (a profiler list, a trace
   buffer) can be registered in the round's families file with
   `"kind": "dev_only"` or `"bounded_window"` and a `"locator"` (the stable key

@@ -104,7 +104,25 @@ interface RunManifest {
     failed_requests?: number;
     matched_requests?: Record<string, number>;
     xhr_patterns?: string[] | null;
+    /**
+     * The runner's deliberate reload before a fault window's first cycle, so
+     * the window loads code cold. It splits the ladder after `after_rung`.
+     */
+    cold_start?: {
+      at_cycle?: number;
+      after_rung?: number | null;
+      reloaded?: boolean;
+    } | null;
   } | null;
+}
+
+/**
+ * The rung a deliberate fault cold start split the ladder after, or null. That
+ * split is the measurement, not a defect, so it does not block the round.
+ */
+export function coldStartSplit(m: RunManifest): number | null {
+  const after = m.faults?.cold_start?.after_rung;
+  return typeof after === 'number' ? after : null;
 }
 
 interface AbArmRecord {
@@ -178,31 +196,53 @@ export function auditManifest(
   const boundary = abBoundary(m);
   // The reload between an A/B round's arms is the one the A/B requires, not a
   // defect: judged as one ladder, every A/B round was UNTRUSTWORTHY.
-  const strays = splits.filter(s => !boundary?.explainsSplit(s));
+  const coldAfter = coldStartSplit(m);
+  const strays = splits.filter(
+    s => s !== coldAfter && !boundary?.explainsSplit(s),
+  );
   const restarted = rungs.filter(
-    r => r.isolate_restarted && !boundary?.explainsRestart(r.index),
+    r =>
+      r.isolate_restarted &&
+      !boundary?.explainsRestart(r.index) &&
+      !(coldAfter != null && r.index === coldAfter + 1),
   ).length;
+  const coldShort =
+    coldAfter != null &&
+    (rungs.filter(r => (r.index ?? -1) <= coldAfter).length < 2 ||
+      rungs.filter(r => (r.index ?? -1) > coldAfter).length < 2);
   checks.push(
-    strays.length === 0 && restarted === 0
+    strays.length === 0 && restarted === 0 && coldAfter != null
       ? {
           name: 'ladder continuity',
-          status: 'ok',
+          status: coldShort ? 'caveat' : 'ok',
           detail:
-            boundary != null
-              ? `${splits.length > 0 ? `${splits.length + 1} segments` : 'One isolate'} (A/B arms: ${boundary.arms})` +
-                `${splits.length > 0 ? ', each continuous. The reload between them is the one the A/B makes' : ''}. ` +
-                'Compare the arms by rate (`memlab_ab_compare`), not by a delta across the boundary.'
-              : 'One isolate throughout — all rungs are comparable.',
+            `${splits.length + 1} segments. The reload after rung ${coldAfter} is the fault cold start ` +
+            `(the page reloaded at c${m.faults?.cold_start?.at_cycle ?? '?'} so the fault window loads code cold), not a defect. ` +
+            'Analyze each segment on its own (`segment: n`); the fault and its recovery are in the segment after the reload.' +
+            (coldShort
+              ? ' One segment has fewer than 2 rungs, so it has no rate of its own.'
+              : ''),
         }
-      : {
-          name: 'ladder continuity',
-          status: 'blocking',
-          detail:
-            `The page reloaded after rung(s) ${strays.join(', ')} (${restarted} rung(s) flagged)` +
-            (boundary != null ? ', inside an A/B arm' : '') +
-            '. Rungs across that boundary are DIFFERENT V8 isolates. Any delta spanning it is ' +
-            'meaningless — analyze each segment on its own, or re-drive.',
-        },
+      : strays.length === 0 && restarted === 0
+        ? {
+            name: 'ladder continuity',
+            status: 'ok',
+            detail:
+              boundary != null
+                ? `${splits.length > 0 ? `${splits.length + 1} segments` : 'One isolate'} (A/B arms: ${boundary.arms})` +
+                  `${splits.length > 0 ? ', each continuous. The reload between them is the one the A/B makes' : ''}. ` +
+                  'Compare the arms by rate (`memlab_ab_compare`), not by a delta across the boundary.'
+                : 'One isolate throughout — all rungs are comparable.',
+          }
+        : {
+            name: 'ladder continuity',
+            status: 'blocking',
+            detail:
+              `The page reloaded after rung(s) ${strays.join(', ')} (${restarted} rung(s) flagged)` +
+              (boundary != null ? ', inside an A/B arm' : '') +
+              '. Rungs across that boundary are DIFFERENT V8 isolates. Any delta spanning it is ' +
+              'meaningless — analyze each segment on its own, or re-drive.',
+          },
   );
   const armCheck = abArmCheck(m);
   if (armCheck != null) checks.push(armCheck);
@@ -695,7 +735,7 @@ function faultCheck(m: RunManifest): AuditCheck | null {
       ? 'Re-drive it with a `--fault-xhr-pattern` the app requests.'
       : null,
     missed('codeload-fail')
-      ? 'codeload-fail fails Script/Stylesheet loads, so re-drive it with a combo that loads code while faulted, or a longer `--fault-dwell`.'
+      ? 'codeload-fail fails Script/Stylesheet loads, and a warm-up that already drove every surface has loaded them, so re-drive it with `--fault-cold-start` (the page reloads at the window start), a combo that loads code while faulted, or a longer `--fault-dwell`.'
       : null,
   ].filter(f => f != null);
   return none.length > 0
