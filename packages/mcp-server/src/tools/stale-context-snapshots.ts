@@ -19,9 +19,12 @@
  * detached element the closure captured. That is not a provider leak and not
  * a `{current}` ref, so no ref- or provider-shaped check finds it.
  *
- * The current value is the nearest provider fiber's `memoizedProps.value`
- * (or its alternate's), found up the consumer's `return` chain; with no
- * provider above, the context's default `_currentValue`. (Outside a render,
+ * The current value is the nearest provider fiber's `memoizedProps.value`,
+ * found up the consumer's `return` chain (a `Context.Consumer` fiber on the
+ * way is not a provider); with no provider above, the context's default
+ * `_currentValue`. For a consumer in the current tree it is the provider's
+ * CURRENT copy only: the alternate copy keeps the value from before the last
+ * change, the very value a stale consumer still holds. (Outside a render,
  * `_currentValue` holds the default, not what a provider supplies.) Bytes
  * "only via the snapshot" are the value's retained size when its dominator
  * chain runs through the consumer's dependency record: memory a re-render of
@@ -32,6 +35,7 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {IHeapNode, IHeapSnapshot} from '@memlab/core';
 import {z} from 'zod';
 import {getSnapshot} from '../heap-state.js';
+import {withSnapshotAt} from '../snapshot-borrow.js';
 import {cachedPathLabeler, ownerLabelKind} from '../heap-families.js';
 import {edgeTo, fiberComponentName} from '../react-shapes.js';
 import {indexFibers} from './react-stale-refs.js';
@@ -66,19 +70,42 @@ export interface StaleContextScan {
   hits: StaleContextHit[];
 }
 
+/** `react.provider`, `react.consumer`, … from a type's `$$typeof` symbol. */
+function reactTypeOf(t: IHeapNode): string | null {
+  const sym = edgeTo(t, '$$typeof');
+  if (sym == null || sym.type !== 'symbol') return null;
+  const name = edgeTo(sym, 'name');
+  return name != null && name.type.includes('string') ? name.name : null;
+}
+
+/**
+ * Whether a fiber typed `t` provides `context`. React 19 types a provider
+ * with the context itself and a consumer with `{$$typeof: react.consumer,
+ * _context}`. React 18 types a provider with `context.Provider` (`_context`
+ * points back) and, in production, a consumer with the context itself
+ * (`context.Consumer === context`); its dev consumer is another object with
+ * `_context`. A consumer fiber has no `value` prop, so taking it for the
+ * provider made a stale read "not comparable".
+ */
+function providesContext(t: IHeapNode, context: IHeapNode): boolean {
+  const provider = edgeTo(context, 'Provider');
+  if (t.id === context.id) {
+    // React 18 has a separate Provider object: the context types consumers.
+    return (
+      provider == null || provider.type !== 'object' || provider.id === t.id
+    );
+  }
+  if (edgeTo(t, '_context')?.id !== context.id) return false;
+  const kind = reactTypeOf(t);
+  return kind != null ? kind === 'react.provider' : provider?.id === t.id;
+}
+
 /** The nearest provider fiber of `context` above `fiber`. */
 function providerOf(fiber: IHeapNode, context: IHeapNode): IHeapNode | null {
   let f = edgeTo(fiber, 'return');
   for (let i = 0; f != null && i < MAX_RETURN_HOPS; i++) {
     const t = edgeTo(f, 'type');
-    // React 19 types a provider fiber with the context itself, React 18 with
-    // `context.Provider`, which points back through `_context`.
-    if (
-      t != null &&
-      (t.id === context.id || edgeTo(t, '_context')?.id === context.id)
-    ) {
-      return f;
-    }
+    if (t != null && providesContext(t, context)) return f;
     f = edgeTo(f, 'return');
   }
   return null;
@@ -103,7 +130,7 @@ function onlyThrough(value: IHeapNode, holders: Set<number>): number {
 }
 
 export function scanStaleContexts(snapshot: IHeapSnapshot): StaleContextScan {
-  const {mounted} = indexFibers(snapshot);
+  const {mounted, currentIds} = indexFibers(snapshot);
   const scan: StaleContextScan = {
     consumers: 0,
     reads: 0,
@@ -133,11 +160,17 @@ export function scanStaleContexts(snapshot: IHeapSnapshot): StaleContextScan {
       const provider = providerOf(fiber, context);
       const candidates: IHeapNode[] = [];
       if (provider != null) {
-        const v = providedValue(provider);
         const alt = edgeTo(provider, 'alternate');
-        const va = alt != null ? providedValue(alt) : null;
-        if (v != null) candidates.push(v);
-        if (va != null) candidates.push(va);
+        const copies = alt?.type === 'object' ? [provider, alt] : [provider];
+        const cur = copies.find(c => currentIds.has(c.id));
+        // Outside the current tree (an alternate or unmounted consumer)
+        // which copy it rendered with is unknown: either value is fresh.
+        const compared =
+          cur != null && currentIds.has(fiber.id) ? [cur] : copies;
+        for (const c of compared) {
+          const v = providedValue(c);
+          if (v != null) candidates.push(v);
+        }
       } else {
         const d = edgeTo(context, '_currentValue');
         if (d != null) candidates.push(d);
@@ -179,6 +212,12 @@ export function registerStaleContextSnapshots(server: McpServer): void {
     'React context consumers that still hold an OLD context value: a fiber whose `dependencies.firstContext*.memoizedValue` differs from what its nearest provider supplies now (`memoizedProps.value`, or the context default with no provider), because it has not re-rendered since the value changed. The old value and whatever it closes over (an old Map, its closures, the detached DOM they captured) stay alive through that one record — not a provider leak and not a `{current}` ref, so `memlab_react_stale_refs` / `memlab_stale_refs` do not see it. ' +
       'Grouped by context and consumer component, with the bytes only the stale snapshot retains (dominator-based: what re-rendering the consumer would free) and whether the consumer is still mounted.',
     {
+      snapshot: z
+        .string()
+        .optional()
+        .describe(
+          'Snapshot path to read, e.g. a settle rung (default: the active snapshot).',
+        ),
       limit: z
         .number()
         .int()
@@ -195,7 +234,7 @@ export function registerStaleContextSnapshots(server: McpServer): void {
           'Hide rows whose stale snapshots retain less than this, in bytes (default 0: every stale consumer).',
         ),
     },
-    async ({limit, min_bytes}) => {
+    async ({snapshot, limit, min_bytes}) => {
       try {
         const run = (snap: IHeapSnapshot): string => {
           const scan = scanStaleContexts(snap);
@@ -282,7 +321,11 @@ export function registerStaleContextSnapshots(server: McpServer): void {
           );
           return lines.join('\n');
         };
-        return toolResult(run(getSnapshot()));
+        return toolResult(
+          snapshot != null && snapshot !== ''
+            ? await withSnapshotAt(snapshot, run)
+            : run(getSnapshot()),
+        );
       } catch (e: unknown) {
         return errorResult(e);
       }

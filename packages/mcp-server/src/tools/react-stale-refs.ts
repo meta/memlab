@@ -59,6 +59,8 @@ export interface FiberIndex {
   mounted: Set<number>;
   /** Fibers reached through child/sibling (the current trees). */
   current: number;
+  /** Ids of those current fibers (not their alternates). */
+  currentIds: Set<number>;
   /** Object or DOM node id -> its `__reactFiber$` target id. */
   holderFiber: Map<number, number>;
 }
@@ -67,6 +69,7 @@ export interface FiberIndex {
 export function mountedFiberIds(roots: IHeapNode[]): {
   mounted: Set<number>;
   current: number;
+  currentIds: Set<number>;
 } {
   const mounted = new Set<number>();
   const current = new Set<number>();
@@ -89,7 +92,7 @@ export function mountedFiberIds(roots: IHeapNode[]): {
       if (next?.type === 'object' && !current.has(next.id)) stack.push(next);
     }
   }
-  return {mounted, current: current.size};
+  return {mounted, current: current.size, currentIds: current};
 }
 
 /** One pass over the heap: fiber roots, fiber-shaped objects, `__reactFiber$` holders. */
@@ -115,13 +118,21 @@ export function indexFibers(snapshot: IHeapSnapshot): FiberIndex {
     if ((bits & 3) === 3 && node.type === 'object') roots.push(node);
     if ((bits & 28) === 28) fibers.push(node.id);
   });
-  const {mounted, current} = mountedFiberIds(roots);
+  const {mounted, current, currentIds} = mountedFiberIds(roots);
   let detachedRoots = 0;
   for (const r of roots) {
     const c = edgeTo(r, 'containerInfo');
     if (c != null && isDetachedDOMNode(c)) detachedRoots++;
   }
-  return {roots, detachedRoots, fibers, mounted, current, holderFiber};
+  return {
+    roots,
+    detachedRoots,
+    fibers,
+    mounted,
+    current,
+    currentIds,
+    holderFiber,
+  };
 }
 
 /** Cleanup closures in a fiber's `updateQueue.lastEffect` ring. */

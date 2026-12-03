@@ -70,13 +70,18 @@ This is neither a provider leak nor a `{current}` ref, so the ref tools don't
 report it.
 
 `memlab_stale_context_snapshots` compares each consumer's `memoizedValue`
-with what its nearest provider supplies now (the provider fiber's
-`memoizedProps.value`, or its alternate's), or with the context's default
-when no provider is above it. Rows are grouped by context and consumer
+with what its nearest provider supplies now, or with the context's default
+when no provider is above it. A `Context.Consumer` fiber on the way up is not
+taken for the provider. For a consumer in the current tree, "now" is the
+`memoizedProps.value` of the provider's current fiber only: its alternate
+fiber keeps the value from before the last change, which is exactly what a
+stale consumer holds. A consumer outside the current tree is compared with
+both copies. Rows are grouped by context and consumer
 component, with how many consumers are still mounted and the bytes only the
 stale value keeps alive (its retained size when its dominator chain runs
 through the consumer's dependency record: what rendering that consumer again
-would free). Run it on a settle rung with `snapshot`. Outside a render,
+would free). Run it on a settle rung with `snapshot` (default: the active
+snapshot). Outside a render,
 `_currentValue` holds the context's default, not the provided value, which is
 why the tool reads the provider fiber instead.
 

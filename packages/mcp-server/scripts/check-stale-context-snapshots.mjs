@@ -202,3 +202,165 @@ test('the tool groups by context and consumer with the retained bytes', async ()
     assert.match(hidden, /No stale context snapshot above the threshold/);
   });
 });
+
+/**
+ * The provider's alternate still holds the value from before its last change
+ * (React 19 shape), a `<Ctx.Consumer>` fiber sits between a provider and a
+ * stale consumer, and a React 18 tree types its provider with
+ * `context.Provider` and its consumer fiber with the context itself.
+ */
+function buildAltTree() {
+  const context = {
+    $$typeof: Symbol.for('react.context'),
+    _currentValue: null,
+    _currentValue2: null,
+    Provider: null,
+    Consumer: null,
+    displayName: 'AltFixtureContext',
+  };
+  context.Provider = context;
+  const consumerType = {
+    $$typeof: Symbol.for('react.consumer'),
+    _context: context,
+  };
+  context.Consumer = consumerType;
+  const legacy = {
+    $$typeof: Symbol.for('react.context'),
+    _currentValue: null,
+    _currentValue2: null,
+    Provider: null,
+    Consumer: null,
+    displayName: 'LegacyFixtureContext',
+  };
+  legacy.Provider = {$$typeof: Symbol.for('react.provider'), _context: legacy};
+  legacy.Consumer = legacy;
+  const oldValue = menuValue(OldMenusFixture, 30);
+  const current = menuValue(CurrentMenusFixture, 0);
+  const oldLegacy = menuValue(OldMenusFixture, 20);
+  const currentLegacy = menuValue(CurrentMenusFixture, 0);
+  const components = {
+    AltStaleFixture: function AltStaleFixture() {},
+    BelowConsumerFixture: function BelowConsumerFixture() {},
+    AltFreshFixture: function AltFreshFixture() {},
+    LegacyStaleFixture: function LegacyStaleFixture() {},
+    LegacyFreshFixture: function LegacyFreshFixture() {},
+  };
+  const named = name => ({
+    type: components[name],
+    elementType: components[name],
+  });
+  const reads = (ctx, value) => ({
+    lanes: 0,
+    firstContext: {context: ctx, memoizedValue: value, next: null},
+  });
+  const root = fiber({tag: 3});
+  const provider = fiber({
+    tag: 10,
+    type: context,
+    elementType: context,
+    memoizedProps: {value: current, children: null},
+    return: root,
+  });
+  provider.alternate = fiber({
+    tag: 10,
+    type: context,
+    elementType: context,
+    memoizedProps: {value: oldValue, children: null},
+    return: root,
+    alternate: provider,
+  });
+  const altStale = fiber({
+    ...named('AltStaleFixture'),
+    return: provider,
+    dependencies: reads(context, oldValue),
+  });
+  const consumer = fiber({
+    tag: 9,
+    type: consumerType,
+    elementType: consumerType,
+    memoizedProps: {children: () => null},
+    return: provider,
+  });
+  const below = fiber({
+    ...named('BelowConsumerFixture'),
+    return: consumer,
+    dependencies: reads(context, oldValue),
+  });
+  const altFresh = fiber({
+    ...named('AltFreshFixture'),
+    return: consumer,
+    dependencies: reads(context, current),
+  });
+  const legacyProvider = fiber({
+    tag: 10,
+    type: legacy.Provider,
+    elementType: legacy.Provider,
+    memoizedProps: {value: currentLegacy, children: null},
+    return: root,
+  });
+  const legacyConsumer = fiber({
+    tag: 9,
+    type: legacy,
+    elementType: legacy,
+    memoizedProps: {children: () => null},
+    return: legacyProvider,
+  });
+  const legacyStale = fiber({
+    ...named('LegacyStaleFixture'),
+    return: legacyConsumer,
+    dependencies: reads(legacy, oldLegacy),
+  });
+  const legacyFresh = fiber({
+    ...named('LegacyFreshFixture'),
+    return: legacyConsumer,
+    dependencies: reads(legacy, currentLegacy),
+  });
+  root.child = provider;
+  provider.child = altStale;
+  altStale.sibling = consumer;
+  consumer.child = below;
+  below.sibling = altFresh;
+  provider.sibling = legacyProvider;
+  legacyProvider.child = legacyConsumer;
+  legacyConsumer.child = legacyStale;
+  legacyStale.sibling = legacyFresh;
+  return {containerInfo: {}, current: root, pendingLanes: 0};
+}
+
+globalThis.__fixtureFiberRoot = buildAltTree();
+const altFile = v8.writeHeapSnapshot(path.join(dir, 'alt.heapsnapshot'));
+delete globalThis.__fixtureFiberRoot;
+
+const hitNames = scan =>
+  scan.hits
+    .map(
+      h =>
+        h.fiber.references.find(e => e.name_or_index === 'elementType')?.toNode
+          .name,
+    )
+    .sort();
+
+test("the provider's alternate and a Consumer fiber do not hide a stale read", async () => {
+  await withSnapshotAt(altFile, snap => {
+    const scan = scanStaleContexts(snap);
+    assert.deepEqual(hitNames(scan), [
+      'AltStaleFixture',
+      'BelowConsumerFixture',
+      'LegacyStaleFixture',
+    ]);
+    assert.ok(scan.hits.every(h => h.fromProvider));
+    assert.equal(scan.unreadable, 0);
+  });
+});
+
+test('snapshot reads the named file, not the active snapshot', async () => {
+  const run = handlerOf(registerStaleContextSnapshots);
+  await withSnapshotAt(file, async () => {
+    const text = textOf(
+      await run({snapshot: altFile, limit: 10, min_bytes: 0}),
+    );
+    assert.match(text, /\*\*3 read\(s\) hold a value other than/);
+    assert.match(text, /AltStaleFixture/);
+    assert.doesNotMatch(text, /StaleMenuFixture/);
+  });
+});
