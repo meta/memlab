@@ -61,8 +61,13 @@ export interface CohortOwnerRow {
   /** Summed retained size of those owners. */
   ownerBytes: number;
   example: {id: number; name: string};
-  /** Harness wrapper/state, a dev-only module, or memory only dev roots hold. */
+  /**
+   * Harness wrapper/state, a dev-only module, or `dev` when EVERY owner under
+   * the label is held only by dev roots.
+   */
   kind: OwnerKind;
+  /** Owners under the label held only by dev roots (0 when not known). */
+  devOwners: number;
 }
 
 export interface CohortOwners {
@@ -123,20 +128,24 @@ export function cohortOwners(
   }
   const rows: CohortOwnerRow[] = [...byLabel].map(([label, e]) => {
     let ownerBytes = 0;
-    let devHeld = false;
+    let devOwners = 0;
     for (const o of e.owners.values()) {
       ownerBytes += o.retainedSize;
       if (opts.reached != null && opts.reached[o.nodeIndex] === 0) {
-        devHeld = true;
+        devOwners++;
       }
     }
+    // One dev-held owner among production-reachable ones does not make the
+    // label a dev artifact: the others are still the app's.
+    const devOnly = devOwners > 0 && devOwners === e.owners.size;
     return {
       label,
       count: e.count,
       owners: e.owners.size,
       ownerBytes,
       example: {id: e.example.id, name: e.example.name},
-      kind: ownerLabelKind(label) ?? (devHeld ? 'dev' : null),
+      kind: ownerLabelKind(label) ?? (devOnly ? 'dev' : null),
+      devOwners,
     };
   });
   rows.sort((a, b) => b.count - a.count || b.ownerBytes - a.ownerBytes);
@@ -151,7 +160,18 @@ export function newestFirst(
   return [...nodes].sort((a, b) => b.id - a.id).slice(0, n);
 }
 
-/** `⚙ harness` / `dev` marker for a row, or ''. */
-export function ownerKindCell(kind: OwnerKind): string {
-  return kind === 'harness' ? '⚙ harness' : kind === 'dev' ? 'dev-only' : '';
+/**
+ * `⚙ harness` / `dev-only` marker for a row, `<k> of <n> owners dev-held`
+ * when only some of its owners are, or ''.
+ */
+export function ownerKindCell(
+  kind: OwnerKind,
+  devOwners = 0,
+  owners = 0,
+): string {
+  if (kind === 'harness') return '⚙ harness';
+  if (kind === 'dev') return 'dev-only';
+  return devOwners > 0 && devOwners < owners
+    ? `${devOwners} of ${owners} owners dev-held`
+    : '';
 }

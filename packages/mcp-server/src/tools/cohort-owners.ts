@@ -129,27 +129,30 @@ export function registerCohortOwners(server: McpServer): void {
           targetPath ??= m.settleRungPath ?? m.paths[m.paths.length - 1];
           basePath ??= m.paths[0] ?? null;
         }
-        let growers: Array<{name: string; delta: number | null}> | null =
+        const named: Array<{name: string; delta: number | null}> | null =
           classes != null && classes.length > 0
             ? classes.map(name => ({name, delta: null}))
             : null;
-        if (growers == null) {
-          if (basePath == null) {
-            return errorResult(
-              new Error(
-                'Pass `classes`, or `run_dir` / `baseline` so the growers can be picked.',
-              ),
-            );
-          }
-          const baseCounts = await withSnapshotAt(basePath, classCounts);
-          const targetCounts =
-            targetPath != null
-              ? await withSnapshotAt(targetPath, classCounts)
-              : classCounts(getSnapshot());
-          growers = topGrowers(baseCounts, targetCounts, max_classes);
+        if (named == null && basePath == null) {
+          return errorResult(
+            new Error(
+              'Pass `classes`, or `run_dir` / `baseline` so the growers can be picked.',
+            ),
+          );
         }
-        const wanted = new Map(growers.map(g => [g.name, g]));
+        // The baseline is read first, so the target is borrowed (parsed)
+        // once: its class counts, the growers and the cohort tally all run
+        // in that one borrow.
+        const baseCounts =
+          named == null && basePath != null
+            ? await withSnapshotAt(basePath, classCounts)
+            : null;
+        let wanted = new Map<string, {name: string; delta: number | null}>();
         const run = (snap: IHeapSnapshot) => {
+          const growers =
+            named ??
+            topGrowers(baseCounts ?? new Map(), classCounts(snap), max_classes);
+          wanted = new Map(growers.map(g => [g.name, g]));
           const byClass = new Map<string, IHeapNode[]>();
           for (const name of wanted.keys()) byClass.set(name, []);
           snap.nodes.forEach((node: IHeapNode) => {
@@ -172,7 +175,7 @@ export function registerCohortOwners(server: McpServer): void {
         const lines: string[] = [
           `## Cohort owners — ${where.split('/').pop()}`,
           '',
-          `_Per class: the ${formatNumber(n)} newest instances (highest heap ids), each mapped to its owner and tallied by the owner's shortest-path label. "Owner retained" sums the distinct owners' retained sizes. ⚙ harness = the measurement harness's own wrappers or state; dev-only = a devtools module or memory only dev roots hold._`,
+          `_Per class: the ${formatNumber(n)} newest instances (highest heap ids), each mapped to its owner and tallied by the owner's shortest-path label. "Owner retained" sums the distinct owners' retained sizes. ⚙ harness = the measurement harness's own wrappers or state; dev-only = a devtools module, or every owner under the label held only by dev roots._`,
         ];
         for (const r of results) {
           const g = wanted.get(r.name);
@@ -204,7 +207,7 @@ export function registerCohortOwners(server: McpServer): void {
                 formatNumber(row.owners),
                 formatBytes(row.ownerBytes),
                 `${row.example.name.slice(0, 40)} @${row.example.id}`,
-                ownerKindCell(row.kind),
+                ownerKindCell(row.kind, row.devOwners, row.owners),
               ]),
               new Set([1, 2, 3]),
             ),

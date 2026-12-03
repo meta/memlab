@@ -68,7 +68,9 @@ mapped to its owner (the nearest dominator with a class name) and the owners
 are tallied by their shortest-path label (`module:<Name>.<export>`,
 `global:<name>`), with the owners' retained size. An owner that is the
 measurement harness (`harness:<name>`) or a development-only module is
-marked. The leak report's **Top retainer** column is the top row of the same
+marked. A row is `dev-only` when every owner under its label is held only by
+development roots; when only some are, it says how many (`1 of 5 owners
+dev-held`) and still counts as the app's. The leak report's **Top retainer** column is the top row of the same
 tally over each class's 200 newest instances (within a 15-second budget for
 the report), so a large static collection no longer wins it over the one that
 grew.

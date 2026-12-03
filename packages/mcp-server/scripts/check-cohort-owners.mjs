@@ -38,12 +38,12 @@ if (!fs.existsSync(path.join(dist, 'cohort-owners.js'))) {
   process.exit(1);
 }
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
-const {cohortOwners, newestFirst, nearestOwner} =
+const {cohortOwners, newestFirst, nearestOwner, ownerKindCell} =
   await load('cohort-owners.js');
 const {registerCohortOwners, topGrowers} = await load('tools/cohort-owners.js');
 const {registerLeakReport} = await load('tools/leak-report.js');
 const {ownerLabelKind} = await load('heap-families.js');
-const {withSnapshotAt} = await load('snapshot-borrow.js');
+const {withSnapshotAt, runWithRungStats} = await load('snapshot-borrow.js');
 
 const core = (await import('@memlab/core')).default;
 core.config.errorHandling = core.ErrorHandling.Throw;
@@ -194,4 +194,65 @@ test('leak_report names the growing collection as Top retainer', async () => {
   assert.match(row, /__fixtureGrowing/);
   assert.doesNotMatch(row, /__fixtureStatic/);
   assert.match(text, /tallies the owners of the class's 200 NEWEST/);
+});
+
+class CohortHolderFixture {
+  constructor(i) {
+    this.items = Array.from({length: 4}, (_, k) => ({i, k, pad: 'x'}));
+  }
+}
+
+test('one dev-held owner does not mark a label dev-only', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cohort-holders-'));
+  globalThis.__fixtureHolders = Array.from(
+    {length: 5},
+    (_, i) => new CohortHolderFixture(i),
+  );
+  const file = v8.writeHeapSnapshot(path.join(dir, 'holders.heapsnapshot'));
+  delete globalThis.__fixtureHolders;
+  await withSnapshotAt(file, snap => {
+    const holders = [];
+    const arrays = [];
+    snap.nodes.forEach(n => {
+      if (n.name === 'CohortHolderFixture' && n.type === 'object') {
+        holders.push(n);
+        const a = n.references.find(e => e.name_or_index === 'items')?.toNode;
+        if (a != null) arrays.push(a);
+      }
+    });
+    assert.equal(holders.length, 5);
+    const reached = new Uint8Array(snap.nodes.length).fill(1);
+    reached[holders[0].nodeIndex] = 0;
+    const some = cohortOwners(snap, arrays, {reached}).rows;
+    assert.equal(some.length, 1, JSON.stringify(some));
+    assert.equal(some[0].owners, 5);
+    assert.equal(some[0].devOwners, 1);
+    assert.equal(some[0].kind, null);
+    assert.equal(
+      ownerKindCell(some[0].kind, some[0].devOwners, some[0].owners),
+      '1 of 5 owners dev-held',
+    );
+    for (const h of holders) reached[h.nodeIndex] = 0;
+    const all = cohortOwners(snap, arrays, {reached}).rows;
+    assert.equal(all[0].kind, 'dev');
+    assert.equal(ownerKindCell(all[0].kind, 5, 5), 'dev-only');
+  });
+});
+
+test('picking the growers parses the target rung once', async () => {
+  const fresh = writeRound();
+  const run = handlerOf(registerCohortOwners);
+  const prev = process.env.MEMLAB_SESSION_RUNGS;
+  process.env.MEMLAB_SESSION_RUNGS = '0';
+  try {
+    const {result, stats} = await runWithRungStats(() =>
+      run({run_dir: fresh.dir, max_classes: 2}),
+    );
+    assert.match(textOf(result), /CohortItemFixture` — \d+ newest/);
+    // The baseline and the target, each once.
+    assert.equal(stats.parsed, 2);
+  } finally {
+    if (prev == null) delete process.env.MEMLAB_SESSION_RUNGS;
+    else process.env.MEMLAB_SESSION_RUNGS = prev;
+  }
 });
