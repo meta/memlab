@@ -9,7 +9,12 @@
  */
 
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
-import {caveatId, caveatRef} from '../caveat-id.js';
+import {
+  caveatId,
+  caveatRef,
+  isPresetGatingCaveat,
+  splitRepeatedCaveats,
+} from '../caveat-id.js';
 import fs from 'fs';
 import path from 'path';
 import {z} from 'zod';
@@ -1211,19 +1216,47 @@ export function registerRoundAudit(server: McpServer): void {
               'replication (`memlab_replicate`) and retainer evidence are separate questions.',
           );
         }
-        if (standing.roundCaveats.length > 0) {
+        // The preset's gating caveats (dead, absent, inert or unserved props)
+        // are the same in every round that uses it: once per sweep, then by id.
+        const gating = [
+          ...standing.roundCaveats,
+          ...standing.standingCaveats.map(c => c.text),
+        ].filter(isPresetGatingCaveat);
+        const gatingSplit =
+          gating.length > 0
+            ? splitRepeatedCaveats(path.dirname(manifestPath), gating)
+            : null;
+        const gatingShown = new Set(gatingSplit?.fresh ?? []);
+        const shown = (c: string) =>
+          !isPresetGatingCaveat(c) || gatingShown.has(c);
+        const roundCaveats = standing.roundCaveats.filter(shown);
+        const standingCaveats = standing.standingCaveats.filter(c =>
+          shown(c.text),
+        );
+        if (roundCaveats.length > 0) {
           lines.push('', '### Caveats recorded by the runner', '');
-          for (const c of standing.roundCaveats) {
+          for (const c of roundCaveats) {
             lines.push(`- \`#${caveatId(c)}\` ${c}`);
           }
         }
-        if (standing.standingCaveats.length > 0) {
+        if (standingCaveats.length > 0) {
           // By id and cut short: the full text was printed in the round it
-          // first appeared, and is in run.json `caveats`.
+          // first appeared, and is in run.json `caveats`. A gating caveat
+          // left here is shown in this audit for the sweep's only time (it is
+          // now recorded as shown), so in full.
           lines.push('', '### Standing caveats (not this round)', '');
-          for (const c of standing.standingCaveats) {
-            lines.push(`- ${caveatRef(c.text)} _(unchanged since ${c.since})_`);
+          for (const c of standingCaveats) {
+            const text = isPresetGatingCaveat(c.text)
+              ? `\`#${caveatId(c.text)}\` ${c.text}`
+              : caveatRef(c.text);
+            lines.push(`- ${text} _(unchanged since ${c.since})_`);
           }
+        }
+        if (gatingSplit != null && gatingSplit.repeated > 0) {
+          lines.push(
+            '',
+            `_${gatingSplit.repeated} of the recorded caveats are the app preset's gating caveats (dead, absent, inert or unserved props on this build), shown once per sweep, first in ${gatingSplit.repeatedByRound.map(g => `\`${g.round}\`: ${g.ids.join(', ')}`).join('; ')}; all in run.json \`caveats\`._`,
+          );
         }
         // Printed verbatim, like the caveats. The check above tells the reader
         // there are N observations to resolve; without the text it is an

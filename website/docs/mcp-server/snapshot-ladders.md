@@ -222,6 +222,11 @@ is at least 25% larger than any scanned so far.
   is marked "unchanged since rN" and doesn't make the round CAVEATED. In an
   A/B round, the reload between the two arms is expected: each arm must be
   continuous and have at least 2 rungs.
+- Caveats about the app preset's flags on this build (a flag defined but read
+  by no served code, absent from the registry, inert, or skipped as dead) are
+  printed in full in the first round of a sweep that records them. Later
+  rounds name them by id on one line, so a sweep's log does not repeat them
+  every round. Re-auditing the first round prints them again.
 - A round run under a request-failing fault (`codeload-fail`, `xhr-fail`) is
   UNTRUSTWORTHY when the fault matched 0 requests: the app never requested
   what the pattern names, so the round ran unfaulted.
