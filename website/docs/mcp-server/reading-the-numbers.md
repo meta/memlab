@@ -105,6 +105,17 @@ leave it out:
 - **Minified component names.** A production bundle names components `C` or
   `r`. `memlab_react_update_queues` adds the module that defines the
   component (for example `C [ChatListItem.react]`).
+- **Code with no module is named by its script.** Where no module owns a
+  closure, `memlab_scope_chains` labels the chain
+  `(no module) app.min.js:1:4812` (the position of its most common linking
+  closure; across rungs the chain is matched as `(no module) app.min.js via Q`,
+  Q being the linking variable),
+  `memlab_retainer_trace` adds "Nearest closure on the path: …
+  code in app.min.js:1:4812", and `helpers.pathLabel` returns
+  `script:app.min.js:1:4812` instead of `root`. The file is the script's
+  basename with its query trimmed; the line and column (1-based) appear only
+  when V8 recorded a position for the closure, which it does for few
+  functions. The server does not load source maps, so the names stay minified.
 
 ## How Results Are Shown
 

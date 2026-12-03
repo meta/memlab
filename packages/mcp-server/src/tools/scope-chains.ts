@@ -39,6 +39,7 @@ import {
 import {rungPaths} from './eval-across.js';
 import {rungsParam} from '../rung-select.js';
 import {sourceOfNode} from './module-attribution.js';
+import {closurePosition} from '../source-position.js';
 import {
   boundedDominatorRetainedSize,
   errorResult,
@@ -66,6 +67,11 @@ export interface ScopeChainGroup {
   headOfLongest: number;
   devHookGuard: boolean;
   module: string | null;
+  /**
+   * With no module (a minified build): where the most common linking
+   * closure's code is, `<script file>:<line>:<col>` or the file alone.
+   */
+  source: string | null;
   retained: number;
 }
 
@@ -77,6 +83,13 @@ export function scopeChains(
   // context id -> [variable, closure name, next context id] for links into a
   // context of the SAME scope.
   const links = new Map<number, Array<[string, string, number]>>();
+  // Per scope and closure name, the links each function of that name (by its
+  // SharedFunctionInfo) carries and one closure of it, for its source:
+  // anonymous closures all share a name.
+  const exampleClosure = new Map<
+    number,
+    Map<string, Map<number, {closure: number; links: number}>>
+  >();
   const scopeOf = new Map<number, number>();
   const pointedAt = new Set<number>();
   snapshot.nodes.forEach((node: IHeapNode) => {
@@ -96,11 +109,22 @@ export function scopeChains(
       if (next == null || next.id === node.id) continue;
       if (scopeOf.get(next.id) !== scope) continue;
       const list = links.get(node.id) ?? [];
-      list.push([
-        String(e.name_or_index),
-        closure.name || '(anonymous)',
-        next.id,
-      ]);
+      const closureName = closure.name || '(anonymous)';
+      list.push([String(e.name_or_index), closureName, next.id]);
+      let examples = exampleClosure.get(scope);
+      if (examples == null) {
+        examples = new Map();
+        exampleClosure.set(scope, examples);
+      }
+      let byFunction = examples.get(closureName);
+      if (byFunction == null) {
+        byFunction = new Map();
+        examples.set(closureName, byFunction);
+      }
+      const fn = closure.getReferenceNode('shared')?.id ?? closure.id;
+      const example = byFunction.get(fn);
+      if (example == null) byFunction.set(fn, {closure: closure.id, links: 1});
+      else example.links++;
       links.set(node.id, list);
       pointedAt.add(next.id);
     }
@@ -139,6 +163,7 @@ export function scopeChains(
         headOfLongest: id,
         devHookGuard: true,
         module: null,
+        source: null,
         retained: 0,
       };
       groups.set(scope, g);
@@ -170,6 +195,24 @@ export function scopeChains(
         g.module = sourceOfNode(snapshot, head, 10).module;
       } catch {
         g.module = null;
+      }
+      if (g.module == null) {
+        const top = [...g.closures.entries()].sort(
+          (a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1),
+        )[0];
+        let id: number | null = null;
+        let most = 0;
+        for (const e of top != null
+          ? (exampleClosure.get(g.scopeInfo)?.get(top[0])?.values() ?? [])
+          : []) {
+          if (e.links > most) {
+            most = e.links;
+            id = e.closure;
+          }
+        }
+        g.source = closurePosition(
+          id != null ? snapshot.getNodeById(id) : null,
+        );
       }
       const ids: number[] = [];
       for (
@@ -209,10 +252,13 @@ function topEntries(m: Map<string, number>, n: number): string {
  * The label that matches one scope across rungs: ScopeInfo ids differ per
  * capture, and the linking variables and their counts change as a chain grows.
  */
-function scopeLabel(g: ScopeChainGroup): string {
+export function scopeLabel(g: ScopeChainGroup): string {
   if (g.module != null) return g.module;
   const top = [...g.variables.entries()].sort((a, b) => b[1] - a[1])[0];
-  return `(no module) via \`${top?.[0] ?? '?'}\``;
+  // The script file only: `source` is the position of the most common
+  // linking closure, which can change between rungs as a chain grows.
+  const script = g.source?.replace(/:\d+:\d+$/, '');
+  return `(no module)${script != null ? ` ${script}` : ''} via \`${top?.[0] ?? '?'}\``;
 }
 
 export function registerScopeChains(server: McpServer): void {
@@ -254,7 +300,7 @@ export function registerScopeChains(server: McpServer): void {
       try {
         const keep = (gs: ScopeChainGroup[]) =>
           module != null && module !== ''
-            ? gs.filter(g => (g.module ?? '').includes(module))
+            ? gs.filter(g => (g.module ?? g.source ?? '').includes(module))
             : gs;
         const files =
           run_dir != null && run_dir !== ''
@@ -270,7 +316,8 @@ export function registerScopeChains(server: McpServer): void {
           const rows = groups
             .slice(0, limit)
             .map(g => [
-              g.module ?? '(no module)',
+              g.module ??
+                (g.source != null ? `(no module) ${g.source}` : '(no module)'),
               topEntries(g.closures, 2),
               topEntries(g.variables, 3),
               formatNumber(g.maxLength),

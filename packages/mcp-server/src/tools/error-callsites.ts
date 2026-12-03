@@ -29,6 +29,7 @@ import memlabCore from '@memlab/core';
 import {z} from 'zod';
 import {getSnapshot} from '../heap-state.js';
 import {sourceOfNode} from './module-attribution.js';
+import {scriptFileLabel, scriptNameOf} from '../source-position.js';
 import {
   boundedDominatorRetainedSize,
   clampLabelTo,
@@ -158,19 +159,6 @@ export function errorCallsites(
   };
 }
 
-function scriptOf(fn: IHeapNode): string | null {
-  const sfi = fn.getReferenceNode('shared');
-  if (sfi == null) return null;
-  // `script` in Chrome, `script_or_debug_info` in Node.
-  for (const e of sfi.references) {
-    const n = String(e.name_or_index);
-    if (n === 'script' || n === 'script_or_debug_info') {
-      return e.toNode.name.replace(/^system \/ Script \/ /, '');
-    }
-  }
-  return null;
-}
-
 /** Module when the closure has one, else the script file; plus position. */
 export function whereOf(snapshot: IHeapSnapshot, fn: IHeapNode): string {
   const src = sourceOfNode(snapshot, fn, 0);
@@ -179,10 +167,9 @@ export function whereOf(snapshot: IHeapSnapshot, fn: IHeapNode): string {
       ? `:${src.location.line + 1}:${src.location.column + 1}`
       : '';
   if (src.module != null) return `${src.module}${loc}`;
-  const script = src.script ?? scriptOf(fn);
+  const script = src.script || scriptNameOf(fn);
   if (script == null || script === '') return '(no source)';
-  const file = script.replace(/[?#].*$/, '').replace(/^.*\//, '');
-  return `${clampLabelTo(file, 60)}${loc}`;
+  return `${scriptFileLabel(script)}${loc}`;
 }
 
 export function registerErrorCallsites(server: McpServer): void {

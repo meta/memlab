@@ -23,6 +23,7 @@
 
 import type {IHeapNode, IHeapSnapshot} from '@memlab/core';
 import {cachedPathLabeler, ownerLabelKind} from './heap-families.js';
+import {pathLabelWithSource} from './path-source-label.js';
 
 /** V8 containers and system objects: never an owner. */
 const CONTAINER_OWNER = /^(Object|Array|system(\s*\/.*)?|\(.*\))$/;
@@ -106,7 +107,7 @@ export function cohortOwners(
         ? found.node
         : null;
     let label = owner != null ? labeler.labelOf(owner) : 'root';
-    if (label === 'root') label = labeler.labelOf(node);
+    if (label === 'root') label = pathLabelWithSource(snapshot, node);
     const e = byLabel.get(label);
     const holder = owner ?? node;
     if (e == null) {

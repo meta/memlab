@@ -9,6 +9,8 @@
  */
 
 import {moduleHeadOf, RAW_PATH_DESCRIPTION} from '../module-labels.js';
+import {closurePosition} from '../source-position.js';
+import {sourceOfNode} from './module-attribution.js';
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {IHeapNode, IHeapEdge} from '@memlab/core';
 import {realmNotice} from '../realm-tags.js';
@@ -491,6 +493,20 @@ export function registerRetainerTrace(server: McpServer): void {
             break;
           }
         }
+        // With no module on the path (a minified build), the script file of
+        // the nearest closure, and its position when V8 recorded one, names
+        // the code holding the target.
+        let codeFrame: {node: IHeapNode; where: string} | null = null;
+        for (let i = reverseItems.length - 1; head == null && i >= 0; i--) {
+          const n = reverseItems[i].node;
+          if (n.type !== 'closure') continue;
+          if (sourceOfNode(snapshot, n, 0).module != null) break;
+          const where = closurePosition(n);
+          if (where != null) {
+            codeFrame = {node: n, where};
+            break;
+          }
+        }
 
         const fullLength = reverseItems.length;
         const truncated =
@@ -538,11 +554,20 @@ export function registerRetainerTrace(server: McpServer): void {
         lines.push('');
         if (appFrame) {
           const loc = appFrame.location;
+          const where = closurePosition(appFrame);
           lines.push(
             `First source-located (app) frame: @${appFrame.id} ${formatNodeInline(appFrame.id, appFrame.name, appFrame.type, appFrame.self_size)}` +
-              (loc
-                ? ` — script ${loc.script_id}:${loc.line}:${loc.column}`
-                : ''),
+              (where != null
+                ? ` — ${where}`
+                : loc
+                  ? ` — script ${loc.script_id}:${loc.line + 1}:${loc.column + 1}`
+                  : ''),
+            '',
+          );
+        }
+        if (codeFrame != null && codeFrame.node.id !== appFrame?.id) {
+          lines.push(
+            `Nearest closure on the path: @${codeFrame.node.id} ${formatNodeInline(codeFrame.node.id, codeFrame.node.name, codeFrame.node.type, codeFrame.node.self_size)} — code in ${codeFrame.where}`,
             '',
           );
         }
