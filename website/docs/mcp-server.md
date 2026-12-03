@@ -27,7 +27,8 @@ The assistant picks the tools, runs them, and explains what it finds.
   the growth stops or keeps going, and whether it is still there once the app
   has gone idle.
 - **Why is this object still in memory?** The chain of references that keeps
-  it alive, and which reference to break.
+  it alive, and which reference to break. For a whole class, the paths of its
+  newest instances, grouped, with how many follow each.
 - **Is the number real?** Whether memory is held only by DevTools, a browser
   extension, a development build or the test harness driving the page, rather
   than by your app. A custom query can ask the same of any single object.

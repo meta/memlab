@@ -742,11 +742,24 @@ export function registerRetainerSummary(server: McpServer): void {
         const routeNote = devRouteNote(routes);
         if (routeNote != null) lines.push(routeNote, '');
 
+        // One or two listed ids "share a pattern" trivially: the path of an
+        // instance is not evidence about its class.
+        const fewListed =
+          effectiveNodeIds != null &&
+          effectiveNodeIds.length > 0 &&
+          totalSampled < 3;
         if (sorted.length === 1) {
           const conf = earlyStop
             ? ' (early termination — all samples matched)'
             : '';
-          if (representative) {
+          if (fewListed) {
+            const cls = nodes[0]?.name ?? '<class>';
+            lines.push(
+              `**${totalSampled} listed instance${totalSampled === 1 ? '' : 's'}, one retainer path.** That is the path of ${totalSampled === 1 ? 'this object' : 'these objects'}, not of the class. ` +
+                `To survey the class, cluster many instances: \`memlab_trace_all({class_name: ${JSON.stringify(cls)}, sample_target: 200, sample_order: "newest"})\` (the newest, i.e. the growth cohort) or \`sample_order: "spread"\`.`,
+              '',
+            );
+          } else if (representative) {
             lines.push(
               `**All ${sorted[0].count} sampled instances share the same retainer pattern** — likely a single root cause.${conf}`,
               '',

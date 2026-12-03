@@ -37,6 +37,8 @@ const PARAM_ALIASES: Record<string, string[]> = {
   app: ['workstream'],
   max_output_chars: ['max_result_bytes'],
   compact: ['summary_only'],
+  n: ['sample_target'],
+  sample: ['sample_target'],
 };
 
 /**

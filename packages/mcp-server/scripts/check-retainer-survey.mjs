@@ -1,0 +1,172 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+/**
+ * Unit tests for the retainer survey: `memlab_trace_all` with
+ * `sample_order: "newest"` (tools/trace-all.ts), `n` / `sample` read as
+ * `sample_target` (param-aliases.ts), and `memlab_retainer_summary` on one
+ * listed id pointing at the survey instead of claiming a single root cause.
+ *
+ *   npm run build-pkg && node scripts/check-retainer-survey.mjs
+ *
+ * Runs against the BUILT dist/, on a heap snapshot of this process.
+ */
+import './test-isolation.mjs';
+import assert from 'assert/strict';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import {test} from 'node:test';
+import {fileURLToPath, pathToFileURL} from 'url';
+import v8 from 'v8';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const dist = path.join(here, '..', 'dist');
+if (!fs.existsSync(path.join(dist, 'tools', 'trace-all.js'))) {
+  console.error('check-retainer-survey: dist/ is missing; build first.');
+  process.exit(1);
+}
+const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
+const {registerTraceAll, newestNodes, cohortIdRange} =
+  await load('tools/trace-all.js');
+const {registerRetainerSummary} = await load('tools/retainer-summary.js');
+const {translateAliases} = await load('param-aliases.js');
+const {withSnapshotAt} = await load('snapshot-borrow.js');
+const core = (await import('@memlab/core')).default;
+core.config.errorHandling = core.ErrorHandling.Throw;
+
+function handlerOf(register) {
+  let handler;
+  let shape;
+  register({
+    tool: (_name, _description, schema, cb) => {
+      shape = schema;
+      handler = cb;
+    },
+  });
+  return {handler, shape};
+}
+const textOf = r => r.content.map(c => c.text ?? '').join('\n');
+
+class SurveyItemFixture {
+  constructor(i) {
+    this.i = i;
+  }
+}
+// 60 old instances in one holder, then 20 newer ones in another (the class
+// prototype and constructor share the name, so the population is a few more).
+// Heap-object ids are handed out when the profiler first sees an object, so a
+// first snapshot before the newer ones exist gives the old ones lower ids, as
+// a ladder's earlier rungs do.
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'retainer-survey-'));
+const holders = {
+  surveyOldList: Array.from({length: 60}, (_, i) => new SurveyItemFixture(i)),
+};
+globalThis.surveyHoldersFixture = holders;
+fs.unlinkSync(v8.writeHeapSnapshot(path.join(dir, 'first.heapsnapshot')));
+holders.surveyNewMap = new Map(
+  Array.from({length: 20}, (_, i) => [i, new SurveyItemFixture(100 + i)]),
+);
+const file = v8.writeHeapSnapshot(path.join(dir, 's.heapsnapshot'));
+
+const trace = handlerOf(registerTraceAll);
+const summary = handlerOf(registerRetainerSummary);
+const defaults = {
+  framework_filter: true,
+  limit: 8,
+  exact_bytes: false,
+  max_trace: 200000,
+  exclude_dev: true,
+};
+
+test('newestNodes takes the highest odd ids first', () => {
+  const ns = [5, 2, 9, 7, 4, 11].map(id => ({id}));
+  assert.deepEqual(
+    newestNodes(ns, 3).map(n => n.id),
+    [11, 9, 7],
+  );
+  assert.deepEqual(
+    newestNodes(ns, 5).map(n => n.id),
+    [11, 9, 7, 5, 4],
+  );
+  // A cohort filled with even ids is not one descending list.
+  assert.equal(
+    cohortIdRange(
+      newestNodes(
+        [7, 5, 100, 2].map(id => ({id})),
+        3,
+      ),
+    ),
+    'ids @5–@7, plus 1 even-id node(s), which have no age',
+  );
+  assert.equal(cohortIdRange(newestNodes(ns, 3)), 'ids @7–@11');
+});
+
+test('sample_order newest surveys the newest cohort; spread sees both holders', async () => {
+  await withSnapshotAt(file, async () => {
+    const newest = textOf(
+      await trace.handler({
+        ...defaults,
+        class_name: 'SurveyItemFixture',
+        sample_target: 20,
+        sample_order: 'newest',
+      }),
+    );
+    assert.match(newest, /_Newest 20 of \d+ by heap-object id/);
+    assert.match(
+      newest,
+      /\*\*20 of \d+ traced\*\* into \*\*1 distinct path\*\*/,
+    );
+    assert.match(newest, /surveyNewMap/);
+    assert.doesNotMatch(newest, /surveyOldList/);
+    const spread = textOf(
+      await trace.handler({
+        ...defaults,
+        class_name: 'SurveyItemFixture',
+        sample_target: 20,
+        sample_order: 'spread',
+      }),
+    );
+    assert.match(spread, /_Stratified sample: 20 of \d+/);
+    assert.match(spread, /\*\*\d+ distinct paths\*\*/);
+    assert.match(spread, /surveyNewMap/);
+    assert.match(spread, /surveyOldList/);
+  });
+});
+
+test('n and sample are read as sample_target on trace_all only', () => {
+  const r = translateAliases({class_name: 'X', n: 50}, trace.shape);
+  assert.equal(r.args.sample_target, 50);
+  assert.equal(r.args.n, undefined);
+  const s = translateAliases({class_name: 'X', sample: 7}, trace.shape);
+  assert.equal(s.args.sample_target, 7);
+  // retainer_summary declares `sample` itself: left alone.
+  const own = translateAliases({class_name: 'X', sample: 7}, summary.shape);
+  assert.equal(own?.args?.sample ?? 7, 7);
+  assert.equal(own?.args?.sample_target, undefined);
+});
+
+test('retainer_summary on one listed id points at the survey', async () => {
+  await withSnapshotAt(file, async snap => {
+    let id = null;
+    snap.nodes.forEach(n => {
+      if (id == null && n.name === 'SurveyItemFixture') id = n.id;
+    });
+    const text = textOf(
+      await summary.handler({node_ids: [id], framework_filter: true}),
+    );
+    assert.match(text, /1 listed instance, one retainer path/);
+    assert.match(
+      text,
+      /memlab_trace_all\(\{class_name: "SurveyItemFixture", sample_target: 200, sample_order: "newest"\}\)/,
+    );
+    assert.doesNotMatch(text, /single root cause/);
+  });
+});

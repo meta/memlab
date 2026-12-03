@@ -103,6 +103,41 @@ export function selectPopulation(
   return out;
 }
 
+/**
+ * The `n` newest of a population: highest heap-object ids first. V8 hands out
+ * odd ids in allocation order, so they rank by age; even (native/synthetic)
+ * ids have no age and only fill a sample the odd ones cannot.
+ */
+export function newestNodes(all: IHeapNode[], n: number): IHeapNode[] {
+  if (all.length <= n) return all;
+  const odd = all.filter(x => x.id % 2 === 1).sort((a, b) => b.id - a.id);
+  if (odd.length >= n) return odd.slice(0, n);
+  const even = all.filter(x => x.id % 2 === 0).sort((a, b) => b.id - a.id);
+  return [...odd, ...even].slice(0, n);
+}
+
+/**
+ * The id range a `newestNodes` cohort spans: its odd (aged) ids, plus how
+ * many even ids filled it. The cohort is not one descending list then.
+ */
+export function cohortIdRange(nodes: IHeapNode[]): string {
+  let lo = Infinity;
+  let hi = -Infinity;
+  let even = 0;
+  for (const n of nodes) {
+    if (n.id % 2 === 0) {
+      even++;
+      continue;
+    }
+    lo = Math.min(lo, n.id);
+    hi = Math.max(hi, n.id);
+  }
+  const range = hi >= lo ? `ids @${lo}–@${hi}` : 'no odd ids';
+  return even > 0
+    ? `${range}, plus ${formatNumber(even)} even-id node(s), which have no age`
+    : range;
+}
+
 export function clusterByRetainerPath(
   nodes: IHeapNode[],
   frameworkFilter: boolean,
@@ -180,7 +215,8 @@ export function registerTraceAll(server: McpServer): void {
     'Retainer-trace an ENTIRE population and cluster the paths server-side, instead of sampling a handful and hoping they are representative.\n\n' +
       '`memlab_retainer_summary` samples ~10 instances and stops early once they agree, which is the right default for a quick read but is structurally unable to find a minority path: a cluster holding 3% of the objects and 60% of the bytes is invisible to it, and that cluster is very often the leak. This traces every member (bounded, and it says so when the bound is hit), groups by structural path signature, and reports each cluster with its share of the population — so the output cost is the number of DISTINCT paths, not the size of the population.\n\n' +
       'Select by class, shape or explicit ids. Use it when a population is large enough that "are they all retained the same way?" is the question, and when a sampled answer has already been used to justify a conclusion.\n\n' +
-      'On a population too large to trace whole, pass `sample_target` rather than skipping the tool: it traces a STRATIFIED sample spread across the id range and retained-size deciles, which still finds a 3% minority cluster, where the default bound truncates off the top of the id order and keeps only the oldest instances.',
+      'On a population too large to trace whole, pass `sample_target` rather than skipping the tool: it traces a STRATIFIED sample spread across the id range and retained-size deciles, which still finds a 3% minority cluster, where the default bound truncates off the top of the id order and keeps only the oldest instances.\n\n' +
+      'This is also the retainer SURVEY: `{class_name, sample_target: 200, sample_order: "newest"}` traces the 200 newest instances (the growth cohort) and clusters them by path signature (edge names and class names, indexes collapsed), each cluster with its count, share and example id. `n` and `sample` are read as `sample_target`.',
     {
       class_name: z
         .string()
@@ -237,6 +273,13 @@ export function registerTraceAll(server: McpServer): void {
         .describe(
           'Trace a STRATIFIED sample of this many objects instead of the first `max_trace`, spread across the id range and retained-size deciles. Hitting `max_trace` truncates off the TOP of the population, which is id order — the oldest instances, which is the cohort least likely to contain the leak, and the report then says "partial sweep" without saying partial in which direction. This tool exists to find minority paths a 10-instance sample misses, and on a population too big to trace whole it was simply avoided instead. A stratified 5,000 still finds a 3% cluster; the first 5,000 by id may not contain one.',
         ),
+      sample_order: z
+        .enum(['spread', 'newest'])
+        .optional()
+        .default('spread')
+        .describe(
+          'With `sample_target`: `spread` (default) is the stratified sample; `newest` takes the `sample_target` instances with the highest heap-object ids — allocated last, so on a growing population the cohort that grew. Compare the two when the newest instances may be retained differently from the old ones.',
+        ),
       exclude_dev: z
         .boolean()
         .optional()
@@ -256,6 +299,7 @@ export function registerTraceAll(server: McpServer): void {
       max_depth,
       max_trace,
       sample_target,
+      sample_order,
       exclude_dev,
     }) => {
       try {
@@ -292,9 +336,12 @@ export function registerTraceAll(server: McpServer): void {
         }
 
         const population = nodes.length;
+        const newest = sample_order === 'newest';
         const sampled =
           sample_target != null && population > sample_target
-            ? stratifyNodes(nodes, sample_target)
+            ? newest
+              ? newestNodes(nodes, sample_target)
+              : stratifyNodes(nodes, sample_target)
             : nodes;
         const {clusters, traced, noPath, truncated, routes} =
           clusterByRetainerPath(
@@ -364,7 +411,15 @@ export function registerTraceAll(server: McpServer): void {
             `${noPath > 0 ? `; ${formatNumber(noPath)} had no retainer path (unreachable, awaiting collection)` : ''}` +
             `${truncated ? `. ⚠ Stopped at the ${formatNumber(max_trace)}-node bound, so this is a partial sweep — raise max_trace, or pass sample_target to spread the budget across the population instead of taking it off the top` : ''}.`,
           '',
-          ...(sampled !== nodes
+          ...(sampled !== nodes && newest
+            ? [
+                `_Newest ${formatNumber(sampled.length)} of ${formatNumber(population)} by heap-object id ` +
+                  `(${cohortIdRange(sampled)}; same isolate only). Shares below are ` +
+                  `shares of this cohort; re-run with \`sample_order: "spread"\` to compare it with the whole population._`,
+                '',
+              ]
+            : []),
+          ...(sampled !== nodes && !newest
             ? [
                 `_Stratified sample: ${formatNumber(sampled.length)} of ${formatNumber(population)} ` +
                   `(${((sampled.length / population) * 100).toFixed(1)}%), spread across the id range and ` +

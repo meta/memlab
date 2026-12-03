@@ -161,6 +161,14 @@ leave it out:
 - **Rare path shapes.** After its `limit` of clusters, `memlab_trace_all`
   lists up to 15 more path shapes, one line each. New kinds of leaks often
   first appear as one of these small clusters.
+- **How the newest instances are held.** `memlab_trace_all` with
+  `sample_target: 200, sample_order: "newest"` traces the 200 instances
+  allocated last (the highest heap-object ids) and clusters their retainer
+  paths, each cluster with its count, share and an example id. The default
+  `sample_order: "spread"` samples across the whole population, so comparing
+  the two shows whether the growth is held differently from the rest. The
+  path of one or two listed ids is not evidence about their class, and
+  `memlab_retainer_summary` says so instead of reporting a single root cause.
 - **Duplicated fields can be one duplicated object.** `memlab_duplicated_strings`
   also groups the largest duplicated values by the object shape that holds
   them. Three values duplicated about 1,400 times each, held as three fields

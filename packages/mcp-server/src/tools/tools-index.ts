@@ -166,7 +166,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_trace_all',
-        'Retainer-trace an ENTIRE population and cluster the paths server-side — finds the minority path a 10-instance sample cannot. Clusters past `limit` are listed one line each, as path shapes.',
+        'Retainer-trace an ENTIRE population and cluster the paths server-side — finds the minority path a 10-instance sample cannot. Clusters past `limit` are listed one line each, as path shapes. The retainer survey: `sample_target: 200, sample_order: "newest"` clusters the paths of the 200 newest instances (`n` is read as `sample_target`).',
       ],
       [
         'memlab_retainer_diff',
