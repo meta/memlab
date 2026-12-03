@@ -71,6 +71,7 @@ import {
 import {
   collectDevRoots,
   computeReachableWithoutDevRoots,
+  hasDevSignal,
 } from './dev-artifacts.js';
 import {getFirstNonFrameworkRetainer} from './detached-dom.js';
 import {
@@ -995,10 +996,9 @@ export function registerLeakReport(server: McpServer): void {
           sourceScripts: new Map(),
         };
         const devRoots = collectDevRoots(snapshot);
-        const reached =
-          devRoots.byId.size > 0
-            ? computeReachableWithoutDevRoots(snapshot, devRoots)
-            : null;
+        const reached = hasDevSignal(snapshot, devRoots)
+          ? computeReachableWithoutDevRoots(snapshot, devRoots)
+          : null;
 
         const evidence = new Map<string, Evidence>();
         let traceTargets: TraceTarget[] = [];

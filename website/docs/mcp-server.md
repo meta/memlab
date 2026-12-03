@@ -29,7 +29,8 @@ The assistant picks the tools, runs them, and explains what it finds.
 - **Why is this object still in memory?** The chain of references that keeps
   it alive, and which reference to break.
 - **Is the number real?** Whether memory is held only by DevTools, a browser
-  extension or a development build, rather than by your app.
+  extension, a development build or the test harness driving the page, rather
+  than by your app.
 - **Which tool explains this growth?** For each class that grows, the leak
   report names the dedicated tool to run next (listener duplicates, detached
   DOM, pending promises, timers, React update queues), with its arguments

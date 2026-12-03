@@ -12,6 +12,13 @@ import type {IHeapEdge, IHeapNode, IHeapSnapshot} from '@memlab/core';
 import {tickAnalysis} from './analysis-budget.js';
 import {loadedCodeKind, scriptSourceStringData} from './heap-budget.js';
 import {moduleRecords} from './module-registry.js';
+import {classifyModuleName} from './dev-modules.js';
+import {
+  harnessClassifyEnabled,
+  harnessWrapperParts,
+  isHarnessGlobalName,
+  isPassThroughEdge,
+} from './harness-marks.js';
 import {escapeRegExp} from './utils.js';
 import {appPriorsEnabled} from './app-priors.js';
 
@@ -394,6 +401,11 @@ const PLUMBING_EDGES: ReadonlySet<string> = new Set([
  * `global:<name>` for a window/global property, else `dom` / `root`.
  *
  * Works on minified builds because module names survive as record ids.
+ *
+ * A measurement-harness wrapper is transparent: the path through a wrapper to
+ * the function it wraps keeps the wrapper's label (`global:clearInterval`, not
+ * `global:clearInterval.orig`), and anything else under the wrapper, or under
+ * a `__memlab*` global, is labelled `harness:<name>`.
  */
 export class PathOwnerLabeler {
   private readonly memo: Int32Array;
@@ -401,6 +413,7 @@ export class PathOwnerLabeler {
   private readonly labels: string[] = [];
   private readonly labelIdx = new Map<string, number>();
   private readonly records = new Map<number, string>();
+  private readonly harnessParts: Set<number>;
 
   constructor(snapshot: IHeapSnapshot) {
     this.memo = new Int32Array(snapshot.nodes.length).fill(-1);
@@ -408,6 +421,9 @@ export class PathOwnerLabeler {
     for (const rec of moduleRecords(snapshot).values()) {
       this.records.set(rec.record.nodeIndex, rec.name);
     }
+    this.harnessParts = harnessClassifyEnabled()
+      ? harnessWrapperParts(snapshot)
+      : new Set();
   }
 
   private intern(label: string): number {
@@ -448,6 +464,16 @@ export class PathOwnerLabeler {
         if (recName != null) {
           label = `module:${recName}`;
           stage = 1;
+        } else if (this.harnessParts.has(from.nodeIndex)) {
+          if (isPassThroughEdge(e) || en === 'context') {
+            label = pLabel;
+            stage = pStage;
+          } else {
+            label = pLabel.startsWith('harness:')
+              ? pLabel
+              : `harness:${pLabel.replace(/^global:/, '')}`;
+            stage = 3;
+          }
         } else if (pStage === 1) {
           if (en === 'exports' || en === 'defaultExport') {
             label = pLabel;
@@ -473,8 +499,13 @@ export class PathOwnerLabeler {
             from.name.includes('GlobalScope')) &&
           e.type === 'property'
         ) {
-          label = `global:${en}`;
-          stage = 4;
+          if (isHarnessGlobalName(en) && harnessClassifyEnabled()) {
+            label = `harness:${en}`;
+            stage = 3;
+          } else {
+            label = `global:${en}`;
+            stage = 4;
+          }
         } else if (
           pLabel === 'root' &&
           (c.name.startsWith('HTML') ||
@@ -493,6 +524,18 @@ export class PathOwnerLabeler {
     const m = this.memo[node.nodeIndex];
     return m >= 0 ? this.labels[m] : 'root';
   }
+}
+
+/**
+ * Whether a path label names memory a production page would not hold:
+ * `harness` for the measurement harness's own wrappers and state, `dev` for a
+ * dev-only module (devtools interop, Fast Refresh, …), else null.
+ */
+export function ownerLabelKind(label: string): 'harness' | 'dev' | null {
+  if (label.startsWith('harness:')) return 'harness';
+  const m = /^module:([^.]+)/.exec(label);
+  if (m != null && classifyModuleName(m[1]).dev) return 'dev';
+  return null;
 }
 
 const resolverCache = new WeakMap<IHeapSnapshot, DominatorFamilyResolver>();

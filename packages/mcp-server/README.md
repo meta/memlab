@@ -693,6 +693,8 @@ The server keeps a few small files so that work survives a restart:
 | `MEMLAB_NO_INDEX_CACHE` | `1` disables the `.memlab-index.json` sidecar cache, for example for a cold measurement |
 | `MEMLAB_DEV_ARTIFACT_GLOBALS` | Comma-separated extra dev-only globals for `memlab_dev_artifacts`, for example `myDebugHook,__MY_DEVTOOLS__` |
 | `MEMLAB_DEV_ARTIFACT_NODE_PATTERN` | Regex of extra dev-only node names for `memlab_dev_artifacts` |
+| `MEMLAB_DEV_MODULE_PATTERN` | Regex of extra dev-only MODULE names (a devtools interop only a dev or internal build loads). Matched against module-registry records, so it also works on a minified build; memory held only through such a module is Dev/automation-retained everywhere a production-only total is computed |
+| `MEMLAB_HARNESS_AS_APP` | `1` counts measurement-harness wrappers (functions with an own `__memlabHarness` property, or `{self, key, orig}` pass-through closures) and `__memlab*` globals as app memory, as `harness_as_app: true` does for one call. By default they are Dev/automation-retained and path labels skip them |
 | `MEMLAB_FRAMEWORK_BUFFERS` | Path to a probe file of app-specific buffers for `memlab_framework_buffers` |
 | `MEMLAB_FINDINGS_INDEX`, `MEMLAB_JUDGE_LEDGER`, `MEMLAB_STATE_DIR` | Relocate state files (see [State and Cache Files](#state-and-cache-files)) |
 | `MEMLAB_FIX_STATUS_CMD` | Shell command with `{diff}` in it; `memlab_finding_index` prints its output for each fix diff a finding records (whether it landed): a JSON object as `key=value` fields, anything else as its first line |

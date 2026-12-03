@@ -15,9 +15,14 @@ import type {ArtifactKind} from './artifact-classes.js';
 import {
   collectDevRoots,
   computeReachableWithoutDevRoots,
+  hasDevSignal,
   summarizeDevOnly,
 } from './tools/dev-artifacts.js';
-import type {DevOnlyTotals, DevRootCategory} from './tools/dev-artifacts.js';
+import type {
+  DevOnlyTotals,
+  DevRootCategory,
+  DevRootOptions,
+} from './tools/dev-artifacts.js';
 
 /**
  * The one bucket split of a heap into "app" and the several distinct reasons a
@@ -97,12 +102,14 @@ export function loadedCodeKind(
   return null;
 }
 
-export function computeHeapBudget(snapshot: IHeapSnapshot): HeapBudget {
-  const devRoots = collectDevRoots(snapshot);
-  const reached =
-    devRoots.byId.size > 0
-      ? computeReachableWithoutDevRoots(snapshot, devRoots)
-      : null;
+export function computeHeapBudget(
+  snapshot: IHeapSnapshot,
+  opts: DevRootOptions = {},
+): HeapBudget {
+  const devRoots = collectDevRoots(snapshot, opts);
+  const reached = hasDevSignal(snapshot, devRoots)
+    ? computeReachableWithoutDevRoots(snapshot, devRoots)
+    : null;
 
   let total = 0;
   let code = 0;

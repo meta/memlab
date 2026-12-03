@@ -26,6 +26,7 @@
 import type {IHeapEdge, IHeapNode, IHeapSnapshot} from '@memlab/core';
 import {ScanTimeoutError, tickAnalysis} from './analysis-budget.js';
 import {classifyModuleName} from './dev-modules.js';
+import {moduleRecords, moduleScopes} from './module-registry.js';
 import {clampLabel} from './utils.js';
 
 /**
@@ -153,7 +154,8 @@ const devModuleCache = new WeakMap<IHeapSnapshot, Map<number, string>>();
  * .166078`, so the edge-name check never sees `BrowserToolsInteractionTracing
  * Interop` and a Map in that module read as production-reachable. The record
  * is found from its factory closure, `$module_<Name>`, through the `factory`
- * edge. Computed once per snapshot.
+ * edge, or — on a minified build, where the factory is anonymous — by the
+ * record's `id` string. Computed once per snapshot.
  */
 export function devModuleNodes(snapshot: IHeapSnapshot): Map<number, string> {
   const cached = devModuleCache.get(snapshot);
@@ -191,6 +193,18 @@ export function devModuleNodes(snapshot: IHeapSnapshot): Map<number, string> {
       }
     }
   });
+  // A minified build has no `$module_<Name>` factory names, but every record
+  // keeps its `id` string: the same devtools module, found by name.
+  for (const rec of moduleRecords(snapshot).values()) {
+    if (out.has(rec.record.nodeIndex)) continue;
+    const reason = moduleReason(rec.name);
+    if (reason == null) continue;
+    out.set(rec.record.nodeIndex, reason);
+    for (const exp of [rec.exports, rec.defaultExport]) {
+      if (exp != null && exp.id > 3) out.set(exp.nodeIndex, reason);
+    }
+    for (const scope of moduleScopes(rec)) out.set(scope.nodeIndex, reason);
+  }
   devModuleCache.set(snapshot, out);
   return out;
 }

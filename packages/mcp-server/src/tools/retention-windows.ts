@@ -35,6 +35,7 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {IHeapNode} from '@memlab/core';
 import {z} from 'zod';
 import {getSnapshot} from '../heap-state.js';
+import {asHarnessWrapper} from '../harness-marks.js';
 import {
   errorResult,
   formatNumber,
@@ -55,7 +56,17 @@ const WINDOW_KEY =
  * Names that match the regex but never denote a retention window, so they do
  * not crowd out the ones that do.
  */
-const NOT_A_WINDOW = /^(timeoutId|timeoutID|_timeout|intervalId|intervalID)$/;
+const NOT_A_WINDOW =
+  /^(timeoutId|timeoutID|_timeout|intervalId|intervalID|setTimeout|clearTimeout|setInterval|clearInterval)$/;
+
+/**
+ * A key whose value is a function is a callback or an API, not a window
+ * VALUE; it is kept unless the function is a measurement-harness wrapper,
+ * which every hunt round installs on the global timer APIs.
+ */
+function isHarnessValue(node: IHeapNode): boolean {
+  return node.type === 'closure' && asHarnessWrapper(node) != null;
+}
 
 /**
  * Convert a window value to milliseconds using the UNIT NAMED IN ITS KEY.
@@ -186,6 +197,7 @@ export function registerRetentionWindows(server: McpServer): void {
             if (typeof key !== 'string' || key === '') continue;
             if (NOT_A_WINDOW.test(key)) continue;
             if (!WINDOW_KEY.test(key) && !(extra && extra.test(key))) continue;
+            if (isHarnessValue(edge.toNode)) continue;
 
             const existing = byKey.get(key);
             const value = readIntish(edge.toNode);

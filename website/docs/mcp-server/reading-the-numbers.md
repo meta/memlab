@@ -72,6 +72,19 @@ leave it out:
   shown beside it. On a development build, one hash table that only exists
   there can double in size partway through a run, and the raw total then
   grows by megabytes with no change in the app.
+- **Devtools modules and the measurement harness.** A module whose name marks
+  it as devtools plumbing (`BrowserTools*`, `*DevToolsInterop`, or your own
+  `MEMLAB_DEV_MODULE_PATTERN` regex) is found by its module-registry record, so
+  it is subtracted on a minified build too, where module factories have no
+  names. Functions a measurement harness installs in the page (marked with an
+  own `__memlabHarness` property, or pass-through closures over exactly
+  `{self, key, orig}`) and `__memlab*` globals count as
+  Dev/automation-retained in `memlab_artifact_budget`, `memlab_explain_delta`
+  and the other production-only totals. The function a wrapper passes through
+  to stays app memory, and path labels skip the wrapper
+  (`global:clearInterval`, not `global:clearInterval.orig`); anything else
+  under it is labelled `harness:<name>`. `harness_as_app: true` (or
+  `MEMLAB_HARNESS_AS_APP=1`) counts the harness as app memory again.
 - **Named patterns.** `memlab_dev_artifacts` tags the known development-build
   patterns it finds (`react-compiler-hook-guard`, `owner-stack-event-path`,
   `devtools-console` and `fast-refresh-registry`), each with its size and the

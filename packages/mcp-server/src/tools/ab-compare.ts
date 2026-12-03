@@ -24,6 +24,7 @@ import {BUILTIN, countOne} from './census.js';
 import {
   collectDevRoots,
   computeReachableWithoutDevRoots,
+  hasDevSignal,
 } from './dev-artifacts.js';
 import type {IHeapSnapshot} from '@memlab/core';
 import {expandMetricRefs, resolveProbeSet} from '../probe-sets.js';
@@ -124,10 +125,9 @@ function heapTotals(snap: IHeapSnapshot): {
   native: number;
 } {
   const devRoots = collectDevRoots(snap);
-  const reached =
-    devRoots.byId.size > 0
-      ? computeReachableWithoutDevRoots(snap, devRoots)
-      : null;
+  const reached = hasDevSignal(snap, devRoots)
+    ? computeReachableWithoutDevRoots(snap, devRoots)
+    : null;
   let raw = 0;
   let prod = 0;
   snap.nodes.forEach(node => {

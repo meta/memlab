@@ -162,8 +162,22 @@ export function registerArtifactBudget(server: McpServer): void {
         .describe(
           'A known-families JSON file. Families with `kind` ("dev_only" or "bounded_window") and a `locator` (a stable key such as `Profiler.seen`) are measured by what their root retains, and `app_delta` is also given without them. The battery passes run.json `families_file`.',
         ),
+      harness_as_app: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe(
+          "Count the measurement harness's injected wrappers (functions marked `__memlabHarness`, or `{self, key, orig}` pass-through closures) and `__memlab*` globals as App. Default false: they are Dev/automation-retained, and the functions they wrap stay App. `MEMLAB_HARNESS_AS_APP=1` sets it for every tool.",
+        ),
     },
-    async ({target, baseline, max_file_size_mb, windows, families}) => {
+    async ({
+      target,
+      baseline,
+      max_file_size_mb,
+      windows,
+      families,
+      harness_as_app,
+    }) => {
       try {
         const paths = baseline != null ? [baseline, target] : [target];
         const {rungs, largestMB} = resolveRungs(paths, max_file_size_mb);
@@ -188,7 +202,10 @@ export function registerArtifactBudget(server: McpServer): void {
           // The unremoved reachability walk is the same for every window.
           let reach: Reachability | null = null;
           return {
-            budget: computeHeapBudget(snap),
+            budget: computeHeapBudget(
+              snap,
+              harness_as_app ? {harness: false} : {},
+            ),
             excluded:
               excludable.length > 0
                 ? excludedFamilies(snap, excludable, () => '')

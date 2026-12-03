@@ -121,12 +121,43 @@ export interface ModuleProvenance {
   why?: string;
 }
 
+let extraModuleRe: {raw: string; re: RegExp | null} | null = null;
+
+/**
+ * A deployment's own dev-only module names, as a regex:
+ * `MEMLAB_DEV_MODULE_PATTERN='^MyDevtools|Interop$'`. For a devtools interop a
+ * dev or internal build loads that the patterns above do not name. A
+ * malformed pattern is ignored.
+ */
+function extraDevModulePattern(): RegExp | null {
+  const raw = process.env.MEMLAB_DEV_MODULE_PATTERN ?? '';
+  if (extraModuleRe?.raw !== raw) {
+    let re: RegExp | null = null;
+    if (raw.trim() !== '') {
+      try {
+        re = new RegExp(raw);
+      } catch {
+        re = null;
+      }
+    }
+    extraModuleRe = {raw, re};
+  }
+  return extraModuleRe.re;
+}
+
 /** Does this module name belong to a dev-only or flag-gated component? */
 export function classifyModuleName(name: string): {
   dev: boolean;
   gated?: boolean;
   why?: string;
 } {
+  const extra = extraDevModulePattern();
+  if (extra != null && extra.test(name)) {
+    return {
+      dev: true,
+      why: 'configured dev module (MEMLAB_DEV_MODULE_PATTERN)',
+    };
+  }
   const priors = appPriorsEnabled();
   for (const {re, why, app} of DEV_MODULE_PATTERNS) {
     if (app === true && !priors) continue;

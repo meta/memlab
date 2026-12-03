@@ -35,7 +35,9 @@ import {normalizeClassName} from './sequence-analysis.js';
 import {
   collectDevRoots,
   computeReachableWithoutDevRoots,
+  hasDevSignal,
 } from './dev-artifacts.js';
+import type {DevRootOptions} from './dev-artifacts.js';
 import {renderGrowthAnchors} from './growth-anchors.js';
 
 interface OwnerStats {
@@ -54,9 +56,12 @@ function nodeLabel(node: IHeapNode): string {
  * Per node, 1 when a production build would hold it too, or null when the
  * snapshot has no dev roots (everything counts).
  */
-export function productionReach(snapshot: IHeapSnapshot): Uint8Array | null {
-  const devRoots = collectDevRoots(snapshot);
-  return devRoots.byId.size > 0
+export function productionReach(
+  snapshot: IHeapSnapshot,
+  opts: DevRootOptions = {},
+): Uint8Array | null {
+  const devRoots = collectDevRoots(snapshot, opts);
+  return hasDevSignal(snapshot, devRoots)
     ? computeReachableWithoutDevRoots(snapshot, devRoots)
     : null;
 }
@@ -254,7 +259,14 @@ export function registerExplainDelta(server: McpServer): void {
         .optional()
         .default(false)
         .describe(
-          'Count memory only a dev build holds (reachable solely through a dev root or dev edge: Fast Refresh, React `_debug*`, devtools). Default false: the owners and the headline delta are production-only, with the raw total beside it.',
+          "Count memory only a dev build holds (reachable solely through a dev root or dev edge: Fast Refresh, React `_debug*`, devtools modules, the measurement harness's wrappers). Default false: the owners and the headline delta are production-only, with the raw total beside it.",
+        ),
+      harness_as_app: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe(
+          "Count the measurement harness's injected wrappers (functions marked `__memlabHarness`, or `{self, key, orig}` pass-through closures) and `__memlab*` globals as app memory. Default false: they are subtracted with the other dev/automation memory. `MEMLAB_HARNESS_AS_APP=1` sets it for every tool.",
         ),
       group_by: z
         .enum(['owner', 'anchor'])
@@ -273,6 +285,7 @@ export function registerExplainDelta(server: McpServer): void {
       include_artifacts,
       include_engine,
       include_dev,
+      harness_as_app,
       group_by,
     }) => {
       try {
@@ -390,6 +403,7 @@ export function registerExplainDelta(server: McpServer): void {
           }
         }
 
+        const devOpts: DevRootOptions = harness_as_app ? {harness: false} : {};
         if (group_by === 'anchor') {
           return toolResult(
             renderGrowthAnchors(
@@ -399,7 +413,7 @@ export function registerExplainDelta(server: McpServer): void {
               {
                 limit: Math.min(limit ?? 25, 25),
                 minBytes: min_delta_bytes,
-                reached: include_dev ? null : productionReach(target),
+                reached: include_dev ? null : productionReach(target, devOpts),
                 includeEngine: include_engine,
                 includeArtifacts: include_artifacts,
               },
@@ -407,8 +421,10 @@ export function registerExplainDelta(server: McpServer): void {
           );
         }
 
-        const reachA = include_dev ? null : productionReach(baselineSnapshot);
-        const reachB = include_dev ? null : productionReach(target);
+        const reachA = include_dev
+          ? null
+          : productionReach(baselineSnapshot, devOpts);
+        const reachB = include_dev ? null : productionReach(target, devOpts);
         // Both or neither: a production-only side against a raw side would
         // report the dev share as growth or shrinkage.
         const devSubtracted = reachA != null && reachB != null;

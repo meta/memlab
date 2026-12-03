@@ -27,6 +27,7 @@ import {
 import {
   collectDevRoots,
   computeReachableWithoutDevRoots,
+  hasDevSignal,
 } from './dev-artifacts.js';
 import {buildStringIndex} from '../string-index.js';
 import {
@@ -315,10 +316,9 @@ export function registerInternOpportunities(server: McpServer): void {
         // interning cannot help. Flagging the pattern beats reporting a tiny
         // interning win against it. (Feedback round 7 §4.)
         const devRoots = collectDevRoots(snapshot);
-        const productionReachable =
-          devRoots.byId.size > 0
-            ? computeReachableWithoutDevRoots(snapshot, devRoots)
-            : null;
+        const productionReachable = hasDevSignal(snapshot, devRoots)
+          ? computeReachableWithoutDevRoots(snapshot, devRoots)
+          : null;
         const isDevOnlyNode = (node: IHeapNode): boolean =>
           productionReachable != null &&
           productionReachable[node.nodeIndex] === 0;

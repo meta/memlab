@@ -512,6 +512,7 @@ import {
   classifyDevOnly,
   computeReachableWithoutDevRoots,
   summarizeDevRoots,
+  hasDevSignal,
 } from './dev-artifacts.js';
 
 export function isDetachedDOMNode(node: IHeapNode): boolean {
@@ -1006,7 +1007,7 @@ export function registerDetachedDom(server: McpServer): void {
         // dev roots — e.g. detached DOM held by BOTH the DevTools console and
         // the a11y cache — is correctly counted as a dev/automation artifact.
         const reached =
-          devRoots && devRoots.byId.size > 0
+          devRoots && hasDevSignal(snapshot, devRoots)
             ? computeReachableWithoutDevRoots(snapshot, devRoots)
             : undefined;
 

@@ -36,6 +36,11 @@ import {
   devModuleNodes,
   devStepReason,
 } from '../dev-edges.js';
+import {
+  harnessClassifyEnabled,
+  harnessWrappers,
+  isHarnessGlobalName,
+} from '../harness-marks.js';
 
 // React Fast Refresh (react-refresh) bookkeeping, installed on the global by the
 // DEV-only runtime. `$RefreshSig$` / `$RefreshReg$` close over the refresh
@@ -204,6 +209,20 @@ export interface DevRoots {
   // dev-root node id -> which family of artifact it belongs to, for the
   // per-source breakdown in the summary.
   categoryById: Map<number, DevRootCategory>;
+  /**
+   * Node ids a harness wrapper passes through to: what the binding would hold
+   * without the harness, so it stays production-reachable even when its only
+   * path runs through the wrapper.
+   */
+  passThrough?: Set<number>;
+}
+
+export interface DevRootOptions {
+  /**
+   * Treat harness wrappers and `__memlab*` globals as dev roots. Default on;
+   * `MEMLAB_HARNESS_AS_APP=1` turns it off.
+   */
+  harness?: boolean;
 }
 
 export type DevRootCategory =
@@ -283,9 +302,26 @@ function rootLabel(name: string): string {
  * the Window/global object, plus any node whose own name marks it as a
  * devtools hook.
  */
-export function collectDevRoots(snapshot: IHeapSnapshot): DevRoots {
+export function collectDevRoots(
+  snapshot: IHeapSnapshot,
+  opts: DevRootOptions = {},
+): DevRoots {
   const byId = new Map<number, string>();
   const categoryById = new Map<number, DevRootCategory>();
+  const passThrough = new Set<number>();
+  const harness = opts.harness ?? harnessClassifyEnabled();
+  if (harness) {
+    // Harness wrappers: the wrapper's scope is harness memory, the function it
+    // wraps is not.
+    for (const w of harnessWrappers(snapshot).values()) {
+      byId.set(
+        w.fn.id,
+        `harness wrapper${w.fn.name !== '' ? ` ${rootLabel(w.fn.name)}` : ''} (${w.by === 'marker' ? 'marked __memlabHarness' : '{self, key, orig} shape'})`,
+      );
+      categoryById.set(w.fn.id, 'harness');
+      if (w.orig != null) passThrough.add(w.orig.id);
+    }
+  }
   const extraGlobals = extraDevGlobalNames();
   const extraNodeRe = extraDevNodePattern();
   snapshot.nodes.forEach(node => {
@@ -322,6 +358,15 @@ export function collectDevRoots(snapshot: IHeapSnapshot): DevRoots {
         ) {
           byId.set(edge.toNode.id, eName);
           categoryById.set(edge.toNode.id, 'devGlobal');
+        }
+        if (
+          harness &&
+          isHarnessGlobalName(eName) &&
+          edge.toNode.id > 3 &&
+          (edge.toNode.type === 'object' || edge.toNode.type === 'closure')
+        ) {
+          byId.set(edge.toNode.id, `${eName} (measurement harness state)`);
+          categoryById.set(edge.toNode.id, 'harness');
         }
         if (REACT_REFRESH_GLOBAL_EDGE_NAMES.has(eName) && edge.toNode.id > 3) {
           byId.set(
@@ -407,7 +452,21 @@ export function collectDevRoots(snapshot: IHeapSnapshot): DevRoots {
       categoryById.set(node.id, 'harness');
     }
   });
-  return {byId, categoryById};
+  for (const id of byId.keys()) passThrough.delete(id);
+  return {byId, categoryById, passThrough};
+}
+
+/**
+ * True when the snapshot has anything to subtract: a dev root, or a dev-only
+ * module. A minified build often has no dev ROOT at all while a devtools
+ * module still sits in the registry, and skipping the walk on "no roots"
+ * counted that module as app memory.
+ */
+export function hasDevSignal(
+  snapshot: IHeapSnapshot,
+  devRoots: DevRoots,
+): boolean {
+  return devRoots.byId.size > 0 || devModuleNodes(snapshot).size > 0;
 }
 
 /**
@@ -512,6 +571,14 @@ export function computeReachableWithoutDevRoots(
     reached[node.nodeIndex] = 1;
     if (!byId.has(node.id)) stack.push(node);
   });
+  // What a harness wrapper wraps is held by the app's own binding once the
+  // harness is gone.
+  for (const id of devRoots.passThrough ?? []) {
+    const node = snapshot.getNodeById(id);
+    if (node == null || reached[node.nodeIndex]) continue;
+    reached[node.nodeIndex] = 1;
+    stack.push(node);
+  }
   while (stack.length > 0) {
     const node = stack.pop() as IHeapNode;
     node.forEachReference((edge: IHeapEdge) => {
