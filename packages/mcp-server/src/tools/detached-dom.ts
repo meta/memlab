@@ -10,7 +10,8 @@
 
 import {moduleHeadOf, RAW_PATH_DESCRIPTION} from '../module-labels.js';
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
-import {ladderShape} from '../ladder-shape.js';
+import {ladderShape, settleVerdict, shapeWithSettle} from '../ladder-shape.js';
+import {snapshotExists} from '../snapshot-index.js';
 import {normalizeClassName} from '../snapshot-index.js';
 import {z} from 'zod';
 import {jsonFormatParam} from '../terse-output.js';
@@ -50,6 +51,7 @@ import {
   describeSegmentSelection,
   resolveLadderInputs,
   segmentArg,
+  settleRungForSegment,
 } from '../run-manifest.js';
 import {formatProductionPath} from '../dev-edges.js';
 import {getRegisteredTool} from '../tool-registry.js';
@@ -178,6 +180,7 @@ async function detachedLadder(args: {
   paths?: string[];
   segment?: number | 'all';
   limit: number;
+  includeSettle?: boolean;
 }): Promise<ReturnType<typeof toolResult>> {
   const inputs = resolveLadderInputs({
     run_dir: args.run_dir,
@@ -206,30 +209,27 @@ async function detachedLadder(args: {
   }> = [];
   const elementKeys = new Set<string>();
   const failures: string[] = [];
+  const countAt = (localPath: string) =>
+    withSnapshotAt(localPath, snap => {
+      const byClass = new Map<string, number>();
+      let total = 0;
+      let elements = 0;
+      snap.nodes.forEach(node => {
+        if (!isDetachedDOMNode(node)) return;
+        total++;
+        const key = truncateNodeName(node.name, node.type, node.self_size, 48);
+        if (isDetachedElementName(node.name)) {
+          elements++;
+          elementKeys.add(key);
+        }
+        byClass.set(key, (byClass.get(key) ?? 0) + 1);
+      });
+      return {total, elements, byClass};
+    });
   for (const [index, rung] of rungs.entries()) {
     armScanBudgetFor(scaledTimeoutMs(largestMB));
     try {
-      const counts = await withSnapshotAt(rung.localPath, snap => {
-        const byClass = new Map<string, number>();
-        let total = 0;
-        let elements = 0;
-        snap.nodes.forEach(node => {
-          if (!isDetachedDOMNode(node)) return;
-          total++;
-          const key = truncateNodeName(
-            node.name,
-            node.type,
-            node.self_size,
-            48,
-          );
-          if (isDetachedElementName(node.name)) {
-            elements++;
-            elementKeys.add(key);
-          }
-          byClass.set(key, (byClass.get(key) ?? 0) + 1);
-        });
-        return {total, elements, byClass};
-      });
+      const counts = await countAt(rung.localPath);
       totals.push(counts.total);
       read.push({index, ...counts});
     } catch (err) {
@@ -250,6 +250,44 @@ async function detachedLadder(args: {
   }
   const firstRead = read[0];
   const lastRead = read[read.length - 1];
+
+  // The settle rung (idle + forced GC after the last driven rung), from the
+  // same isolate as the segment read. Without it a population that was
+  // in-flight at the last driven rung reads as a STEP: one round showed
+  // 18 -> 1,239 -> 1,239 -> 1,239 detached nodes and held none of them at
+  // settle.
+  let settle: Awaited<ReturnType<typeof countAt>> | null = null;
+  let settleLabel: string | null = null;
+  let settleNote: string | null = null;
+  if (args.includeSettle !== false && inputs.manifest != null) {
+    const seg = settleRungForSegment(
+      inputs.manifest,
+      inputs.segment,
+      inputs.segmentCount,
+    );
+    settleNote = seg.note;
+    if (seg.path != null && !inputs.paths.includes(seg.path)) {
+      if (!snapshotExists(seg.path)) {
+        settleNote = `the settle rung named in run.json (${seg.path}) is missing, so no row is adjudicated.`;
+      } else {
+        try {
+          const {rungs: resolved, largestMB: settleMB} = resolveRungs([
+            seg.path,
+          ]);
+          if (resolved.length === 0) {
+            throw new Error('it did not resolve');
+          }
+          armScanBudgetFor(scaledTimeoutMs(settleMB));
+          settle = await countAt(resolved[0].localPath);
+          settleLabel = resolved[0].label.replace(/^.*\//, '');
+        } catch (err) {
+          settleNote = `the settle rung could not be read (${err instanceof Error ? err.message : String(err)}), so no row is adjudicated.`;
+        }
+      }
+    }
+  }
+  const verdictOf = (a: number, b: number, z: number | undefined) =>
+    settle == null ? null : settleVerdict(a, b, z ?? 0);
 
   const axis = inputs.cyclesPerRung;
   // The span is between the rungs actually READ, not the first and last rung
@@ -300,39 +338,88 @@ async function detachedLadder(args: {
   const segmentNote = describeSegmentSelection(inputs.segment, inputs.manifest);
   const lines: string[] = ['## Detached DOM across the ladder', ''];
   if (segmentNote != null) lines.push(segmentNote, '');
+  if (settleNote != null) lines.push(`> ⚠️ **Settle:** ${settleNote}`, '');
+  const settleCell = (pick: (r: NonNullable<typeof settle>) => number) =>
+    settle == null ? [] : [formatNumber(pick(settle))];
+  const elementVerdict = verdictOf(
+    firstRead.elements,
+    lastRead.elements,
+    settle?.elements,
+  );
+  const internalsVerdict = verdictOf(
+    internalsOf(firstRead),
+    internalsOf(lastRead),
+    settle != null ? settle.total - settle.elements : undefined,
+  );
+  const settleTail = (
+    verdict: ReturnType<typeof verdictOf>,
+    n: number | undefined,
+  ): string =>
+    settle == null || n == null
+      ? ''
+      : `, **${formatNumber(n)} at settle**${verdict != null ? ` → **${verdict}**` : ''}`;
   lines.push(
-    `_${rungs.length} rungs${axis != null ? `, cycle axis [${axis.join(', ')}] (${inputs.source === 'assumed-even' ? 'ASSUMED even — pass `run_dir` for the measured axis' : 'measured'})` : ', no cycle axis — pass `run_dir` for per-cycle rates'}._`,
+    `_${rungs.length} rungs${axis != null ? `, cycle axis [${axis.join(', ')}] (${inputs.source === 'assumed-even' ? 'ASSUMED even — pass `run_dir` for the measured axis' : 'measured'})` : ', no cycle axis — pass `run_dir` for per-cycle rates'}${settle != null ? `, then the settle rung \`${settleLabel}\` (idle + GC after the last driven rung)` : ''}._`,
     '',
     markdownTable(
-      ['Rung', ...rungs.map(r => r.label.replace(/^.*\//, ''))],
+      [
+        'Rung',
+        ...rungs.map(r => r.label.replace(/^.*\//, '')),
+        ...(settle != null ? [`${settleLabel} (settle)`] : []),
+      ],
       [
         [
           'Detached nodes',
           ...totals.map(v => (v == null ? '—' : formatNumber(v))),
+          ...settleCell(r => r.total),
         ],
         [
           'DOM elements',
           ...seriesOf(null, r => r.elements).map(v =>
             v == null ? '—' : formatNumber(v),
           ),
+          ...settleCell(r => r.elements),
         ],
         [
           'Blink internals',
           ...seriesOf(null, internalsOf).map(v =>
             v == null ? '—' : formatNumber(v),
           ),
+          ...settleCell(r => r.total - r.elements),
         ],
       ],
-      new Set(rungs.map((_, i) => i + 1)),
+      new Set(
+        rungs
+          .map((_, i) => i + 1)
+          .concat(settle != null ? [rungs.length + 1] : []),
+      ),
     ),
     '',
-    `**DOM elements: ${formatNumber(firstRead.elements)} → ${formatNumber(lastRead.elements)}** (${rate(firstRead.elements, lastRead.elements)}/cycle, shape **${ladderShape(
-      seriesOf(null, r => r.elements),
-      shapeAxis,
-    )}**)`,
-    `Blink internals: ${formatNumber(internalsOf(firstRead))} → ${formatNumber(internalsOf(lastRead))} (${rate(internalsOf(firstRead), internalsOf(lastRead))}/cycle, shape ${ladderShape(seriesOf(null, internalsOf), shapeAxis)}). These are the records attached to detached elements (\`blink::NodeRareData\`, SVG and CSS values, listener entries); they show the size of what is stranded, not how many nodes were.`,
+    `**DOM elements: ${formatNumber(firstRead.elements)} → ${formatNumber(lastRead.elements)}** (${rate(firstRead.elements, lastRead.elements)}/cycle, shape **${shapeWithSettle(
+      ladderShape(
+        seriesOf(null, r => r.elements),
+        shapeAxis,
+      ),
+      elementVerdict,
+    )}**${settleTail(elementVerdict, settle?.elements)})`,
+    `Blink internals: ${formatNumber(internalsOf(firstRead))} → ${formatNumber(internalsOf(lastRead))} (${rate(internalsOf(firstRead), internalsOf(lastRead))}/cycle, shape ${shapeWithSettle(ladderShape(seriesOf(null, internalsOf), shapeAxis), internalsVerdict)}${settle != null ? `, ${formatNumber(settle.total - settle.elements)} at settle${internalsVerdict != null ? ` → ${internalsVerdict}` : ''}` : ''}). These are the records attached to detached elements (\`blink::NodeRareData\`, SVG and CSS values, listener entries); they show the size of what is stranded, not how many nodes were.`,
     '',
   );
+  // The cross-check a reader needs before calling a detached ladder a leak,
+  // as one line the battery lifts into its headline.
+  if (settle != null && lastRead.elements > firstRead.elements) {
+    if (settle.elements <= firstRead.elements) {
+      lines.push(
+        `**DRAINED at settle — not a leak:** DOM elements grew ${formatNumber(firstRead.elements)} → ${formatNumber(lastRead.elements)} over the driven ladder, and the settle rung holds ${formatNumber(settle.elements)} (at or under the first rung). The growth was in-flight work (pending requests, retries, exit animations) that idle + GC released.`,
+        '',
+      );
+    } else if (elementVerdict === 'DRAINED') {
+      lines.push(
+        `**Mostly DRAINED at settle:** DOM elements grew ${formatNumber(firstRead.elements)} → ${formatNumber(lastRead.elements)} and the settle rung holds ${formatNumber(settle.elements)}; only the ${formatNumber(settle.elements - firstRead.elements)} above the first rung can be retention.`,
+        '',
+      );
+    }
+  }
   if (failures.length > 0) {
     lines.push(
       `_${failures.length} of ${rungs.length} rungs could not be read and are shown as \`—\`; the rate above spans the rungs that were. ${failures.join('; ')}._`,
@@ -341,26 +428,58 @@ async function detachedLadder(args: {
   }
 
   if (rows.length > 0) {
+    // Settle columns BEFORE the shape, so the shape stays the last cell: a
+    // digest lifts rows by it, and a drained row's shape no longer matches.
+    let heldRows = 0;
+    let drainedRows = 0;
+    const tableRows = rows.slice(0, args.limit).map(r => {
+      const z = settle?.byClass.get(r.name) ?? 0;
+      const verdict = verdictOf(r.a, r.b, z);
+      if (verdict === 'HELD') heldRows++;
+      if (verdict === 'DRAINED') drainedRows++;
+      return [
+        r.name,
+        elementKeys.has(r.name) ? 'element' : 'internal',
+        formatNumber(r.a),
+        formatNumber(r.b),
+        ...(settle != null ? [formatNumber(z)] : []),
+        formatNumber(r.b - r.a),
+        rate(r.a, r.b),
+        ...(settle != null ? [verdict ?? '—'] : []),
+        shapeWithSettle(ladderShape(seriesOf(r.name), shapeAxis), verdict),
+      ];
+    });
     lines.push(
       '### What changed, by element',
       '',
       markdownTable(
-        ['Element', 'Kind', 'First', 'Last', 'Δ', 'Δ/cycle', 'Shape'],
-        rows
-          .slice(0, args.limit)
-          .map(r => [
-            r.name,
-            elementKeys.has(r.name) ? 'element' : 'internal',
-            formatNumber(r.a),
-            formatNumber(r.b),
-            formatNumber(r.b - r.a),
-            rate(r.a, r.b),
-            ladderShape(seriesOf(r.name), shapeAxis),
-          ]),
-        new Set([2, 3, 4, 5]),
+        [
+          'Element',
+          'Kind',
+          'First',
+          'Last',
+          ...(settle != null ? ['Settle'] : []),
+          'Δ',
+          'Δ/cycle',
+          ...(settle != null ? ['At settle'] : []),
+          'Shape',
+        ],
+        tableRows,
+        new Set(settle != null ? [2, 3, 4, 5, 6] : [2, 3, 4, 5]),
       ),
       '',
     );
+    if (settle != null) {
+      lines.push(
+        `_**At settle**: \`HELD\` = more than a tenth of the row's growth was still there after idle + GC (retention, or a slow drain); \`DRAINED\` = it fell back (in-flight work, not a leak). ${formatNumber(heldRows)} HELD / ${formatNumber(drainedRows)} DRAINED of the rows shown. A drained row's shape reads \`DRAINS at settle\`, never a growth shape._`,
+        '',
+      );
+    } else if (inputs.manifest == null) {
+      lines.push(
+        '_No settle rung read: pass `run_dir` (not `paths`) for a round that captured one, and each row gets a HELD/DRAINED verdict._',
+        '',
+      );
+    }
     if (rows.length > args.limit) {
       lines.push(
         `_Showing ${args.limit} of ${rows.length} changed element types, DOM elements first, then largest absolute change — raise \`limit\` for the rest._`,
@@ -760,7 +879,7 @@ export function registerDetachedDom(server: McpServer): void {
     'Find detached DOM elements still retained in memory. These are common sources of memory leaks — DOM nodes removed from the document but kept alive by JavaScript references. Supports count-only and ids-only modes for large result sets. Use group_by to aggregate by dominator (accountable owner), element tag, retainer pattern, or data-testid. ' +
       'Prefer group_by: "dominator" when you intend to act on the result: it groups by the nearest non-detached DOMINATOR, so releasing the owner provably frees the whole group; owners of one class (a scope by its closures) and module share a row, marked ×N. The other groupings key on a shortest retainer path, which need not dominate the nodes — they report an "Owners" column (distinct accountable dominators) so a group split across many owners is not mistaken for a single fix. ' +
       'Reports a pinned-vs-GC-eligible split: detached nodes with a retainer path to a GC root are actual leaks, while nodes with no retainer path found are typically GC-eligible (transient / weak-only) and should be excluded from leak totals — set only_with_retainer_path to list/aggregate just the pinned ones. ' +
-      'Pass `run_dir` (or `paths`) for a LADDER: the detached population per rung with a per-cycle rate and the per-element breakdown of what grew. A single census is a working-set number; the rate is what makes it a leak. ' +
+      "Pass `run_dir` (or `paths`) for a LADDER: the detached population per rung with a per-cycle rate and the per-element breakdown of what grew. A single census is a working-set number; the rate is what makes it a leak. With `run_dir`, the round's settle rung is read too and every grown row is marked HELD or DRAINED at settle. " +
       '⚠ Full-heap scan — slow on very large heaps (millions of nodes); use count-only / ids-only modes and group_by to bound output.',
     {
       output_mode: z
@@ -808,6 +927,13 @@ export function registerDetachedDom(server: McpServer): void {
           'Ordered snapshot paths (oldest first), as an alternative to `run_dir`. Ignored when `run_dir` is given.',
         ),
       segment: segmentArg(),
+      include_settle: z
+        .boolean()
+        .optional()
+        .default(true)
+        .describe(
+          "Ladder mode with `run_dir`: when the round captured a settle rung (idle + forced GC after the last driven rung), add it as a final column and give every grown row a verdict: `HELD` (more than a tenth of its growth survived) or `DRAINED` (in-flight work, not a leak). A drained row's shape reads `DRAINS at settle`, never STEP or LINEAR. Costs one extra rung load; set false to skip it.",
+        ),
       only_with_retainer_path: z
         .boolean()
         .optional()
@@ -841,6 +967,7 @@ export function registerDetachedDom(server: McpServer): void {
       run_dir,
       paths,
       segment,
+      include_settle,
       baseline,
       island_doors,
       raw_paths,
@@ -854,7 +981,13 @@ export function registerDetachedDom(server: McpServer): void {
           (paths != null && paths.length > 0) ||
           (run_dir != null && run_dir !== '')
         ) {
-          return await detachedLadder({run_dir, paths, segment, limit});
+          return await detachedLadder({
+            run_dir,
+            paths,
+            segment,
+            limit,
+            includeSettle: include_settle,
+          });
         }
         const env = getSnapshotEnv();
         if (env === 'node') {

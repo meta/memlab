@@ -12,8 +12,15 @@ import type {IHeapNode} from '@memlab/core';
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {z} from 'zod';
 import {getSnapshot} from '../heap-state.js';
-import {withSnapshotAt} from '../snapshot-borrow.js';
-import {loadRunManifest} from '../run-manifest.js';
+import {resolveRungs, withSnapshotAt} from '../snapshot-borrow.js';
+import {
+  loadRunManifest,
+  settleRungForSegment,
+  type LadderSegment,
+  type RunManifest,
+} from '../run-manifest.js';
+import {snapshotExists} from '../snapshot-index.js';
+import {settleVerdict, type SettleVerdict} from '../ladder-shape.js';
 import {
   isPendingPromise,
   pendingPromises,
@@ -73,24 +80,24 @@ async function creatorLadder(
   axisIn: number[] | null,
   top: number,
   title: string,
+  settle: Settle = NO_SETTLE,
 ): Promise<string[]> {
   if (rungPaths.length < 2) return [title, '', 'Need at least two rungs.'];
   const perRung: Array<Map<string, {promises: number; reactions: number}>> = [];
-  for (const p of rungPaths) {
-    perRung.push(
-      await withSnapshotAt(p, snap => {
-        const m = new Map<string, {promises: number; reactions: number}>();
-        for (const {node, reactions} of pendingPromises(snap)) {
-          const c = creatorOf(snap, node);
-          const row = m.get(c) ?? {promises: 0, reactions: 0};
-          row.promises++;
-          row.reactions += reactions;
-          m.set(c, row);
-        }
-        return m;
-      }),
-    );
-  }
+  const byCreator = (p: string) =>
+    withSnapshotAt(p, snap => {
+      const m = new Map<string, {promises: number; reactions: number}>();
+      for (const {node, reactions} of pendingPromises(snap)) {
+        const c = creatorOf(snap, node);
+        const row = m.get(c) ?? {promises: 0, reactions: 0};
+        row.promises++;
+        row.reactions += reactions;
+        m.set(c, row);
+      }
+      return m;
+    });
+  for (const p of rungPaths) perRung.push(await byCreator(p));
+  const atSettle = settle.path != null ? await byCreator(settle.path) : null;
   const axis =
     axisIn != null && axisIn.length === rungPaths.length ? axisIn : null;
   const xs = axis ?? rungPaths.map((_, i) => i);
@@ -101,40 +108,65 @@ async function creatorLadder(
     .slice(0, top)
     .map(([c]) => c);
   let growing = 0;
+  let drainedGrowers = 0;
   const rows = creators.map(c => {
     const series = perRung.map(m => m.get(c)?.reactions ?? 0);
     const slope = linearFit(xs, series).slope;
-    if (slope > 0) growing++;
+    const settled = atSettle != null ? (atSettle.get(c)?.reactions ?? 0) : null;
+    const verdict = settleVerdict(
+      series[0],
+      series[series.length - 1],
+      settled,
+    );
+    if (slope > 0) {
+      if (verdict === 'DRAINED') drainedGrowers++;
+      else growing++;
+    }
     return [
       c,
       ...series.map(formatNumber),
+      ...(atSettle != null ? [formatNumber(settled ?? 0)] : []),
       `${slope >= 0 ? '+' : ''}${slope.toFixed(3)}`,
+      ...(atSettle != null ? [verdict ?? '—'] : []),
       formatNumber(last.get(c)?.promises ?? 0),
     ];
   });
+  const n = rungPaths.length;
   return [
     title,
     '',
+    ...settleNoteLines(settle),
     markdownTable(
       [
         'First handler (creator)',
         ...rungPaths.map((p, i) =>
           axis != null ? `c${xs[i]}` : p.replace(/^.*\//, ''),
         ),
+        ...(atSettle != null ? ['settle'] : []),
         `Δ reactions/${unit}`,
+        ...(atSettle != null ? ['At settle'] : []),
         'Promises (last rung)',
       ],
       rows,
       new Set(
-        rungPaths
-          .map((_, i) => i + 1)
-          .concat([rungPaths.length + 1, rungPaths.length + 2]),
+        atSettle != null
+          ? rungPaths.map((_, i) => i + 1).concat([n + 1, n + 2, n + 4])
+          : rungPaths.map((_, i) => i + 1).concat([n + 1, n + 2]),
       ),
     ),
     '',
     growing > 0
-      ? `**${growing} creator(s) gain reactions every ${unit}.** Each row sums every pending promise whose first \`.then\` handler is that function; a never-settling promise that each interaction attaches to grows like this.`
-      : '_No creator gains reactions across the ladder._',
+      ? `**${growing} creator(s) gain reactions every ${unit}${atSettle != null ? ' and HOLD them at settle' : ''}.** Each row sums every pending promise whose first \`.then\` handler is that function; a never-settling promise that each interaction attaches to grows like this.`
+      : '_No creator gains reactions across the ladder' +
+        (drainedGrowers > 0 ? ' and keeps them at settle' : '') +
+        '._',
+    ...(drainedGrowers > 0
+      ? [
+          '',
+          `**${drainedGrowers} creator(s) gained reactions while driven but DRAINED at settle** — in-flight work (requests, retries) that resolved once the app went idle, not a leak.`,
+        ]
+      : []),
+    ...(atSettle != null ? ['', VERDICT_NOTE] : []),
   ];
 }
 
@@ -149,11 +181,58 @@ function matchableOwner(owner: string): boolean {
   return owner !== '(no retainer path)' && owner !== '(root)';
 }
 
+/**
+ * The settle rung a ladder (or one segment of it) is read against: a local
+ * path, or why there is none. A ladder that stops at its last driven rung
+ * reads in-flight work as a pin: one round showed 32 -> 2,201 -> 2,201 ->
+ * 2,201 pending promises, and the settle rung held 25.
+ */
+type Settle = {path: string | null; label: string | null; note: string | null};
+
+export function settleFor(
+  manifest: RunManifest,
+  segment: LadderSegment | null,
+  segmentCount: number,
+): Settle {
+  const seg = settleRungForSegment(manifest, segment, segmentCount);
+  if (seg.path == null) return {path: null, label: null, note: seg.note};
+  if (!snapshotExists(seg.path)) {
+    return {
+      path: null,
+      label: null,
+      note: `the settle rung named in run.json (${seg.path}) is missing, so no row is adjudicated.`,
+    };
+  }
+  // Through `resolveRungs`: a compressed settle rung only resolves there.
+  const {rungs} = resolveRungs([seg.path]);
+  if (rungs.length === 0) {
+    return {
+      path: null,
+      label: null,
+      note: `the settle rung ${seg.path} did not resolve, so no row is adjudicated.`,
+    };
+  }
+  return {
+    path: rungs[0].localPath,
+    label: rungs[0].label.replace(/^.*\//, ''),
+    note: null,
+  };
+}
+
+const NO_SETTLE: Settle = {path: null, label: null, note: null};
+
+function settleNoteLines(settle: Settle): string[] {
+  return settle.note != null ? [`> ⚠️ **Settle:** ${settle.note}`, ''] : [];
+}
+
+const VERDICT_NOTE =
+  '_**At settle**: `HELD` = more than a tenth of the growth was still pending after idle + GC; `DRAINED` = it settled (in-flight work, not a leak). Only a HELD grower is a leak candidate._';
+
 export function registerPendingPromises(server: McpServer): void {
   server.tool(
     'memlab_pending_promises',
     'Unsettled Promises ranked by REACTION-CHAIN length, with retained size, the native (Blink task-attribution / soft-navigation) memory their reactions keep alive, and the production owner path. One promise that never settles keeps every `.then` callback attached to it, so the leak is a long chain on ONE promise — invisible to a count of unsettled promises. ' +
-      'With `run_dir` (or `paths`) it takes the top promises on the last rung and reads each one at every rung, by node id or else by owner path: "+N reactions/cycle on one promise" is a promise that never settles while every interaction attaches to it. Without either it ranks the loaded snapshot.',
+      'With `run_dir` (or `paths`) it takes the top promises on the last rung and reads each one at every rung, by node id or else by owner path: "+N reactions/cycle on one promise" is a promise that never settles while every interaction attaches to it. With `run_dir`, the round\'s settle rung is read too and each grower is marked HELD or DRAINED at settle. Without either it ranks the loaded snapshot.',
     {
       run_dir: z
         .string()
@@ -179,8 +258,15 @@ export function registerPendingPromises(server: McpServer): void {
         .describe(
           'With `run_dir` / `paths`: "promise" (default) tracks the top promises by id or owner path; "creator" sums every pending promise\'s reactions per first `.then` handler (function and module), which is stable across rungs and isolates.',
         ),
+      include_settle: z
+        .boolean()
+        .optional()
+        .default(true)
+        .describe(
+          'With `run_dir`: when the round captured a settle rung (idle + forced GC after the last driven rung), add it as a final column and mark every grown row `HELD` (still pending after idle) or `DRAINED` (it settled: in-flight work, not a leak). A split run reads each segment against its own settle rung. Costs one extra rung load; set false to skip it.',
+        ),
     },
-    async ({run_dir, paths, top, group_by}) => {
+    async ({run_dir, paths, top, group_by, include_settle}) => {
       try {
         if (run_dir == null && (paths == null || paths.length === 0)) {
           const snapshot = getSnapshot();
@@ -223,12 +309,17 @@ export function registerPendingPromises(server: McpServer): void {
           paths: string[];
           axis: number[];
           title: string;
+          settle: Settle;
         }> | null = null;
+        let settle: Settle = NO_SETTLE;
         if (run_dir != null) {
           const manifest = loadRunManifest(run_dir);
           rungPaths = manifest.paths;
           axis = manifest.cyclesPerRung;
           const segs = ladderSegments(manifest);
+          if (include_settle !== false && segs.length <= 1) {
+            settle = settleFor(manifest, null, 1);
+          }
           // A reload splits the run into isolates (an A/B round's arms): each
           // is tracked on its own, over its own cycles.
           if (segs.length > 1) {
@@ -249,6 +340,10 @@ export function registerPendingPromises(server: McpServer): void {
                 paths: seg.paths,
                 axis: seg.cyclesPerRung,
                 title: `### Segment ${seg.index}${arm != null ? ` (${arm.name.toUpperCase()} arm)` : ''}: rungs ${seg.firstRung}-${seg.lastRung}`,
+                settle:
+                  include_settle !== false
+                    ? settleFor(manifest, seg, segs.length)
+                    : NO_SETTLE,
               };
             });
           }
@@ -266,7 +361,10 @@ export function registerPendingPromises(server: McpServer): void {
             '_The page reloaded mid-run, so each segment is a different V8 isolate and is read on its own._',
           ];
           for (const seg of segments) {
-            out.push('', ...(await run(seg.paths, seg.axis, top, seg.title)));
+            out.push(
+              '',
+              ...(await run(seg.paths, seg.axis, top, seg.title, seg.settle)),
+            );
           }
           return toolResult(out.join('\n'));
         }
@@ -277,6 +375,7 @@ export function registerPendingPromises(server: McpServer): void {
               axis,
               top,
               `## Unsettled promises across ${rungPaths.length} rungs`,
+              settle,
             )
           ).join('\n'),
         );
@@ -292,6 +391,7 @@ async function promiseLadder(
   axisIn: number[] | null,
   top: number,
   title: string,
+  settle: Settle = NO_SETTLE,
 ): Promise<string[]> {
   let axis = axisIn;
   if (rungPaths.length < 2) {
@@ -331,8 +431,8 @@ async function promiseLadder(
   }
   const perRung: Array<Array<Cell>> = [];
   const pendingTotals: number[] = [];
-  for (const p of rungPaths.slice(0, -1)) {
-    const {counts, total} = await withSnapshotAt(p, snap => {
+  const lookupAt = (p: string) =>
+    withSnapshotAt(p, snap => {
       // By id first: no walk. A promise that exists but has settled
       // reads 0, not "absent".
       const out: Array<Cell> = tracked.map(t => {
@@ -377,11 +477,16 @@ async function promiseLadder(
       });
       return {counts: out, total: n};
     });
+  for (const p of rungPaths.slice(0, -1)) {
+    const {counts, total} = await lookupAt(p);
     perRung.push(counts);
     pendingTotals.push(total);
   }
   perRung.push(lastCounts);
   pendingTotals.push(lastTotal);
+  // The settle rung is read like any other rung (by id, then owner path) but
+  // stays out of the rate: it is a verdict on the growth, not a point on it.
+  const atSettle = settle.path != null ? await lookupAt(settle.path) : null;
   // An axis that does not match the rungs is dropped, so the rate is
   // labeled per rung rather than mislabeled per cycle.
   if (axis != null && axis.length !== rungPaths.length) axis = null;
@@ -389,7 +494,14 @@ async function promiseLadder(
   const unit = axis != null ? 'cycle' : 'rung';
   // Raw slopes, so the "growing" count does not re-read a rounded cell.
   const slopes: Array<number | null> = [];
+  const verdicts: Array<SettleVerdict | null> = [];
   let atCap = 0;
+  const cellText = (c: Cell): string =>
+    c == null
+      ? '—'
+      : c === AMBIGUOUS
+        ? '?'
+        : `${c.capped ? '≥' : ''}${formatNumber(c.count)}${c.byOwner === true ? '*' : ''}`;
   const rows = tracked.map((t, ti) => {
     const cells = perRung.map(r => r[ti]);
     const chains = cells.map(c => (c === AMBIGUOUS ? null : c));
@@ -410,39 +522,79 @@ async function promiseLadder(
     // Its growth is unknown, so it is reported apart from the growers.
     if (capped) atCap++;
     slopes.push(capped ? null : slope);
+    // Absent at settle = settled and collected (0 reactions); an ambiguous
+    // cell has no verdict. Absent at the first rung = not created yet.
+    const settleCell = atSettle?.counts[ti];
+    const verdict =
+      atSettle == null || settleCell === AMBIGUOUS
+        ? null
+        : settleVerdict(
+            series[0] ?? 0,
+            series[series.length - 1],
+            settleCell?.count ?? 0,
+          );
+    verdicts.push(verdict);
     return [
       `@${t.id}`,
-      ...cells.map(c =>
-        c == null
-          ? '—'
-          : c === AMBIGUOUS
-            ? '?'
-            : `${c.capped ? '≥' : ''}${formatNumber(c.count)}${c.byOwner === true ? '*' : ''}`,
-      ),
+      ...cells.map(cellText),
+      ...(atSettle != null ? [cellText(settleCell ?? null)] : []),
       capped
         ? '? (at cap)'
         : slope == null
           ? '—'
           : `${slope >= 0 ? '+' : ''}${slope.toFixed(3)}`,
+      ...(atSettle != null ? [verdict ?? '—'] : []),
       formatBytes(t.retained),
       t.native,
       t.creator,
       t.owner,
     ];
   });
-  const growing = slopes.filter(s => s != null && s > 0).length;
+  const isGrower = (i: number) => {
+    const sl = slopes[i];
+    return sl != null && sl > 0;
+  };
+  const growing = slopes.filter(
+    (_, i) => isGrower(i) && verdicts[i] !== 'DRAINED',
+  ).length;
+  const drainedGrowers = slopes.filter(
+    (_, i) => isGrower(i) && verdicts[i] === 'DRAINED',
+  ).length;
+  const firstTotal = pendingTotals[0];
+  const totalVerdict =
+    atSettle != null
+      ? settleVerdict(firstTotal, lastTotal, atSettle.total)
+      : null;
+  const totalsLine =
+    `Pending promises per rung: ${pendingTotals.map(formatNumber).join(' → ')}` +
+    (atSettle != null
+      ? ` → **${formatNumber(atSettle.total)} at settle** (\`${settle.label}\`)${totalVerdict != null ? ` → **${totalVerdict}**` : ''}`
+      : '') +
+    '.';
+  const drainedLine =
+    atSettle != null && lastTotal > firstTotal
+      ? atSettle.total <= firstTotal
+        ? `**DRAINED at settle — not a leak:** pending promises grew ${formatNumber(firstTotal)} → ${formatNumber(lastTotal)} over the driven ladder and the settle rung holds ${formatNumber(atSettle.total)} (at or under the first rung). They were in-flight work that resolved once the app went idle.`
+        : totalVerdict === 'DRAINED'
+          ? `**Mostly DRAINED at settle:** pending promises grew ${formatNumber(firstTotal)} → ${formatNumber(lastTotal)} and the settle rung holds ${formatNumber(atSettle.total)}; only the ${formatNumber(atSettle.total - firstTotal)} above the first rung can be retention.`
+          : null
+      : null;
   return [
     title,
     '',
-    `Pending promises per rung: ${pendingTotals.map(formatNumber).join(' → ')}.`,
+    ...settleNoteLines(settle),
+    totalsLine,
     '',
+    ...(drainedLine != null ? [drainedLine, ''] : []),
     markdownTable(
       [
         'Promise',
         ...rungPaths.map((p, i) =>
           axis != null ? `c${xs[i]}` : p.replace(/^.*\//, ''),
         ),
+        ...(atSettle != null ? ['settle'] : []),
         `Δ reactions/${unit}`,
+        ...(atSettle != null ? ['At settle'] : []),
         'Retained',
         'Native via reactions (last rung)',
         'First handler',
@@ -452,8 +604,17 @@ async function promiseLadder(
     ),
     '',
     growing > 0
-      ? `**${growing} promise(s) gain reactions every ${unit}.** A promise that never settles while each interaction attaches a \`.then\` grows exactly like this; find what should resolve or reject it (a load that can fail without rejecting, a missing timeout).`
-      : '_No tracked promise gains reactions across the ladder._',
+      ? `**${growing} promise(s) gain reactions every ${unit}${atSettle != null ? ' and HOLD them at settle' : ''}.** A promise that never settles while each interaction attaches a \`.then\` grows exactly like this; find what should resolve or reject it (a load that can fail without rejecting, a missing timeout).`
+      : '_No tracked promise gains reactions across the ladder' +
+        (drainedGrowers > 0 ? ' and keeps them at settle' : '') +
+        '._',
+    ...(drainedGrowers > 0
+      ? [
+          '',
+          `**${drainedGrowers} promise(s) gained reactions while driven but DRAINED at settle** — in-flight work that settled once the app went idle, not a leak.`,
+        ]
+      : []),
+    ...(atSettle != null ? ['', VERDICT_NOTE] : []),
     ...(atCap > 0
       ? [
           '',

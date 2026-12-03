@@ -69,7 +69,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_pending_promises',
-        'Unsettled Promises ranked by reaction-chain length, tracked across a ladder by id or owner path — one never-settling promise gaining `.then`s per cycle — with the Blink task-attribution / soft-navigation memory each reaction keeps alive.',
+        'Unsettled Promises ranked by reaction-chain length, tracked across a ladder by id or owner path — one never-settling promise gaining `.then`s per cycle — with the Blink task-attribution / soft-navigation memory each reaction keeps alive. With `run_dir`, the settle rung is a final column and each grower reads HELD or DRAINED.',
       ],
       [
         'memlab_sweep',
@@ -569,7 +569,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_detached_dom',
-        'Detached nodes, with a pinned-vs-GC-eligible split; `group_by:"dominator"` groups by what a fix would actually free (and lists every reference into a top group of 1,000+ nodes), and `baseline` adds each group\'s count at an earlier rung and sorts by the change. On a minified build the top owner\'s path starts at the holding module; `raw_paths: true` keeps the registry hops. Over a ladder (`run_dir`), DOM elements and Blink internals are counted on separate lines.',
+        'Detached nodes, with a pinned-vs-GC-eligible split; `group_by:"dominator"` groups by what a fix would actually free (and lists every reference into a top group of 1,000+ nodes), and `baseline` adds each group\'s count at an earlier rung and sorts by the change. On a minified build the top owner\'s path starts at the holding module; `raw_paths: true` keeps the registry hops. Over a ladder (`run_dir`), DOM elements and Blink internals are counted on separate lines, and the settle rung is a final column with a HELD / DRAINED verdict per row; a drained row never reads as a STEP or LINEAR leak.',
       ],
       [
         'memlab_observer_census',

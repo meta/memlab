@@ -21,7 +21,13 @@ A ladder can be given in three ways:
 - **`run_dir`:** a directory whose `run.json` lists the rungs, the cycles
   driven at each one, and optionally a *settle* rung, taken after the page was
   idle and garbage-collected. The settle rung is what tells a leak apart from
-  work that is still in progress.
+  work that is still in progress. `memlab_leak_report`, `memlab_settle_check`,
+  `memlab_detached_dom` and `memlab_pending_promises` read it by default
+  (`include_settle: false` skips it): it is a final column, and every row that
+  grew reads `HELD` (more than a tenth of its growth is still there) or
+  `DRAINED` (it went away, so it was work in flight, not a leak). A drained row
+  never reads as a `STEP` or `LINEAR` leak, and when a detached-DOM ladder's
+  whole growth is gone at settle the analysis battery says so above its digest.
 - **`ladder:<name>`:** a name registered once with `memlab_ladder`.
 
 With `run_dir`, `rungs` picks rungs without guessing file names (which carry

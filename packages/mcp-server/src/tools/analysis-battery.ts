@@ -625,6 +625,31 @@ function buildPlan(
 }
 
 /**
+ * The settle cross-check for the battery headline: a detached-DOM ladder whose
+ * growth was gone at the settle rung. A STEP in that table read as a permanent
+ * pin on one round (18 -> 1,239 -> 1,239 -> 1,239 detached nodes) while the
+ * settle rung held none of it, and the alarming table won over the settle
+ * verdict printed by another tool. Lifted from every detached-DOM output
+ * (the ladder stem, or one per A/B arm).
+ */
+export function settleDrainHeadlines(
+  perToolText: ReadonlyMap<string, string>,
+): string[] {
+  const out: string[] = [];
+  for (const [key, text] of perToolText) {
+    if (!key.startsWith('memlab_detached_dom')) continue;
+    const m = /^\*\*DRAINED at settle — not a leak:\*\*.*$/m.exec(text);
+    if (m == null) continue;
+    const line = m[0].replace(
+      /^\*\*DRAINED at settle — not a leak:\*\*/,
+      '**Detached DOM: DRAINED at settle — not a leak.**',
+    );
+    if (!out.includes(line)) out.push(line);
+  }
+  return out;
+}
+
+/**
  * The output file stem for each step of a plan. A tool that runs twice (the
  * ladder pass and the single-snapshot pass of `memlab_detached_dom`, or of
  * `memlab_event_registry` in the deep profile) used to write both runs to
@@ -2156,6 +2181,7 @@ export function registerAnalysisBattery(server: McpServer): void {
                   '',
                 ]
               : []),
+            ...settleDrainHeadlines(perToolText).flatMap(l => [l, '']),
             ...(appDeltaLine != null
               ? [
                   appDeltaLine +

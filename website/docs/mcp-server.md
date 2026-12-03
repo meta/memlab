@@ -23,8 +23,9 @@ The assistant picks the tools, runs them, and explains what it finds.
 - **What is this heap made of?** How much is your app's data, how much is
   bundle source, and how much is the JavaScript engine itself.
 - **Is anything growing, and is it a leak?** Given a series of snapshots
-  taken while an interaction repeats, which objects grow every time, and
-  whether the growth stops or keeps going.
+  taken while an interaction repeats, which objects grow every time, whether
+  the growth stops or keeps going, and whether it is still there once the app
+  has gone idle.
 - **Why is this object still in memory?** The chain of references that keeps
   it alive, and which reference to break.
 - **Is the number real?** Whether memory is held only by DevTools, a browser

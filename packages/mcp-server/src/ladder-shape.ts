@@ -102,3 +102,47 @@ export function ladderShape(
   if (monotonic && late > 0 && early <= 0.1 * late) return 'ONSET';
   return 'NOISY';
 }
+
+/**
+ * What the settle rung (idle + forced GC after the last driven rung) says
+ * about one grower: `HELD` when more than a tenth of its growth survived,
+ * `DRAINED` when it fell back to (or under) a tenth of it. Null when the row
+ * did not grow, or there is no settle reading.
+ *
+ * The same 10% bar as `memlab_leak_report` and `memlab_shape_census_diff`, so
+ * the tools agree on what drained. A ladder that stops at its last driven
+ * rung cannot tell in-flight work from retention: one round read
+ * 18 -> 1,239 -> 1,239 -> 1,239 detached nodes as a STEP, and the settle rung
+ * held none of the growth.
+ */
+export type SettleVerdict = 'HELD' | 'DRAINED';
+
+export const SETTLE_DRAIN_THRESHOLD = 0.1;
+
+export function settleVerdict(
+  first: number | null,
+  last: number | null,
+  settle: number | null,
+): SettleVerdict | null {
+  if (first == null || last == null || settle == null) return null;
+  const grew = last - first;
+  if (grew <= 0) return null;
+  const kept = (settle - first) / grew;
+  return kept <= SETTLE_DRAIN_THRESHOLD ? 'DRAINED' : 'HELD';
+}
+
+/**
+ * The shape cell for a row read against its settle rung. A growth shape that
+ * drained at settle is not a leak shape, so it is never printed bare: the cell
+ * reads `DRAINS at settle (driven: STEP)`, and a digest that lifts rows by
+ * their shape word does not lift it.
+ */
+export function shapeWithSettle(
+  shape: LadderShape,
+  verdict: SettleVerdict | null,
+): string {
+  if (verdict !== 'DRAINED' || shape === 'FLAT' || shape === 'DRAINS') {
+    return shape;
+  }
+  return `DRAINS at settle (driven: ${shape})`;
+}

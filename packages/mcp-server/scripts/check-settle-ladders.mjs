@@ -1,0 +1,243 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+/**
+ * Unit tests for the settle rung in the ladder modes of `memlab_detached_dom`
+ * and `memlab_pending_promises` (ladder-shape.ts `settleVerdict` /
+ * `shapeWithSettle`, analysis-battery.ts `settleDrainHeadlines`): growth that
+ * is gone at the settle rung reads DRAINED, never as a STEP leak.
+ *
+ *   npm run build-pkg && npm run test-units
+ *
+ * Runs against the BUILT dist/. The rungs are real heap snapshots of this
+ * process, written with a population that grows, holds, then drains.
+ */
+import './test-isolation.mjs';
+import assert from 'assert/strict';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import {test} from 'node:test';
+import {fileURLToPath, pathToFileURL} from 'url';
+import v8 from 'v8';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const dist = path.join(here, '..', 'dist');
+if (!fs.existsSync(path.join(dist, 'ladder-shape.js'))) {
+  console.error(
+    'check-settle-ladders: dist/ladder-shape.js is missing; build first.',
+  );
+  process.exit(1);
+}
+const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
+const {settleVerdict, shapeWithSettle} = await load('ladder-shape.js');
+const {registerDetachedDom} = await load('tools/detached-dom.js');
+const {registerPendingPromises} = await load('tools/pending-promises.js');
+const {settleDrainHeadlines} = await load('tools/analysis-battery.js');
+
+const core = (await import('@memlab/core')).default;
+core.config.errorHandling = core.ErrorHandling.Throw;
+
+function handlerOf(register) {
+  let handler;
+  register({
+    tool: (_name, _description, _schema, cb) => {
+      handler = cb;
+    },
+  });
+  return handler;
+}
+
+const textOf = r => r.content.map(c => c.text ?? '').join('\n');
+
+// Constructor names a heap snapshot reports as detached DOM. A function under
+// a string-literal key keeps that name; a class bound to a const does not.
+const DetachedDiv = {'Detached HTMLDivElement': function () {}}[
+  'Detached HTMLDivElement'
+];
+const DetachedSpan = {'Detached HTMLSpanElement': function () {}}[
+  'Detached HTMLSpanElement'
+];
+
+/**
+ * A round of 4 driven rungs plus a settle rung. Divs and pending promises
+ * jump at the first rung and stay (a STEP) until settle, where they are gone;
+ * spans grow every rung and survive settle.
+ */
+function writeRound({withHeldSpans}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'settle-ladders-'));
+  fs.mkdirSync(path.join(dir, 'snapshots'));
+  const plan = [
+    {name: 'rung_00_c0', divs: 2, spans: 0, promises: 1},
+    {name: 'rung_01_c10', divs: 60, spans: 10, promises: 40},
+    {name: 'rung_02_c20', divs: 60, spans: 20, promises: 40},
+    {name: 'rung_03_c30', divs: 60, spans: 30, promises: 40},
+    {name: 'rung_99_settle', divs: 2, spans: 30, promises: 1},
+  ];
+  const files = [];
+  for (const p of plan) {
+    if (!withHeldSpans) p.spans = 0;
+    globalThis.__settleFixture = {
+      divs: Array.from({length: p.divs}, () => new DetachedDiv()),
+      spans: Array.from({length: p.spans}, () => new DetachedSpan()),
+      promises: Array.from({length: p.promises}, () => {
+        const pending = new Promise(() => {});
+        pending.then(() => 1);
+        return pending;
+      }),
+    };
+    files.push(
+      v8.writeHeapSnapshot(
+        path.join(dir, 'snapshots', `${p.name}.heapsnapshot`),
+      ),
+    );
+  }
+  delete globalThis.__settleFixture;
+  const run = {
+    rungs: files.slice(0, 4).map((f, i) => ({
+      index: i,
+      path: f,
+      cycles: i * 10,
+    })),
+    settle_rung: {path: files[4], after_rung_index: 3},
+  };
+  fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify(run));
+  return dir;
+}
+
+test('settleVerdict uses the 10% drain bar and needs growth', () => {
+  assert.equal(settleVerdict(18, 1239, 0), 'DRAINED');
+  assert.equal(settleVerdict(18, 1239, 120), 'DRAINED');
+  assert.equal(settleVerdict(18, 1239, 200), 'HELD');
+  assert.equal(settleVerdict(18, 1239, 1239), 'HELD');
+  assert.equal(settleVerdict(18, 18, 0), null);
+  assert.equal(settleVerdict(18, 1239, null), null);
+});
+
+test('a drained growth shape is never printed bare', () => {
+  assert.equal(
+    shapeWithSettle('STEP', 'DRAINED'),
+    'DRAINS at settle (driven: STEP)',
+  );
+  assert.equal(shapeWithSettle('LINEAR', 'HELD'), 'LINEAR');
+  assert.equal(shapeWithSettle('STEP', null), 'STEP');
+  assert.equal(shapeWithSettle('FLAT', 'DRAINED'), 'FLAT');
+});
+
+const dir = writeRound({withHeldSpans: true});
+const drainedDir = writeRound({withHeldSpans: false});
+
+test('detached ladder adds the settle column and per-row verdicts', async () => {
+  const handler = handlerOf(registerDetachedDom);
+  const r = await handler({run_dir: dir, limit: 20, include_settle: true});
+  assert.notEqual(r.isError, true, textOf(r));
+  const text = textOf(r);
+  assert.match(text, /rung_99_settle\.heapsnapshot \(settle\)/);
+  assert.match(
+    text,
+    /shape \*\*STEP\+LINEAR\*\*, \*\*\d+ at settle\*\* → \*\*HELD\*\*/,
+  );
+  assert.doesNotMatch(text, /DRAINED at settle — not a leak/);
+  const row = name =>
+    text.split('\n').find(l => l.startsWith(`| Detached ${name}`)) ?? '';
+  assert.match(
+    row('HTMLDivElement'),
+    /\| DRAINED\s+\| DRAINS at settle \(driven: STEP\)\s+\|$/,
+  );
+  assert.match(row('HTMLSpanElement'), /\| HELD\s+\| LINEAR\s+\|$/);
+  assert.match(text, /1 HELD \/ 1 DRAINED of the rows shown/);
+  // The battery digest lifts rows by a bare growth shape in the last cell.
+  const digestRow = /\| (STEP\+LINEAR|STEP|LINEAR|ONSET)\s+\|$/;
+  assert.ok(!digestRow.test(row('HTMLDivElement')));
+  assert.ok(digestRow.test(row('HTMLSpanElement')));
+  assert.deepEqual(
+    settleDrainHeadlines(new Map([['memlab_detached_dom.ladder', text]])),
+    [],
+  );
+});
+
+test('a ladder whose whole growth drained says so, and the battery lifts it', async () => {
+  const handler = handlerOf(registerDetachedDom);
+  const text = textOf(
+    await handler({run_dir: drainedDir, limit: 20, include_settle: true}),
+  );
+  assert.match(text, /shape \*\*DRAINS at settle \(driven: STEP\)\*\*/);
+  const line = text.split('\n').find(l => l.startsWith('**DRAINED at settle'));
+  assert.match(
+    line,
+    /^\*\*DRAINED at settle — not a leak:\*\* DOM elements grew \d+ → \d+ over the driven ladder/,
+  );
+  const lifted = settleDrainHeadlines(
+    new Map([
+      ['memlab_detached_dom.ladder', text],
+      ['memlab_detached_dom', text],
+    ]),
+  );
+  assert.equal(lifted.length, 1);
+  assert.match(
+    lifted[0],
+    /^\*\*Detached DOM: DRAINED at settle — not a leak\.\*\* DOM elements grew/,
+  );
+});
+
+test('include_settle: false keeps the driven-only ladder', async () => {
+  const handler = handlerOf(registerDetachedDom);
+  const text = textOf(
+    await handler({run_dir: dir, limit: 20, include_settle: false}),
+  );
+  assert.doesNotMatch(text, /settle/i);
+  assert.match(text, /\| Detached HTMLDivElement[^\n]*\| STEP\s+\|$/m);
+});
+
+test('pending promises ladder reads the settle rung', async () => {
+  const handler = handlerOf(registerPendingPromises);
+  const text = textOf(
+    await handler({
+      run_dir: dir,
+      top: 5,
+      group_by: 'promise',
+      include_settle: true,
+    }),
+  );
+  assert.match(
+    text,
+    /→ \*\*\d+ at settle\*\* \(`rung_99_settle\.heapsnapshot`\) → \*\*DRAINED\*\*/,
+  );
+  assert.match(
+    text,
+    /\*\*DRAINED at settle — not a leak:\*\* pending promises grew/,
+  );
+  assert.match(text, /\| At settle \|/);
+  assert.doesNotMatch(text, /gain reactions every cycle and HOLD/);
+});
+
+test('pending promises by creator marks the drained creator', async () => {
+  const handler = handlerOf(registerPendingPromises);
+  const text = textOf(
+    await handler({
+      run_dir: dir,
+      top: 5,
+      group_by: 'creator',
+      include_settle: true,
+    }),
+  );
+  assert.match(text, /\| settle \|/);
+  assert.match(text, /DRAINED/);
+  assert.match(text, /gained reactions while driven but DRAINED at settle/);
+});
+
+test('without a settle rung, the battery headline has nothing to lift', () => {
+  assert.deepEqual(
+    settleDrainHeadlines(
+      new Map([['memlab_detached_dom', '**DOM elements: 1 → 2**']]),
+    ),
+    [],
+  );
+});
