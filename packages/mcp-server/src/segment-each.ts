@@ -139,10 +139,32 @@ function nest(text: string): string {
   return text.replace(/^(#{1,5}) /gm, '#$1 ');
 }
 
+/** One section's own result in a `format: "json"` call. */
+interface JsonSection {
+  label: string;
+  segment: number;
+  rungs: [number, number];
+  /** The tool's parsed JSON, or its text when it did not return JSON. */
+  result?: unknown;
+  error?: string;
+  skipped?: string;
+}
+
+function parsedOrText(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
 /**
  * Wrap a ladder tool's handler so it runs once per section and returns one
  * result with a section per arm (or segment). A section that fails keeps its
- * error in place; the others still print.
+ * error in place; the others still print. The result is an error when no
+ * section produced an analysis: every runnable section failed, or none had
+ * two rungs. With `format: "json"` the result is one JSON object,
+ * `{tool, ab, sections: [{label, segment, rungs, result | error | skipped}]}`.
  */
 export function withSegmentEach(name: string, inner: Handler): Handler {
   if (!SEGMENT_EACH_TOOLS.has(name)) return inner;
@@ -150,6 +172,7 @@ export function withSegmentEach(name: string, inner: Handler): Handler {
     const sections = eachSections(params);
     if (sections == null) return inner(params, extra);
     const isAb = sections.some(s => !s.label.startsWith('segment '));
+    const json = (params as {format?: unknown}).format === 'json';
     const parts: string[] = [
       isAb
         ? `## ${name}: one section per A/B arm`
@@ -161,36 +184,53 @@ export function withSegmentEach(name: string, inner: Handler): Handler {
       '',
       `_Segments: ${describeSegments(sections.map(s => s.segment))}._`,
     ];
+    const jsonSections: JsonSection[] = [];
+    let attempted = 0;
     let failed = 0;
     for (const s of sections) {
       const {segment} = s;
+      const js: JsonSection = {
+        label: s.label,
+        segment: segment.index,
+        rungs: [segment.firstRung, segment.lastRung],
+      };
+      jsonSections.push(js);
       parts.push(
         '',
         `## ${s.label}${isAb ? ` arm (segment ${segment.index})` : ''}: rungs ${segment.firstRung}-${segment.lastRung}, cycles ${segment.cyclesPerRung[0]}-${segment.cyclesPerRung[segment.cyclesPerRung.length - 1]}`,
         '',
       );
       if (segment.paths.length < 2) {
+        js.skipped = 'one rung only: nothing to compare';
         parts.push('_One rung only: nothing to compare in this section._');
         continue;
       }
+      attempted++;
       try {
         const r = (await inner(
           {...(params as object), segment: segment.index},
           extra,
         )) as ToolResult;
-        if (r?.isError === true) failed++;
-        parts.push(nest(textOf(r)));
+        const text = textOf(r);
+        if (r?.isError === true) {
+          failed++;
+          js.error = text;
+        } else {
+          js.result = json ? parsedOrText(text) : text;
+        }
+        parts.push(nest(text));
       } catch (err: unknown) {
         failed++;
-        parts.push(
-          `Error: ${err instanceof Error ? err.message : String(err)}`,
-        );
+        const message = err instanceof Error ? err.message : String(err);
+        js.error = message;
+        parts.push(`Error: ${message}`);
       }
     }
-    const result: ToolResult = {
-      content: [{type: 'text', text: parts.join('\n')}],
-    };
-    if (failed === sections.length) result.isError = true;
+    const text = json
+      ? JSON.stringify({tool: name, ab: isAb, sections: jsonSections}, null, 2)
+      : parts.join('\n');
+    const result: ToolResult = {content: [{type: 'text', text}]};
+    if (failed === attempted) result.isError = true;
     return result;
   };
 }

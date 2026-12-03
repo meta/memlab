@@ -70,10 +70,10 @@ class ArmFixtureRecord {
  * arm; without it, the page reloaded after rung 1. With `snapshots`, the OFF
  * arm grows 40 records per rung and the ON arm none.
  */
-function writeRound({ab, snapshots = false}) {
+function writeRound({ab, snapshots = false, onRungs = 2}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'segment-each-'));
   fs.mkdirSync(path.join(dir, 'snapshots'));
-  const plan = [10, 50, 50, 50];
+  const plan = [10, 50, 50, 50].slice(0, 2 + onRungs);
   const rungs = plan.map((n, index) => {
     const file = path.join(
       dir,
@@ -96,12 +96,16 @@ function writeRound({ab, snapshots = false}) {
     path.join(dir, 'run.json'),
     JSON.stringify({
       rungs,
-      totals: {cycles: 30},
+      totals: {cycles: (plan.length - 1) * 10},
       ...(ab
         ? {
             ab: {
               off: {prop: 'p', value: false, rungs: [0, 1]},
-              on: {prop: 'p', value: true, rungs: [2, 3]},
+              on: {
+                prop: 'p',
+                value: true,
+                rungs: onRungs === 2 ? [2, 3] : [2],
+              },
             },
           }
         : {ladder_splits_after_rung: [1]}),
@@ -151,6 +155,68 @@ test('the wrapper runs each arm, nests its headings, keeps a failed arm', async 
   assert.notEqual(r.isError, true);
   // A tool outside the set is not wrapped.
   assert.equal(withSegmentEach('memlab_eval', inner), inner);
+});
+
+test('a failed arm beside a one-rung arm is an error, not a success', async () => {
+  const dir = writeRound({ab: true, onRungs: 1});
+  const seen = [];
+  const inner = async params => {
+    seen.push(params.segment);
+    return {content: [{type: 'text', text: 'arm failed'}], isError: true};
+  };
+  const r = await withSegmentEach('memlab_leak_report', inner)({run_dir: dir});
+  assert.deepEqual(seen, [0]);
+  assert.match(textOf(r), /One rung only: nothing to compare/);
+  assert.equal(r.isError, true);
+});
+
+test('a lone one-rung section produces no analysis and is an error', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'segment-each-'));
+  const file = path.join(dir, 'rung_00_c0.heapsnapshot');
+  fs.writeFileSync(file, '');
+  fs.writeFileSync(
+    path.join(dir, 'run.json'),
+    JSON.stringify({rungs: [{index: 0, path: file, cycles: 0}]}),
+  );
+  let called = false;
+  const inner = async () => {
+    called = true;
+    return {content: [{type: 'text', text: 'row'}]};
+  };
+  const r = await withSegmentEach(
+    'memlab_leak_report',
+    inner,
+  )({
+    run_dir: dir,
+    segment: 'each',
+  });
+  assert.equal(called, false);
+  assert.equal(r.isError, true);
+});
+
+test("format json returns one parseable object with each arm's own JSON", async () => {
+  const dir = writeRound({ab: true});
+  const inner = async params => {
+    if (params.segment === 1) throw new Error('arm failed');
+    return {
+      content: [{type: 'text', text: JSON.stringify({rows: [params.segment]})}],
+    };
+  };
+  const r = await withSegmentEach(
+    'memlab_react_update_queues',
+    inner,
+  )({
+    run_dir: dir,
+    format: 'json',
+  });
+  const out = JSON.parse(textOf(r));
+  assert.equal(out.tool, 'memlab_react_update_queues');
+  assert.equal(out.ab, true);
+  assert.deepEqual(out.sections, [
+    {label: 'OFF', segment: 0, rungs: [0, 1], result: {rows: [0]}},
+    {label: 'ON', segment: 1, rungs: [2, 3], error: 'arm failed'},
+  ]);
+  assert.notEqual(r.isError, true);
 });
 
 test('census_diff on an A/B round answers per arm instead of refusing', async () => {

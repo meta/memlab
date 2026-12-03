@@ -299,7 +299,12 @@ default to `segment: "each"` on an A/B round: called with only `run_dir`, they
 run once per arm and print an `OFF arm` and an `ON arm` section, each over its
 own rungs, instead of asking for a segment. `segment: <n>` still runs one arm,
 and on a round that reloaded mid-ladder without arms, `segment: "each"` gives
-one section per segment.
+one section per segment. A section with one rung is skipped ("nothing to
+compare"). The call returns an error when no section produced an analysis:
+every section with two or more rungs failed, or none had two. With
+`format: "json"` the call returns one JSON object,
+`{tool, ab, sections: [{label, segment, rungs, result | error | skipped}]}`,
+where `result` is that section's own JSON.
 
 To measure your own probes on both arms, call `memlab_ladder_probe` once with
 `segment: "all"`. On an A/B round it measures every arm in one pass, fits each
