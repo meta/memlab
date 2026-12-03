@@ -42,7 +42,7 @@ export function withProbeSetCode<
     run_dir?: string;
     paths?: string[];
     handles?: string[];
-    format?: 'sections' | 'table';
+    format?: 'sections' | 'table' | 'json';
   },
 >(raw: T): T {
   const hasCode =

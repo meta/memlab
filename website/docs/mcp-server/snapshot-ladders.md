@@ -333,6 +333,24 @@ loading the rungs first. Give it `paths`, or a `run_dir` with
 settle rung(s). With `format: "table"`, when each rung returns a number or
 a flat object of numbers, the answer is one table with a column per rung and
 the change from first to last.
+With `format: "json"`, the answer is one `{rung: result}` object for results
+of any shape (keyed by rung file name, a failed rung as `{error: true}`, a
+rung that left `result` unset as null; a name seen before, such as the same
+rung of two rounds, is keyed `<name> (2)`).
+
+Inside the program, `helpers.rung` is `{label, index, of, cycles, isSettle}`
+for the rung it is running on, and `helpers.isSettle` is true on the settle
+rung, so one program can treat the settle rung apart (in `memlab_eval` they
+describe the loaded snapshot, with `index` null):
+
+```js
+memlab_eval_across({
+  run_dir: '/path/to/round',
+  include_settle: true,
+  format: 'json',
+  code: "result = helpers.isSettle ? {held: helpers.byClass('Draft').length} : {count: helpers.byClass('Draft').length}",
+});
+```
 
 With `compare: "growth"`, each rung returns `{key: number}` and the answer is
 one table of the keys that changed most, with no limit on how many keys the

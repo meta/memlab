@@ -28,6 +28,7 @@ import {
   jsonSafeResult,
   LINT_REFUSED,
   resolveEvalSource,
+  rungContextFor,
   runEval,
 } from './eval.js';
 import {loadRunManifest} from '../run-manifest.js';
@@ -301,7 +302,7 @@ export function registerEvalAcross(server: McpServer): void {
       'often just does not get asked. The code, the sandbox and the helper surface are identical to `memlab_eval` (this calls the ' +
       'same implementation, not a copy), so anything that runs there runs here.\n\n' +
       'Node ids match across rungs only when they come from one isolate (one tab session, no reload; memlab_diff_snapshots reports this), so write code that computes COMPARABLE values (counts, sizes, shapes, string values) rather than ' +
-      'code that hardcodes ids from one rung. `helpers.load(name)` still refuses cross-snapshot reads unless you pass ' +
+      'code that hardcodes ids from one rung. `helpers.rung` (`{label, index, of, cycles, isSettle}`) and `helpers.isSettle` say which rung the code is on, so one program can treat the settle rung apart. `helpers.load(name)` still refuses cross-snapshot reads unless you pass ' +
       '`{allowCrossSnapshot: true}`.\n\n' +
       'The active snapshot is restored when the run finishes, including on failure, so this does not disturb an in-progress investigation.',
     {
@@ -409,11 +410,11 @@ export function registerEvalAcross(server: McpServer): void {
         .optional()
         .describe('With `compare`: the most rows to print (default 30).'),
       format: z
-        .enum(['sections', 'table'])
+        .enum(['sections', 'table', 'json'])
         .optional()
         .default('sections')
         .describe(
-          '"table": when every rung\'s `result` is a scalar or a flat object of scalars (e.g. `{maps: 12, entries: 340}`), print ONE key × rung table with a first-to-last Δ column instead of a block per rung. Results of any other shape fall back to "sections" (the default).',
+          '"table": when every rung\'s `result` is a scalar or a flat object of scalars (e.g. `{maps: 12, entries: 340}`), print ONE key × rung table with a first-to-last Δ column instead of a block per rung. Results of any other shape fall back to "sections" (the default). "json": ONE `{rung: result}` object (rung = file name without `.heapsnapshot`, a failed rung `{error: true}`, an unset `result` null, a repeated name `<name> (2)`) for results of any shape, while it fits the result budget.',
         ),
     },
     async raw => {
@@ -465,7 +466,7 @@ async function runEvalAcross({
   limit = 30,
   format = 'sections',
 }: {
-  format?: 'sections' | 'table';
+  format?: 'sections' | 'table' | 'json';
   max_result_bytes?: number;
   compare?: 'growth';
   limit?: number;
@@ -577,6 +578,15 @@ async function runEvalAcross({
     const perRungBytes =
       max_result_bytes ??
       Math.max(2048, Math.floor(EVAL_RESULT_BYTES / targets.length));
+    // `helpers.rung` per target: position, cycles and whether it is settle.
+    const cyclesAt = rungCycles(
+      targets.map(t => t.path ?? t.label.replace(/^.* — /, '')),
+      run_dir,
+    );
+    // `format: "json"`: each rung's whole result, keyed by rung.
+    const jsonAt: Array<{label: string; value: unknown} | null> = targets.map(
+      () => null,
+    );
     const order =
       !stop_on_error && targets.every(t => t.path != null)
         ? residentFirst(targets.map(t => t.path as string))
@@ -598,10 +608,23 @@ async function runEvalAcross({
             skip_lint,
             max_result_bytes: perRungBytes,
             // The growth table is the answer; a file per rung is not needed.
-            spill: compare != null ? undefined : 'eval_across',
+            spill:
+              compare != null || format === 'json' ? undefined : 'eval_across',
+            rung: rungContextFor(
+              target.path ?? target.label.replace(/^.* — /, ''),
+              {index: ti, of: targets.length, cycles: cyclesAt[ti]},
+            ),
             onResult: v => {
               value = tableCells(v);
               if (compare != null) growth = growthInput(v);
+              if (format === 'json') {
+                jsonAt[ti] = {
+                  label: target.label
+                    .replace(/ — .*$/, '')
+                    .replace(/\.heapsnapshot(\.gz)?$/, ''),
+                  value: jsonSafeResult(v),
+                };
+              }
             },
           }),
         );
@@ -677,7 +700,12 @@ async function runEvalAcross({
         }),
       );
     }
-    const table = format === 'table' ? pivotTable(values) : null;
+    const table =
+      format === 'table'
+        ? pivotTable(values)
+        : format === 'json'
+          ? jsonTable(targets, jsonAt, valuesAt)
+          : null;
     const lines = [
       `## eval across ${targets.length} snapshot(s)`,
       '',
@@ -697,7 +725,12 @@ async function runEvalAcross({
                   '_`format: "table"` needs every rung to return a scalar or a flat object of scalars; showing each rung instead._',
                   '',
                 ]
-              : []),
+              : format === 'json'
+                ? [
+                    `_\`format: "json"\` is over ${formatNumber(EVAL_RESULT_BYTES)} bytes; showing each rung instead, each cut to ${formatNumber(perRungBytes)} bytes (the default format writes a rung over that budget to a file)._`,
+                    '',
+                  ]
+                : []),
             sections.join('\n\n'),
           ]),
       '',
@@ -707,6 +740,35 @@ async function runEvalAcross({
   } catch (err) {
     return errorResult(err);
   }
+}
+
+/**
+ * `format: "json"`: one `{rung: result}` object, a failed rung as
+ * `{error: true}`, a rung that left `result` unset as null, in ladder order.
+ * A rung name seen before (two rounds' rungs of the same name) is keyed
+ * `<name> (2)`, `(3)`, …. Null when it is over the result budget.
+ */
+function jsonTable(
+  targets: readonly Target[],
+  jsonAt: ReadonlyArray<{label: string; value: unknown} | null>,
+  valuesAt: ReadonlyArray<{label: string; ok: boolean} | null>,
+): string | null {
+  const out: Record<string, unknown> = {};
+  targets.forEach((t, i) => {
+    const base = t.label
+      .replace(/ — .*$/, '')
+      .replace(/\.heapsnapshot(\.gz)?$/, '');
+    let label = base;
+    for (let n = 2; Object.hasOwn(out, label); n++) label = `${base} (${n})`;
+    const ran = jsonAt[i];
+    out[label] =
+      valuesAt[i]?.ok === true && ran != null
+        ? (ran.value ?? null)
+        : {error: true};
+  });
+  const text = JSON.stringify(out, null, 1);
+  if (text.length > EVAL_RESULT_BYTES) return null;
+  return '```json\n' + text + '\n```';
 }
 
 /** The `compare: "growth"` report: one table instead of per-rung sections. */

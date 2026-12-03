@@ -41,6 +41,7 @@ import {
   shapeFamilyOf,
 } from '../heap-families.js';
 import {pathLabelWithSource} from '../path-source-label.js';
+import {isSettleRungFilename} from '../run-manifest.js';
 import {
   moduleExportProp,
   moduleRecords,
@@ -1642,6 +1643,42 @@ function maxTraversalNesting(code: string): number {
 }
 
 /**
+ * Where the snapshot an eval runs against sits in a round: `helpers.rung`.
+ * `index` / `of` are its position among the snapshots of one
+ * `memlab_eval_across` call (null in `memlab_eval`); `cycles` is the cycle
+ * count driven at that rung when known.
+ */
+export interface EvalRung {
+  label: string;
+  index: number | null;
+  of: number | null;
+  cycles: number | null;
+  isSettle: boolean;
+}
+
+/** `helpers.rung` for a snapshot file, from its name (`rung_03_c150`, `rung_99_settle`). */
+export function rungContextFor(
+  filePath: string | null | undefined,
+  at: Partial<Pick<EvalRung, 'index' | 'of' | 'cycles'>> = {},
+): EvalRung | null {
+  if (filePath == null || filePath === '') return null;
+  const label = path.basename(filePath).replace(/\.heapsnapshot(\.gz)?$/, '');
+  const cycles = /_c(\d+)(?:\D|$)/.exec(label);
+  return Object.freeze({
+    label,
+    index: at.index ?? null,
+    of: at.of ?? null,
+    cycles:
+      at.cycles !== undefined
+        ? at.cycles
+        : cycles != null
+          ? Number(cycles[1])
+          : null,
+    isSettle: isSettleRungFilename(filePath),
+  });
+}
+
+/**
  * Every `helpers` name. `mode: "lint"` runs WITHOUT a snapshot, so it cannot
  * construct the helpers object to read its keys; `helpersImpl` is checked
  * against this list at compile time, so the two cannot drift.
@@ -1762,6 +1799,8 @@ const HELPER_NAMES = [
   'walk',
   'walkChain',
   'withProp',
+  'rung',
+  'isSettle',
 ] as const;
 
 /** True when `a` and `b` are within `max` single-character edits. Cheap bail-out. */
@@ -2097,7 +2136,8 @@ export function registerEval(server: McpServer): void {
       '`utils` (@memlab/core utils), and `helpers` (plugin utility functions). ' +
       'Assign your result to the `result` variable (or `return` it). ' +
       'No require/process/fs/network access. Read-only heap analysis only. ' +
-      'A whole-heap eval that would outlast the client tool timeout: pass `async: true` and poll memlab_job_status (memlab_start_job runs any other tool the same way).\n\n' +
+      'A whole-heap eval that would outlast the client tool timeout: pass `async: true` and poll memlab_job_status (memlab_start_job runs any other tool the same way). ' +
+      'The same question at every rung of a round: `memlab_eval_across({run_dir, include_settle: true, code, format: "json"})` runs this code once per rung and returns `{rung: result}`; `helpers.rung` / `helpers.isSettle` say which rung the code is on.\n\n' +
       '**IHeapNode API:** Each node has: `.id`, `.name`, `.type`, `.self_size`, ' +
       '`.retained_size` (alias: `.retainedSize`), `.edge_count`, `.is_detached`, ' +
       '`.referrer_count` (alias: `.numOfReferrers`), `.isString`, `.hasPathEdge`, ' +
@@ -2692,6 +2732,7 @@ export async function runEval({
   spill,
   ownsScanBudget,
   onResult,
+  rung,
 }: {
   mode?: 'eval' | 'describe_env' | 'recipes' | 'list_saved' | 'lint';
   code?: string;
@@ -2725,6 +2766,11 @@ export async function runEval({
   ownsScanBudget?: boolean;
   /** Receives the run's `result` value, for an in-process caller that tabulates it. */
   onResult?: (value: unknown) => void;
+  /**
+   * `helpers.rung` for this run (`memlab_eval_across` passes each rung's).
+   * Unset: read from the active snapshot's file name.
+   */
+  rung?: EvalRung | null;
 }): Promise<ReturnType<typeof toolResult>> {
   // Schema defaults are applied by the MCP layer for tool calls; a direct
   // caller (memlab_eval_across) gets them here so both paths behave alike.
@@ -6239,6 +6285,12 @@ export async function runEval({
     };
     const nodes = () => iterateNodes(snapshot.nodes, budget);
     const edges = () => iterateEdges(snapshot.edges, budget);
+    // `helpers.rung` / `helpers.isSettle`: which rung this is, so one program
+    // run across a ladder can treat the settle rung (or the baseline) apart.
+    const rungInfo =
+      rung !== undefined
+        ? rung
+        : rungContextFor(getSnapshotMetadata()?.filePath);
     const helpersImpl = {
       /**
        * Run SEVERAL predicates in ONE pass over the heap.
@@ -6462,6 +6514,8 @@ export async function runEval({
       nodes,
       edges,
       ownPropNodes,
+      rung: rungInfo,
+      isSettle: rungInfo?.isSettle === true,
     } satisfies Record<(typeof HELPER_NAMES)[number], unknown>;
 
     /**
@@ -7601,6 +7655,10 @@ function describeEnvLines(): string[] {
     '- `helpers.stringsBySize({minLen = 1000, limit = 1000}) -> [{id, length}]` — flat string nodes, longest first, from an index built once per snapshot (strings of 32+ characters; a smaller `minLen` walks the heap). Node.js snapshots truncate string contents at 1024 characters, so lengths cap there.',
     "- `helpers.sourceOf(nodeOrId) -> {module, via, hops, script, location}` — the module whose code a node belongs to, read through its closure's scope chain.",
     '- `helpers.stableKey(nodeOrId) -> string | null` and `helpers.byStableKey(key) -> id | null` — `<Module>.<edge>…` from the module scope down to the node, the same at every rung of a ladder.',
+    '',
+    '## Rung context',
+    '- `helpers.rung -> {label, index, of, cycles, isSettle} | null` — which snapshot this run is on: its file name without `.heapsnapshot`, its position among the snapshots of one `memlab_eval_across` call (`index` of `of`; null in `memlab_eval`), the cycles driven at that rung (run.json, else a `_c<N>` name; null for a settle rung) and whether it is the settle rung. Null when the snapshot has no file.',
+    "- `helpers.isSettle -> boolean` — `helpers.rung.isSettle`, false without a rung. One program across a ladder can then skip, or treat apart, the settle rung: `if (helpers.isSettle) result = {held: helpers.byClass('X').length}; else …`.",
     '',
     '## Named result sets (multi-step exploration)',
     'Keep intermediate sets SERVER-SIDE instead of round-tripping them through the transcript — the ids never have to be printed, so a long investigation costs a fraction of the tokens.',

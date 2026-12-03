@@ -900,6 +900,99 @@ await check(
 );
 
 await check(
+  'eval_across run_dir: helpers.rung / helpers.isSettle per rung, format json',
+  async () => {
+    const dir = path.join(tmp, 'across-round');
+    fs.mkdirSync(path.join(dir, 'snapshots'), {recursive: true});
+    const rungFile = (name, src) => {
+      const p = path.join(dir, 'snapshots', `${name}.heapsnapshot`);
+      fs.copyFileSync(src, p);
+      return p;
+    };
+    const r0 = rungFile('rung_00_c0', nodeSnapshot);
+    const r1 = rungFile('rung_01_c40', nodeSnapshotLater);
+    const settle = rungFile('rung_99_settle', nodeSnapshotLater);
+    fs.writeFileSync(
+      path.join(dir, 'run.json'),
+      JSON.stringify({
+        rungs: [
+          {index: 0, path: r0, cycles: 0},
+          {index: 1, path: r1, cycles: 40},
+        ],
+        settle_rung: {path: settle},
+      }),
+    );
+    const {text} = await call('memlab_eval_across', {
+      run_dir: dir,
+      include_settle: true,
+      format: 'json',
+      code: 'result = {rung: helpers.rung, settle: helpers.isSettle, msgs: helpers.byClass("FixtureMsg").length}',
+    });
+    const json = JSON.parse(
+      /```json\n([\s\S]*?)\n```/.exec(text)?.[1] ?? 'null',
+    );
+    assert(json != null, `no json block: ${text.slice(0, 800)}`);
+    assert(
+      Object.keys(json).join() === 'rung_00_c0,rung_01_c40,rung_99_settle',
+      `keys: ${Object.keys(json)}`,
+    );
+    assert(
+      JSON.stringify(json.rung_01_c40.rung) ===
+        '{"label":"rung_01_c40","index":1,"of":3,"cycles":40,"isSettle":false}',
+      `rung: ${JSON.stringify(json.rung_01_c40.rung)}`,
+    );
+    assert(
+      json.rung_99_settle.settle === true &&
+        json.rung_99_settle.rung.isSettle === true &&
+        json.rung_00_c0.settle === false,
+      `settle flags: ${JSON.stringify(json)}`,
+    );
+    assert(
+      json.rung_01_c40.msgs > json.rung_00_c0.msgs,
+      `msgs: ${JSON.stringify(json)}`,
+    );
+    assert(!/^### /m.test(text), `per-rung sections: ${text.slice(0, 600)}`);
+    // Two files of one name keep both keys; an unset result is null.
+    fs.mkdirSync(path.join(dir, 'other'));
+    const twin = path.join(dir, 'other', 'rung_00_c0.heapsnapshot');
+    fs.copyFileSync(r0, twin);
+    const pair = await call('memlab_eval_across', {
+      paths: [r0, twin],
+      format: 'json',
+      code: 'if (helpers.isSettle) result = 1; console.log("ran")',
+    });
+    const pairJson = JSON.parse(
+      /```json\n([\s\S]*?)\n```/.exec(pair.text)?.[1] ?? 'null',
+    );
+    assert(
+      JSON.stringify(pairJson) === '{"rung_00_c0":null,"rung_00_c0 (2)":null}',
+      `same-name rungs / unset result: ${pair.text.slice(0, 600)}`,
+    );
+    // Over the budget: per-rung sections, cut, and nothing claims a spill.
+    const big = await call('memlab_eval_across', {
+      run_dir: dir,
+      format: 'json',
+      code: "result = 'x'.repeat(200000)",
+    });
+    assert(
+      /is over [\d,]+ bytes; showing each rung instead, each cut to/.test(
+        big.text,
+      ) && !/spilled/.test(big.text),
+      `over-budget json: ${big.text.slice(0, 600)}`,
+    );
+    // memlab_eval reads the rung off the active snapshot's file name.
+    await call('memlab_load_snapshot', {file_path: settle, light: true});
+    const one = await call('memlab_eval', {
+      code: 'result = [helpers.isSettle, helpers.rung.label, helpers.rung.index]',
+    });
+    assert(
+      /\[\s*true,\s*"rung_99_settle",\s*null\s*\]/.test(one.text),
+      `memlab_eval rung: ${one.text.slice(0, 400)}`,
+    );
+  },
+);
+
+await check(
   'model_duplicates: identity escaping preserves character boundaries',
   async () => {
     const {showIdentity} = await import(
