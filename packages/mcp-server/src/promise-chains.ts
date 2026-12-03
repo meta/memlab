@@ -200,6 +200,32 @@ function settledBy(reaction: IHeapNode): IHeapNode[] {
   return out;
 }
 
+/** The sink farthest (in links) from `start` over `down`; ties to the lowest id. */
+function farthestSink(
+  start: number,
+  down: Map<number, number[]>,
+  idOf: (i: number) => number,
+): number | null {
+  const dist = new Map<number, number>([[start, 0]]);
+  const queue = [start];
+  let best: number | null = null;
+  for (let q = 0; q < queue.length; q++) {
+    const i = queue[q];
+    const next = down.get(i) ?? [];
+    if (next.length === 0) {
+      const d = dist.get(i) as number;
+      const b = best == null ? -1 : (dist.get(best) as number);
+      if (d > b || (d === b && best != null && idOf(i) < idOf(best))) best = i;
+    }
+    for (const j of next) {
+      if (dist.has(j)) continue;
+      dist.set(j, (dist.get(i) as number) + 1);
+      queue.push(j);
+    }
+  }
+  return best;
+}
+
 /**
  * Every chain of two or more linked pending promises, deepest first. A
  * promise with no link is not a chain; `pendingPromises` ranks those.
@@ -261,6 +287,8 @@ export function promiseChains(
   // (Kahn's order on the downstream links). A promise on a cycle keeps the
   // deepest value reached before the cycle.
   const depthOf = new Map<number, number>();
+  // Promises whose depth is final: every link down from them was counted.
+  const done = new Set<number>();
   const pendingDown = new Map<number, number>();
   const queue: number[] = [];
   for (const i of nodeAt.keys()) {
@@ -273,6 +301,7 @@ export function promiseChains(
   }
   while (queue.length > 0) {
     const i = queue.pop() as number;
+    done.add(i);
     const d = depthOf.get(i) ?? 1;
     for (const u of up.get(i) ?? []) {
       depthOf.set(u, Math.max(depthOf.get(u) ?? 1, d + 1));
@@ -296,16 +325,34 @@ export function promiseChains(
         head = s;
       }
     }
-    // The root the head drains into: follow the first link to a sink.
+    // The root the head drains into, along the path that defines `depth`:
+    // each step to a link whose depth is final and one less, ties to the
+    // oldest promise (lowest id), so registration order does not move the
+    // root between rungs. A depth was set by such a link, and a final one
+    // never leads into a cycle, so the walk ends on a sink `depth` promises
+    // down.
+    const idOf = (i: number) => (nodeAt.get(i) as IHeapNode).id;
     let root = head;
-    const walked = new Set<number>([root]);
     for (;;) {
-      const next = (down.get(root) ?? []).find(j => !walked.has(j));
+      let next: number | null = null;
+      for (const j of down.get(root) ?? []) {
+        if (
+          done.has(j) &&
+          depth(j) === depth(root) - 1 &&
+          (next == null || idOf(j) < idOf(next))
+        ) {
+          next = j;
+        }
+      }
       if (next == null) break;
-      walked.add(next);
       root = next;
     }
-    if (sinks.length > 0 && (down.get(root) ?? []).length > 0) root = sinks[0];
+    if (sinks.length > 0 && (down.get(root) ?? []).length > 0) {
+      // No depth reached the head (every path down runs through a cycle):
+      // the farthest sink it reaches.
+      const far = farthestSink(head, down, idOf);
+      if (far != null) root = far;
+    }
     let reactions = 0;
     for (const i of list) reactions += reactionsOf.get(i) ?? 0;
     out.push({

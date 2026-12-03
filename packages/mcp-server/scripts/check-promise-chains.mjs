@@ -146,3 +146,99 @@ test('group_by chain on the loaded snapshot lists the deepest chain first', asyn
     assert.match(first, /retryStepFixture[^|]*\|\s*25\s*\|/);
   });
 });
+
+test('the root is the end of the longest path, not of the first link', async () => {
+  // head -> fork (a sink, registered first) and head -> b -> c -> end.
+  const head = new Promise(() => {});
+  const fork = head.then(retryStepFixture);
+  const end = head
+    .then(retryStepFixture)
+    .then(retryStepFixture)
+    .then(retryStepFixture);
+  globalThis.__fixtureFork = {head, fork, end};
+  const file = v8.writeHeapSnapshot(path.join(dir, 'fork.heapsnapshot'));
+  delete globalThis.__fixtureFork;
+  await withSnapshotAt(file, snap => {
+    let holder = null;
+    snap.nodes.forEach(n => {
+      if (
+        n.type === 'object' &&
+        n.references.some(e => e.name_or_index === 'fork') &&
+        n.references.some(e => e.name_or_index === 'end')
+      ) {
+        holder = n;
+      }
+    });
+    assert.ok(holder != null);
+    const idOf = name =>
+      holder.references.find(e => e.name_or_index === name).toNode.id;
+    const chain = promiseChains(snap).find(c => c.head.id === idOf('head'));
+    assert.ok(chain != null);
+    assert.equal(chain.depth, 4);
+    assert.equal(chain.promises, 5);
+    assert.equal(chain.root.id, idOf('end'));
+  });
+});
+
+/**
+ * A fake snapshot of pending promises: `links` maps a promise to the
+ * promises its reactions settle, in reaction order; ids follow `names`.
+ */
+function fakeChains(names, links) {
+  const nodes = [];
+  const byName = new Map();
+  const node = (name, type, label) => {
+    const n = {
+      id: nodes.length * 2 + 1,
+      nodeIndex: nodes.length,
+      name,
+      type,
+      label,
+      references: [],
+    };
+    nodes.push(n);
+    return n;
+  };
+  for (const name of names) byName.set(name, node('Promise', 'object', name));
+  const edge = (from, to) =>
+    from.references.push({toNode: to, name_or_index: 'x', type: 'internal'});
+  for (const [from, tos] of Object.entries(links)) {
+    let prev = byName.get(from);
+    for (const to of tos) {
+      const r = node('system / PromiseReaction', 'hidden');
+      edge(prev, r);
+      edge(r, byName.get(to));
+      prev = r;
+    }
+  }
+  return {
+    snap: {
+      nodes: {forEach: cb => nodes.forEach(cb)},
+      getNodeById: id => nodes.find(n => n.id === id) ?? null,
+    },
+    label: n => n.label,
+  };
+}
+
+test('behind a cycle, the root is still the end of a depth-long path', () => {
+  // head -> a -> t1 -> t2 -> t3, a <-> b, and head -> y -> z -> s2. `a` sits
+  // on a cycle, so its depth is never final and head's depth (4) comes from
+  // y; a walk by the deepest link stepped into `a` and ended at t3, five
+  // promises down.
+  const {snap, label} = fakeChains(
+    ['head', 'a', 'b', 't1', 't2', 't3', 'y', 'z', 's2'],
+    {
+      head: ['a', 'y'],
+      a: ['b', 't1'],
+      b: ['a'],
+      t1: ['t2'],
+      t2: ['t3'],
+      y: ['z'],
+      z: ['s2'],
+    },
+  );
+  const [chain] = promiseChains(snap);
+  assert.equal(label(chain.head), 'head');
+  assert.equal(chain.depth, 4);
+  assert.equal(label(chain.root), 's2');
+});
