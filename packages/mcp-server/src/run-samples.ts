@@ -278,14 +278,48 @@ const COUNTER_KEYS: Array<[CounterSeries['key'], string, number]> = [
   ['detached_nodes', 'detached DOM nodes', 20],
   ['heap_gc_mb', 'post-GC heap MB', 2],
 ];
-// A rise this share of the total in one step between reads is a STEP.
+// A rise this share of the total in one step between reads is a STEP, when
+// that gap's rate per cycle is this many times the rest of the drive's.
 const STEP_SHARE = 0.6;
+const STEP_RATE_RATIO = 3;
 // Settle at or below first + this share of the rise has DRAINED.
 const DRAINED_SHARE = 0.25;
 const LINEAR_R2 = 0.8;
 
 const isDrive = (r: RunSample) =>
   r.tag !== 'settle' && r.tag !== 'setup' && r.tag !== 'rung';
+
+/**
+ * Whether one gap between drive reads holds a step of the rise. Reads are
+ * spaced by wall time, not cycles, so a gap spanning many cycles carries much
+ * of a steady rise: with cycle counts, the gap must also rise per cycle
+ * STEP_RATE_RATIO times faster than the rest of the drive.
+ */
+function hasStep(
+  drive: RunSample[],
+  v: (r: RunSample) => number,
+  rise: number,
+): boolean {
+  const cyc = (r: RunSample) =>
+    typeof r.cycles === 'number' ? r.cycles : null;
+  const c0 = cyc(drive[0]);
+  const c1 = cyc(drive[drive.length - 1]);
+  const span = c0 != null && c1 != null ? c1 - c0 : null;
+  for (let i = 1; i < drive.length; i++) {
+    const dv = v(drive[i]) - v(drive[i - 1]);
+    if (dv < STEP_SHARE * rise) continue;
+    const a = cyc(drive[i - 1]);
+    const b = cyc(drive[i]);
+    if (span == null || span <= 0 || a == null || b == null || b <= a) {
+      return true;
+    }
+    const rest = span - (b - a);
+    if (rest <= 0) continue;
+    const restRate = Math.max(0, (rise - dv) / rest);
+    if (dv / (b - a) >= STEP_RATE_RATIO * restRate) return true;
+  }
+  return false;
+}
 
 /**
  * The `--sample-counters` series. Counts are not cumulative, so a reload
@@ -315,14 +349,10 @@ export function counterSeries(rows: RunSample[]): CounterSeries[] {
     let shape = 'too few reads';
     if (drive.length >= 3) {
       const rise = v(drive[drive.length - 1]) - v(drive[0]);
-      let maxStep = 0;
-      for (let i = 1; i < drive.length; i++) {
-        maxStep = Math.max(maxStep, v(drive[i]) - v(drive[i - 1]));
-      }
       const floor = Math.max(minRise, 0.05 * Math.abs(v(drive[0])));
       if (Math.abs(rise) < floor) shape = 'FLAT';
       else if (rise < 0) shape = 'FALLING';
-      else if (maxStep >= STEP_SHARE * rise) shape = 'STEP';
+      else if (hasStep(drive, v, rise)) shape = 'STEP';
       else if (fit != null && fit.r2 >= LINEAR_R2) shape = 'LINEAR';
       else shape = 'RISING (noisy)';
       if (rise >= floor && settleReads.length > 0) {

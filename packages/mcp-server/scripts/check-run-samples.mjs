@@ -291,6 +291,21 @@ test('sample counters: a step that drains at settle', () => {
   assert.equal(counterSeries(rows)[0].shape, 'STEP, DRAINED at settle');
 });
 
+test('sample counters: reads spaced unevenly over a steady rise are LINEAR', () => {
+  // 100 promises a cycle, read at cycles 0, 2, 4 and 30: the last gap holds
+  // 87% of the rise but rises no faster per cycle than the others.
+  const rows = [0, 2, 4, 30].map((c, i) => ({
+    t_s: 10 + i * 10,
+    tag: 'combo',
+    cycles: c,
+    promises: 1000 + 100 * c,
+  }));
+  assert.equal(counterSeries(rows)[0].shape, 'LINEAR');
+  // The same reads with the rise in that last gap only: a STEP.
+  const step = rows.map((r, i) => ({...r, promises: i < 3 ? 1000 : 4000}));
+  assert.equal(counterSeries(step)[0].shape, 'STEP');
+});
+
 test('sample counters: a reload restarts the series', () => {
   const rows = [
     {t_s: 0, tag: 'combo', cycles: 0, promises: 9000, time_origin: 1},

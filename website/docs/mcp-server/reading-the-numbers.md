@@ -253,12 +253,15 @@ over the DevTools protocol on some of its samples, with no snapshot: live
 trees and the nodes they hold (`DOM.getDetachedDomNodes`, an experimental
 method, used only where the browser has it), and the heap right after the GC
 those reads force. Each such sample carries `promises`, `detached_trees`,
-`detached_nodes`, `heap_gc_mb` and `counters_ms`.
+`detached_nodes`, `heap_gc_mb` and `counters_ms`; `heap_gc_mb` only when a
+count actually ran on that sample, since only a count forces the GC.
 
 `memlab_leak_report({run_dir})` (in "Between rungs") and `memlab_round_digest`
 fit each counter over the driven cycles and call its shape: FLAT, LINEAR,
 STEP or RISING (noisy), then HELD or DRAINED at settle when the round has a
-settle idle. Counts reset on a reload, so only the last document's reads are
+settle idle. A STEP is judged per cycle: one gap between reads holding most of
+the rise is a STEP only when its rate per cycle is well above the rest's, so
+reads spaced unevenly over a steady rise are LINEAR. Counts reset on a reload, so only the last document's reads are
 fitted. Each read forces a full GC, so a runner should space the reads (tens
 of seconds apart) and must not take one while it captures a rung: the
 `queryObjects` result array holds every promise until it is released.
