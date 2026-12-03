@@ -211,6 +211,25 @@ left apart every cycle are flagged: `x.add…` over `x.remove…`, `.set` over
 `.clear`, `.observe` over `.disconnect`. A combo that reads storage thousands
 of times per cycle with a flat heap shows here and nowhere else.
 
+### Counters Between Rungs
+
+Rungs are sparse: a snapshot of a large heap takes tens of seconds to capture
+and parse, so a round has five or six. A runner can also count a few objects
+over the DevTools protocol on some of its samples, with no snapshot: live
+`Promise` objects (`Runtime.queryObjects(Promise.prototype)`), detached DOM
+trees and the nodes they hold (`DOM.getDetachedDomNodes`, an experimental
+method, used only where the browser has it), and the heap right after the GC
+those reads force. Each such sample carries `promises`, `detached_trees`,
+`detached_nodes`, `heap_gc_mb` and `counters_ms`.
+
+`memlab_leak_report({run_dir})` (in "Between rungs") and `memlab_round_digest`
+fit each counter over the driven cycles and call its shape: FLAT, LINEAR,
+STEP or RISING (noisy), then HELD or DRAINED at settle when the round has a
+settle idle. Counts reset on a reload, so only the last document's reads are
+fitted. Each read forces a full GC, so a runner should space the reads (tens
+of seconds apart) and must not take one while it captures a rung: the
+`queryObjects` result array holds every promise until it is released.
+
 ### Rounds From Another Machine
 
 A round's directory stays on the machine that ran it. When the home directory

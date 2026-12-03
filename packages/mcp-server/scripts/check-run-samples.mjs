@@ -32,9 +32,8 @@ if (!fs.existsSync(built)) {
   );
   process.exit(1);
 }
-const {summarizeSamples, samplesSection} = await import(
-  pathToFileURL(built).href
-);
+const {summarizeSamples, samplesSection, counterSeries, sampleCountersSection} =
+  await import(pathToFileURL(built).href);
 const {terseText} = await import(
   pathToFileURL(path.join(here, '..', 'dist', 'terse-output.js')).href
 );
@@ -253,5 +252,90 @@ test('the samples summary survives terse output', () => {
   );
   assert.match(out, /2 samples over 2s: heap 10\.0 MB → max 12\.0 MB/);
   assert.match(out, /XHR\/fetch/);
+  fs.rmSync(dir, {recursive: true});
+});
+
+// A driven round read every 10 cycles, then a settle idle.
+const counterRound = (drive, settle) => [
+  {t_s: 0, tag: 'setup', cycles: 0, promises: 900},
+  ...drive.map((p, i) => ({
+    t_s: 10 + i * 10,
+    tag: 'combo',
+    cycles: i * 10,
+    promises: p,
+    heap_gc_mb: 100,
+    counters_ms: 30,
+  })),
+  ...settle.map((p, i) => ({
+    t_s: 200 + i * 10,
+    tag: 'settle',
+    cycles: (drive.length - 1) * 10,
+    promises: p,
+  })),
+];
+
+test('sample counters: a linear rise held at settle', () => {
+  const rows = counterRound([1000, 1400, 1800, 2200, 2600], [2600, 2590]);
+  const [p, gc] = counterSeries(rows);
+  assert.equal(p.key, 'promises');
+  assert.equal(p.shape, 'LINEAR, HELD at settle');
+  assert.equal(p.perCycle, 40);
+  assert.equal(p.cycleSpan, 40);
+  assert.equal(p.settle, 2590);
+  assert.equal(gc.key, 'heap_gc_mb');
+  assert.equal(gc.shape, 'FLAT');
+});
+
+test('sample counters: a step that drains at settle', () => {
+  const rows = counterRound([1000, 1010, 4000, 4010, 4020], [1050]);
+  assert.equal(counterSeries(rows)[0].shape, 'STEP, DRAINED at settle');
+});
+
+test('sample counters: a reload restarts the series', () => {
+  const rows = [
+    {t_s: 0, tag: 'combo', cycles: 0, promises: 9000, time_origin: 1},
+    {t_s: 5, tag: 'combo', cycles: 5, promises: 9500, time_origin: 1},
+    {t_s: 10, tag: 'combo', cycles: 10, promises: 100, time_origin: 2},
+    {t_s: 15, tag: 'combo', cycles: 15, promises: 110, time_origin: 2},
+    {t_s: 20, tag: 'combo', cycles: 20, promises: 105, time_origin: 2},
+  ];
+  const [p] = counterSeries(rows);
+  assert.equal(p.reads, 3);
+  assert.equal(p.first, 100);
+  assert.equal(p.shape, 'FLAT');
+});
+
+test('sample counters show in the leak report and the round digest', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'run-samples-'));
+  const rows = counterRound([1000, 1400, 1800, 2200, 2600], [2600]).map(r => ({
+    ...r,
+    heap_mb: 50,
+  }));
+  rows[2].detached_nodes = 10;
+  fs.writeFileSync(
+    path.join(dir, 'samples.jsonl'),
+    rows.map(r => JSON.stringify(r)).join('\n'),
+  );
+  const text = samplesSection(dir, null).join('\n');
+  assert.match(
+    text,
+    /Sample counters \(7 read\(s\), ~30 ms a read; each read forced a full GC\)/,
+  );
+  assert.match(
+    text,
+    /promises: 900 → max 2,600 → 2,600, \+40\.00\/cycle over 40 cycles, settle 2,600 — \*\*LINEAR, HELD at settle\*\*/,
+  );
+  assert.match(
+    text,
+    /detached DOM nodes: 10 → max 10 → 10 — \*\*too few reads\*\*/,
+  );
+  const digest = sampleCountersSection(dir);
+  assert.equal(digest[0], '## Between rungs');
+  assert.ok(digest.some(l => /LINEAR, HELD at settle/.test(l)));
+  fs.writeFileSync(
+    path.join(dir, 'samples.jsonl'),
+    '{"t_s": 0, "heap_mb": 1}\n',
+  );
+  assert.deepEqual(sampleCountersSection(dir), []);
   fs.rmSync(dir, {recursive: true});
 });

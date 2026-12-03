@@ -18,6 +18,7 @@ import {
   verdictReasonLines,
   withStanding,
 } from './round-audit.js';
+import {sampleCountersSection} from '../run-samples.js';
 import {rungMetricsSection} from '../rung-metrics.js';
 import {
   AUTO_COMPACT_NOTE,
@@ -570,6 +571,7 @@ export function registerRoundDigest(server: McpServer): void {
           }
         }
         lines.push(...rungMetricsSection(dir));
+        lines.push(...sampleCountersSection(dir));
 
         const steering = steeringLine(
           notRunThisSession(steeringItems(dir, manifest)),

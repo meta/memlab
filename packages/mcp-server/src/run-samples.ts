@@ -11,6 +11,8 @@
 import fs from 'fs';
 import path from 'path';
 
+import {fitSlope} from './slope-stats.js';
+
 /** One line of a hunt's `samples.jsonl`, as far as the summary reads it. */
 export interface RunSample {
   t_s: number;
@@ -30,6 +32,36 @@ export interface RunSample {
   work?: Record<string, number>;
   /** Cycles driven when the sample was taken. */
   cycles?: number;
+  /** What the runner was driving: a combo name, `setup`, `rung`, `settle`. */
+  tag?: string;
+  /**
+   * Sample counters (`--sample-counters`), on the samples that read them:
+   * live Promise objects, detached DOM trees and the nodes they hold, and the
+   * heap right after the full GC those reads force.
+   */
+  promises?: number;
+  detached_trees?: number;
+  detached_nodes?: number;
+  heap_gc_mb?: number;
+  counters_ms?: number;
+}
+
+/** One sample counter across the round, with the shape of its series. */
+export interface CounterSeries {
+  key: 'promises' | 'detached_nodes' | 'heap_gc_mb';
+  label: string;
+  reads: number;
+  first: number;
+  max: number;
+  last: number;
+  /** Least-squares slope over cycles while driving; null without cycles. */
+  perCycle: number | null;
+  /** Cycles the driving reads span. */
+  cycleSpan: number;
+  /** The last reading in the settle idle, when one was taken. */
+  settle: number | null;
+  /** FLAT, LINEAR, STEP or RISING (noisy), then HELD / DRAINED at settle. */
+  shape: string;
 }
 
 export interface SamplesSummary {
@@ -240,6 +272,112 @@ function scanRises(rows: RunSample[], docs: number[], cum: number[]): RiseScan {
   };
 }
 
+const COUNTER_KEYS: Array<[CounterSeries['key'], string, number]> = [
+  // [key, label, smallest rise that is not FLAT]
+  ['promises', 'promises', 50],
+  ['detached_nodes', 'detached DOM nodes', 20],
+  ['heap_gc_mb', 'post-GC heap MB', 2],
+];
+// A rise this share of the total in one step between reads is a STEP.
+const STEP_SHARE = 0.6;
+// Settle at or below first + this share of the rise has DRAINED.
+const DRAINED_SHARE = 0.25;
+const LINEAR_R2 = 0.8;
+
+const isDrive = (r: RunSample) =>
+  r.tag !== 'settle' && r.tag !== 'setup' && r.tag !== 'rung';
+
+/**
+ * The `--sample-counters` series. Counts are not cumulative, so a reload
+ * resets them: only the last document's reads are fitted.
+ */
+export function counterSeries(rows: RunSample[]): CounterSeries[] {
+  const ok = rows.filter(r => r.error == null);
+  const docs = documentsOf(ok);
+  const lastDoc = docs.length > 0 ? docs[docs.length - 1] : 0;
+  const out: CounterSeries[] = [];
+  for (const [key, label, minRise] of COUNTER_KEYS) {
+    const reads = ok.filter(
+      (r, i) => docs[i] === lastDoc && typeof r[key] === 'number',
+    );
+    if (reads.length === 0) continue;
+    const v = (r: RunSample) => r[key] as number;
+    const drive = reads.filter(isDrive);
+    const settleReads = reads.filter(r => r.tag === 'settle');
+    const withCycles = drive.filter(r => typeof r.cycles === 'number');
+    const cycles = withCycles.map(r => r.cycles as number);
+    const cycleSpan =
+      cycles.length > 0 ? Math.max(...cycles) - Math.min(...cycles) : 0;
+    const fit =
+      withCycles.length >= 3 && cycleSpan > 0
+        ? fitSlope(cycles, withCycles.map(v))
+        : null;
+    let shape = 'too few reads';
+    if (drive.length >= 3) {
+      const rise = v(drive[drive.length - 1]) - v(drive[0]);
+      let maxStep = 0;
+      for (let i = 1; i < drive.length; i++) {
+        maxStep = Math.max(maxStep, v(drive[i]) - v(drive[i - 1]));
+      }
+      const floor = Math.max(minRise, 0.05 * Math.abs(v(drive[0])));
+      if (Math.abs(rise) < floor) shape = 'FLAT';
+      else if (rise < 0) shape = 'FALLING';
+      else if (maxStep >= STEP_SHARE * rise) shape = 'STEP';
+      else if (fit != null && fit.r2 >= LINEAR_R2) shape = 'LINEAR';
+      else shape = 'RISING (noisy)';
+      if (rise >= floor && settleReads.length > 0) {
+        const at = v(settleReads[settleReads.length - 1]);
+        shape +=
+          at <= v(drive[0]) + DRAINED_SHARE * rise
+            ? ', DRAINED at settle'
+            : ', HELD at settle';
+      }
+    }
+    const values = reads.map(v);
+    out.push({
+      key,
+      label,
+      reads: reads.length,
+      first: values[0],
+      max: Math.max(...values),
+      last: values[values.length - 1],
+      perCycle: fit?.slope ?? null,
+      cycleSpan,
+      settle:
+        settleReads.length > 0 ? v(settleReads[settleReads.length - 1]) : null,
+      shape,
+    });
+  }
+  return out;
+}
+
+/** One bullet per sample counter, or [] when the round read none. */
+export function counterLines(rows: RunSample[]): string[] {
+  const series = counterSeries(rows);
+  if (series.length === 0) return [];
+  const n = (x: number) =>
+    Number.isInteger(x) ? x.toLocaleString('en-US') : x.toFixed(1);
+  const costs = rows
+    .map(r => r.counters_ms)
+    .filter((x): x is number => typeof x === 'number');
+  const cost =
+    costs.length > 0
+      ? `, ~${Math.round(costs.reduce((a, b) => a + b, 0) / costs.length)} ms a read`
+      : '';
+  return [
+    `- Sample counters (${series[0].reads} read(s)${cost}; each read forced a full GC):`,
+    ...series.map(
+      s =>
+        `  - ${s.label}: ${n(s.first)} → max ${n(s.max)} → ${n(s.last)}` +
+        (s.perCycle != null
+          ? `, ${s.perCycle >= 0 ? '+' : ''}${s.perCycle.toFixed(2)}/cycle over ${n(s.cycleSpan)} cycles`
+          : '') +
+        (s.settle != null ? `, settle ${n(s.settle)}` : '') +
+        ` — **${s.shape}**`,
+    ),
+  ];
+}
+
 export function summarizeSamples(rows: RunSample[]): SamplesSummary {
   const ok = rows.filter(r => r.error == null);
   const docs = documentsOf(ok);
@@ -287,6 +425,13 @@ export function summarizeSamples(rows: RunSample[]): SamplesSummary {
   };
 }
 
+/** The round digest's sample-counter lines, or [] when none were read. */
+export function sampleCountersSection(runDir: string): string[] {
+  const rows = readSamples(runDir);
+  const lines = rows != null ? counterLines(rows) : [];
+  return lines.length > 0 ? ['## Between rungs', '', ...lines, ''] : [];
+}
+
 /** The leak report's "Between rungs" section, or null without samples. */
 export function samplesSection(
   runDir: string,
@@ -307,6 +452,7 @@ export function samplesSection(
         ? ` Top paths: ${s.topPaths.map(([p, n]) => `\`${p}\` ×${n}`).join(', ')}.`
         : ''),
   ];
+  lines.push(...counterLines(rows));
   const flags = runaway != null ? [`RUNAWAY: ${runaway}`, ...s.flags] : s.flags;
   for (const flag of flags) {
     lines.push(`- ⚠ **${flag}**`);
