@@ -51,7 +51,8 @@ A typical ladder investigation, in conversation:
    off, and does the settle rung give it back?" (`memlab_rate_model`,
    `memlab_settle_check`, `memlab_retention_windows`)
 3. **Find the owner:** "Who holds the newest instances?"
-   (`memlab_growth_cohort`, `memlab_trace_all`, `memlab_react_owners`)
+   (`memlab_cohort_owners`, `memlab_growth_cohort`, `memlab_trace_all`,
+   `memlab_react_owners`)
 4. **Size the fix:** "How many bytes come back if this property is cleared?"
    (`memlab_field_release_impact`, `memlab_what_if`)
 5. **Verify the fix:** "Compare the ladders from before and after the fix."
@@ -60,6 +61,17 @@ A typical ladder investigation, in conversation:
 [Reading the Numbers](./reading-the-numbers.md#how-growth-is-classified)
 explains how `memlab_leak_report` tells warm-up and one-time growth from a
 leak.
+
+`memlab_cohort_owners({run_dir})` takes the top growers from the first rung
+to the settle rung and, for each, the 400 newest instances (`n`): each is
+mapped to its owner (the nearest dominator with a class name) and the owners
+are tallied by their shortest-path label (`module:<Name>.<export>`,
+`global:<name>`), with the owners' retained size. An owner that is the
+measurement harness (`harness:<name>`) or a development-only module is
+marked. The leak report's **Top retainer** column is the top row of the same
+tally over each class's 200 newest instances (within a 15-second budget for
+the report), so a large static collection no longer wins it over the one that
+grew.
 
 `memlab_collection_diff` adds a **Keys** column from the last rung: the
 newest keys of each growing collection, flagged `UNIQUE KEYS` when they look

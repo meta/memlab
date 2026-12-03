@@ -412,6 +412,7 @@ The main list and lookup tools (`memlab_query_objects`, `memlab_class_histogram`
 
 | Tool | Use it when |
 | --- | --- |
+| `memlab_cohort_owners` | Per growing class, who owns its NEWEST instances (the cohort a ladder added): each mapped to its owner and tallied by the owner's shortest-path label (`module:<Name>.<export>`, `global:<name>`), with the owners' retained size and whether the owner is the measurement harness or a dev-only module. The leak report's "Top retainer" column is its top row over 200 instances. |
 | `memlab_react_owners` | Name the React COMPONENT behind a population of plain `Object`s. Fibers and hooks are all `Object` in a production bundle, so every class-name heuristic — including `helpers.owner` — walks past them. |
 | `memlab_react_stale_refs` | Live React state pointing at dead UI: effect cleanups on MOUNTED fibers that captured now-detached DOM (grouped by component and variable, with hook scope and module), and Map/Set/object registries holding scope instances, DOM nodes or fibers of UNMOUNTED components, with bytes freed by deleting them. |
 | `memlab_population_vs_owners` | STRUCTURAL or ACCUMULATING? One record per live owner is a baseline; many records per owner is a leak. |
@@ -740,7 +741,7 @@ issues using the MCP tools. It covers:
 1. **Register the ladder**: "Register these snapshots as ladder `feed-scroll`" (`memlab_ladder`)
 2. **Find what grows**: "Which classes and shapes grow every cycle?" (`memlab_leak_report`, `memlab_shape_census_diff`, `memlab_collection_diff`)
 3. **Tell a leak from a working set or backlog**: "Does this growth plateau, and does the settle rung give it back?" (`memlab_rate_model`, `memlab_settle_check`, `memlab_retention_windows`)
-4. **Find the owner**: "Who holds the newest instances?" (`memlab_growth_cohort`, `memlab_trace_all`, `memlab_react_owners`)
+4. **Find the owner**: "Who holds the newest instances?" (`memlab_cohort_owners`, `memlab_growth_cohort`, `memlab_trace_all`, `memlab_react_owners`)
 5. **Size the fix**: "How many bytes come back if this property is cleared?" (`memlab_field_release_impact`, `memlab_what_if`)
 6. **Verify the fix**: "Compare the before and after ladders" (`memlab_verify_fix`, `memlab_replicate`)
 

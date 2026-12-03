@@ -1,0 +1,197 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+/**
+ * Unit tests for `memlab_cohort_owners` (cohort-owners.ts,
+ * tools/cohort-owners.ts) and the leak report's "Top retainer" vote, which
+ * uses it: the owners of a class's NEWEST instances, by owner path label, so
+ * a large static collection does not win the vote over the one that grew.
+ *
+ *   npm run build-pkg && npm run test-units
+ *
+ * Runs against the BUILT dist/. The rungs are real heap snapshots of this
+ * process.
+ */
+import './test-isolation.mjs';
+import assert from 'assert/strict';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import {test} from 'node:test';
+import {fileURLToPath, pathToFileURL} from 'url';
+import v8 from 'v8';
+import {z} from 'zod';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const dist = path.join(here, '..', 'dist');
+if (!fs.existsSync(path.join(dist, 'cohort-owners.js'))) {
+  console.error(
+    'check-cohort-owners: dist/cohort-owners.js is missing; build first.',
+  );
+  process.exit(1);
+}
+const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
+const {cohortOwners, newestFirst, nearestOwner} =
+  await load('cohort-owners.js');
+const {registerCohortOwners, topGrowers} = await load('tools/cohort-owners.js');
+const {registerLeakReport} = await load('tools/leak-report.js');
+const {ownerLabelKind} = await load('heap-families.js');
+const {withSnapshotAt} = await load('snapshot-borrow.js');
+
+const core = (await import('@memlab/core')).default;
+core.config.errorHandling = core.ErrorHandling.Throw;
+
+/** The tool's handler, with its schema's defaults applied as the SDK does. */
+function handlerOf(register) {
+  let handler;
+  let shape;
+  register({
+    tool: (_name, _description, schema, cb) => {
+      shape = schema;
+      handler = cb;
+    },
+  });
+  return args => handler(z.object(shape).parse(args));
+}
+
+const textOf = r => r.content.map(c => c.text ?? '').join('\n');
+
+class CohortItemFixture {
+  constructor(i) {
+    this.i = i;
+  }
+}
+
+/**
+ * Rungs of a page with a large STATIC Map of items, filled before the first
+ * rung, and a Set that gains 100 items per rung. The last rung also has
+ * 10 items in harness state (`__memlabStash`).
+ */
+function writeRound() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cohort-owners-'));
+  fs.mkdirSync(path.join(dir, 'snapshots'));
+  globalThis.__fixtureStatic = new Map();
+  for (let i = 0; i < 600; i++) {
+    globalThis.__fixtureStatic.set(i, new CohortItemFixture(i));
+  }
+  globalThis.__fixtureGrowing = new Set();
+  const rungs = [];
+  for (let r = 0; r < 3; r++) {
+    for (let i = 0; i < 100; i++) {
+      globalThis.__fixtureGrowing.add(
+        new CohortItemFixture(1000 + r * 100 + i),
+      );
+    }
+    if (r === 2) {
+      globalThis.__memlabStash = Array.from(
+        {length: 10},
+        (_, i) => new CohortItemFixture(-i),
+      );
+    }
+    const file = v8.writeHeapSnapshot(
+      path.join(dir, 'snapshots', `rung_0${r}_c${r * 10}.heapsnapshot`),
+    );
+    rungs.push({index: r, path: file, cycles: r * 10});
+  }
+  delete globalThis.__fixtureStatic;
+  delete globalThis.__fixtureGrowing;
+  delete globalThis.__memlabStash;
+  fs.writeFileSync(
+    path.join(dir, 'run.json'),
+    JSON.stringify({rungs, totals: {cycles: 20}}),
+  );
+  return {dir, rungs: rungs.map(r => r.path)};
+}
+
+const round = writeRound();
+
+function items(snap) {
+  const out = [];
+  snap.nodes.forEach(n => {
+    if (n.name === 'CohortItemFixture' && n.type === 'object' && n.hasPathEdge)
+      out.push(n);
+  });
+  return out;
+}
+
+test('owner labels of dev globals, dev modules and the harness are marked', () => {
+  assert.equal(
+    ownerLabelKind('global:$RefreshSig$.allSignaturesByType'),
+    'dev',
+  );
+  assert.equal(ownerLabelKind('harness:__memlabWork'), 'harness');
+  assert.equal(ownerLabelKind('global:Store.ChatCollection'), null);
+});
+
+test('topGrowers ranks by instance delta and drops shrinkers', () => {
+  const g = topGrowers(
+    new Map([
+      ['A', 10],
+      ['B', 5],
+      ['C', 9],
+    ]),
+    new Map([
+      ['A', 12],
+      ['B', 50],
+      ['C', 1],
+      ['D', 3],
+    ]),
+    2,
+  );
+  assert.deepEqual(g, [
+    {name: 'B', delta: 45},
+    {name: 'D', delta: 3},
+  ]);
+});
+
+test('the newest cohort is owned by the collection that grew', async () => {
+  await withSnapshotAt(round.rungs[1], snap => {
+    const all = items(snap);
+    assert.ok(all.length >= 800);
+    const owner = nearestOwner(all[0]);
+    assert.ok(owner?.named, 'a Map or Set, not its backing store');
+    const newest = cohortOwners(snap, newestFirst(all, 60), {top: 3});
+    assert.equal(newest.sampled, 60);
+    assert.equal(newest.rows[0].label, 'global:__fixtureGrowing');
+    assert.equal(newest.rows[0].count, 60);
+    assert.equal(newest.rows[0].owners, 1);
+    // Over the whole population the static Map wins: the vote the leak
+    // report no longer takes.
+    const everyone = cohortOwners(snap, all, {top: 1});
+    assert.equal(everyone.rows[0].label, 'global:__fixtureStatic');
+    // A deadline in the past stops at once.
+    assert.equal(
+      cohortOwners(snap, all, {deadline: Date.now() - 1}).timedOut,
+      true,
+    );
+  });
+});
+
+test('memlab_cohort_owners picks growers from the round and marks the harness', async () => {
+  const run = handlerOf(registerCohortOwners);
+  const text = textOf(
+    await run({run_dir: round.dir, classes: ['CohortItemFixture'], n: 100}),
+  );
+  assert.match(text, /### `CohortItemFixture` — 100 newest of 91\d/);
+  assert.match(text, /`harness:__memlabStash`[^\n]*⚙ harness/);
+  assert.match(text, /`global:__fixtureGrowing`/);
+  const picked = textOf(await run({run_dir: round.dir, max_classes: 3}));
+  assert.match(picked, /CohortItemFixture` — \d+ newest of 91\d \(\+\d+/);
+});
+
+test('leak_report names the growing collection as Top retainer', async () => {
+  const run = handlerOf(registerLeakReport);
+  const text = textOf(await run({run_dir: round.dir, min_growth_count: 20}));
+  const row = text.split('\n').find(l => l.startsWith('| CohortItemFixture'));
+  assert.ok(row, text);
+  assert.match(row, /__fixtureGrowing/);
+  assert.doesNotMatch(row, /__fixtureStatic/);
+  assert.match(text, /tallies the owners of the class's 200 NEWEST/);
+});

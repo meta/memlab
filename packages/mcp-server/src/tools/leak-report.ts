@@ -74,6 +74,8 @@ import {
   hasDevSignal,
 } from './dev-artifacts.js';
 import {getFirstNonFrameworkRetainer} from './detached-dom.js';
+import {cohortOwners} from '../cohort-owners.js';
+import type {OwnerKind} from '../cohort-owners.js';
 import {
   formatProductionPath,
   shortestPathAvoidingDevEdges,
@@ -121,6 +123,65 @@ function errorText(err: unknown): string {
  */
 const PROVENANCE_SAMPLES = 8;
 const RETAINER_SAMPLES = 3;
+/**
+ * Newest instances per class the "Top retainer" vote tallies, the way
+ * `memlab_cohort_owners` does. Three named a generic holder (`Object .map`)
+ * where a few hundred name the collection that grew.
+ */
+const COHORT_SAMPLES = 200;
+/** Wall clock for the whole cohort vote; a class past it votes over 3. */
+const COHORT_BUDGET_MS = 15_000;
+
+/** A bounded min-heap of the highest node ids seen, by node index. */
+class NewestWindow {
+  readonly ids: number[] = [];
+  readonly idx: number[] = [];
+  constructor(private readonly cap: number) {}
+  push(id: number, index: number): void {
+    const {ids, idx} = this;
+    if (ids.length < this.cap) {
+      ids.push(id);
+      idx.push(index);
+      for (let i = ids.length - 1; i > 0;) {
+        const p = (i - 1) >> 1;
+        if (ids[p] <= ids[i]) break;
+        [ids[p], ids[i]] = [ids[i], ids[p]];
+        [idx[p], idx[i]] = [idx[i], idx[p]];
+        i = p;
+      }
+      return;
+    }
+    if (id <= ids[0]) return;
+    ids[0] = id;
+    idx[0] = index;
+    for (let i = 0; ;) {
+      const l = 2 * i + 1;
+      const r = l + 1;
+      let m = i;
+      if (l < ids.length && ids[l] < ids[m]) m = l;
+      if (r < ids.length && ids[r] < ids[m]) m = r;
+      if (m === i) break;
+      [ids[m], ids[i]] = [ids[i], ids[m]];
+      [idx[m], idx[i]] = [idx[i], idx[m]];
+      i = m;
+    }
+  }
+  /** Node indexes, newest first. */
+  newestFirst(): number[] {
+    return this.ids
+      .map((id, i) => [id, this.idx[i]])
+      .sort((a, b) => b[0] - a[0])
+      .map(([, index]) => index);
+  }
+}
+
+interface CohortVote {
+  label: string;
+  votes: number;
+  of: number;
+  kind: OwnerKind;
+  populationLabel: string | null;
+}
 
 // A class whose instances are overwhelmingly dev-root-retained is a measurement
 // artifact in production terms, whatever its growth curve looks like. Matches
@@ -158,6 +219,10 @@ interface Evidence {
   // `growthSamples` below for why this, and not `samples`, drives the retainer
   // column.
   newest: IHeapNode[];
+  /** The COHORT_SAMPLES newest traceable instances, for the owner vote. */
+  cohort: NewestWindow;
+  /** The cohort's owner vote, or null when the time budget ran out first. */
+  cohortVote: CohortVote | null;
   // Largest traceable instance — what the follow-up retainer_trace should
   // target. `anyExample` is the fallback when nothing in the class is
   // traceable, so the report still names a node instead of nothing.
@@ -452,7 +517,9 @@ function growthRetainer(ev: Evidence): {
   votes: number;
   of: number;
   populationLabel: string | null;
+  kind?: OwnerKind;
 } {
+  if (ev.cohortVote != null) return ev.cohortVote;
   const growth = modalRetainer(ev.newest);
   const population = modalRetainer(ev.samples);
   return {
@@ -1013,6 +1080,8 @@ export function registerLeakReport(server: McpServer): void {
             gatedWhy: null,
             samples: [],
             newest: [],
+            cohort: new NewestWindow(COHORT_SAMPLES),
+            cohortVote: null,
             example: null,
             exampleRetained: -1,
             anyExample: null,
@@ -1052,6 +1121,7 @@ export function registerLeakReport(server: McpServer): void {
           if (ev.anyExample == null) ev.anyExample = node;
           if (!node.hasPathEdge) return;
           if (ev.samples.length < MAX_SAMPLES_PER_CLASS) ev.samples.push(node);
+          ev.cohort.push(node.id, node.nodeIndex);
           // Keep the highest-id traceable instances — the class's newest, i.e.
           // the cohort the ladder's growth is made of. Insertion into a window
           // this small (8) is cheaper than sorting the class at the end.
@@ -1104,6 +1174,47 @@ export function registerLeakReport(server: McpServer): void {
               ...ev.samples.filter(s => s.id !== (ev.example as IHeapNode).id),
             ];
           }
+        }
+
+        // The "Top retainer" vote: owners of the newest cohort, in rank order
+        // so the rows a reader acts on are voted first, bounded in time.
+        const cohortDeadline = Date.now() + COHORT_BUDGET_MS;
+        let cohortFallbacks = 0;
+        for (const c of candidates) {
+          const ev = evidence.get(c.key);
+          if (ev == null || ev.cohort.ids.length === 0) continue;
+          if (Date.now() > cohortDeadline) {
+            cohortFallbacks++;
+            continue;
+          }
+          const nodes = ev.cohort
+            .newestFirst()
+            .map(i => snapshot.nodes.get(i))
+            .filter((x): x is IHeapNode => x != null);
+          const growth = cohortOwners(snapshot, nodes, {
+            top: 1,
+            reached,
+            deadline: cohortDeadline,
+          });
+          const best = growth.rows[0];
+          if (best == null || growth.timedOut) {
+            cohortFallbacks++;
+            continue;
+          }
+          const population = cohortOwners(snapshot, ev.samples, {top: 1})
+            .rows[0];
+          ev.cohortVote = {
+            label: best.label,
+            votes: best.count,
+            of: growth.sampled,
+            kind: best.kind,
+            populationLabel:
+              population != null &&
+              population.label !== best.label &&
+              ev.samples.length >= 3
+                ? population.label
+                : null,
+          };
         }
 
         // The settle rung, when the round captured one.
@@ -1642,9 +1753,18 @@ export function registerLeakReport(server: McpServer): void {
                   `\`${label}\`: newest → \`${clampLabel(g.label, 60)}\`, population at large → \`${clampLabel(g.populationLabel, 60)}\``,
                 );
               }
-              const shown =
-                g.of > 1 ? `${g.label} (${g.votes}/${g.of})` : g.label;
-              return shown.length > 44 ? shown.slice(0, 41) + '…' : shown;
+              const mark =
+                g.kind === 'harness'
+                  ? '⚙ harness '
+                  : g.kind === 'dev'
+                    ? 'dev-only '
+                    : '';
+              const votes = g.of > 1 ? ` (${g.votes}/${g.of})` : '';
+              const name =
+                g.label.length > 44 - votes.length - mark.length
+                  ? g.label.slice(0, 41 - votes.length - mark.length) + '…'
+                  : g.label;
+              return `${mark}${name}${votes}`;
             })(),
             verdict,
           ];
@@ -1892,7 +2012,11 @@ export function registerLeakReport(server: McpServer): void {
 
         lines.push(
           '',
-          '_"Top retainer" votes over the class\'s NEWEST instances (highest node ids — V8 allocates ids monotonically, so those are the growth cohort), not over its whole population. ' +
+          `_"Top retainer" tallies the owners of the class's ${COHORT_SAMPLES} NEWEST instances (highest node ids — V8 allocates ids monotonically, so those are the growth cohort) by the owner's shortest-path label, as \`memlab_cohort_owners\` does (call it for the full owner table); "⚙ harness" / "dev-only" marks an owner a production page does not have. ` +
+            (cohortFallbacks > 0
+              ? `${cohortFallbacks} class(es) past the ${COHORT_BUDGET_MS / 1000}s vote budget fell back to the first retainer of ${RETAINER_SAMPLES} instances. `
+              : '') +
+            'It is not a vote over the whole population. ' +
             'Voting over the population reports whoever holds the MOST instances, which is a large static collection whenever one exists, and is not what grew. ' +
             'It is a small sample of a heuristic cohort — confirm with `memlab_collection_trend` on the named collection before acting, since a retainer that is itself flat across the ladder contributed none of the growth._',
         );

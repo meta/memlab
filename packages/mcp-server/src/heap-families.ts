@@ -13,6 +13,7 @@ import {tickAnalysis} from './analysis-budget.js';
 import {loadedCodeKind, scriptSourceStringData} from './heap-budget.js';
 import {moduleRecords} from './module-registry.js';
 import {classifyModuleName} from './dev-modules.js';
+import {DEV_GLOBAL_EDGE_NAMES, devEdgeReason} from './dev-edges.js';
 import {
   harnessClassifyEnabled,
   harnessWrapperParts,
@@ -496,7 +497,8 @@ export class PathOwnerLabeler {
           stage = PLUMBING_EDGES.has(en) ? 4 : 3;
         } else if (
           (from.name.startsWith('Window') ||
-            from.name.includes('GlobalScope')) &&
+            from.name.includes('GlobalScope') ||
+            from.name === 'global') &&
           e.type === 'property'
         ) {
           if (isHarnessGlobalName(en) && harnessClassifyEnabled()) {
@@ -535,6 +537,15 @@ export function ownerLabelKind(label: string): 'harness' | 'dev' | null {
   if (label.startsWith('harness:')) return 'harness';
   const m = /^module:([^.]+)/.exec(label);
   if (m != null && classifyModuleName(m[1]).dev) return 'dev';
+  // A global only a dev build or devtools install (`$RefreshSig$`, a
+  // devtools hook).
+  const g = /^global:([^.]+)/.exec(label);
+  if (
+    g != null &&
+    (DEV_GLOBAL_EDGE_NAMES.has(g[1]) || devEdgeReason(g[1], null) != null)
+  ) {
+    return 'dev';
+  }
   return null;
 }
 

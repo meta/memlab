@@ -401,6 +401,10 @@ const GROUPS: Group[] = [
     question: 'Who owns the growth / why is X retained?',
     tools: [
       [
+        'memlab_cohort_owners',
+        "Per growing class, who owns its NEWEST instances (the cohort a ladder added): each mapped to its owner and tallied by the owner's shortest-path label (`module:<Name>.<export>`, `global:<name>`), with the owners' retained size and whether the owner is the measurement harness or a dev-only module. The leak report's \"Top retainer\" column is its top row over 200 instances.",
+      ],
+      [
         'memlab_react_owners',
         'Name the React COMPONENT behind a population of plain `Object`s. Fibers and hooks are all `Object` in a production bundle, so every class-name heuristic — including `helpers.owner` — walks past them.',
       ],
