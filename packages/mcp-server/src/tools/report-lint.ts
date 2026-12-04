@@ -43,8 +43,10 @@ export interface ReportClaim {
 /** Claim words, most specific first; each line can carry several. */
 const CLAIM_WORDS: Array<[ClaimClass, RegExp]> = [
   [
+    // A negation, up to three words, then "leak": "not a memory leak", "not
+    // an unbounded leak". "not only" / "no doubt" do not negate.
     'not-leak',
-    /\b(?:not|no|isn'?t|never)\s+(?:(?:an?|the|real|production|confirmed|true|actual)\s+){0,3}leaks?\b|\bnot leaking\b/i,
+    /\b(?:not|no|isn'?t|aren'?t|never)\s+(?:(?!(?:only|just|doubt|surprisingly|stops?|stopped|ceases?)\b)[\w-]+\s+){0,3}leak(?:s|ing)?\b/i,
   ],
   ['dev-only', /\bdev(?:elopment)?[- ]only\b|\bdev(?:tools)? artifacts?\b/i],
   [
@@ -58,16 +60,17 @@ const CLAIM_WORDS: Array<[ClaimClass, RegExp]> = [
   ],
   [
     'leak',
-    /\b(?:production|real|confirmed|true) leaks?\b|\bleaks? (?:candidate )?(?:confirmed|PASS)\b/i,
+    /\b(?:production|real|confirmed|true) (?:(?:memory|heap) )?leaks?\b|\bleaks? (?:candidate )?(?:confirmed|PASS)\b/i,
   ],
 ];
 
 /**
  * A negated classification states none: "not unbounded" is not a bounded
- * claim, and "not dev-only" says nothing the gate checks.
+ * claim, and "not dev-only" / "not a devtools artifact" say nothing the gate
+ * checks.
  */
 const NEGATED =
-  /\b(?:not|no|isn'?t|aren'?t|never|nor)\s+(?:(?:an?|really|truly|actually|yet)\s+)?(?:unbounded|bounded|capped|transient|dev(?:elopment)?[- ]only)\b/gi;
+  /\b(?:not|no|isn'?t|aren'?t|never|nor)\s+(?:(?:an?|really|truly|actually|yet)\s+)?(?:unbounded|bounded|capped|transient|dev(?:elopment)?[- ]only|dev(?:tools)? artifacts?)\b/gi;
 
 /**
  * Words the tools print in backticks that are verdicts, not populations: the

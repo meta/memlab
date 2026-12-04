@@ -131,6 +131,21 @@ test('parseReportClaims: a negated claim is not the positive claim', () => {
   assert.deepEqual(of('`Foo` is a production leak.'), [['leak']]);
 });
 
+test('parseReportClaims: any words between a negation and "leak", and a negated devtools artifact', () => {
+  const of = line => parseReportClaims(line).map(c => c.claims);
+  assert.deepEqual(of('`Foo` is not a memory leak.'), [['not-leak']]);
+  assert.deepEqual(of('`Foo` is not an unbounded leak.'), [['not-leak']]);
+  assert.deepEqual(of('`Foo` is not an unbounded production leak.'), [
+    ['not-leak'],
+  ]);
+  assert.deepEqual(of('`Foo` is not leaking.'), [['not-leak']]);
+  assert.deepEqual(of('`Foo` is not a devtools artifact.'), []);
+  assert.deepEqual(of('`Foo` is a devtools artifact.'), [['dev-only']]);
+  assert.deepEqual(of('`Foo` is a production memory leak.'), [['leak']]);
+  assert.deepEqual(of('`Foo` is not only a real leak.'), [['leak']]);
+  assert.deepEqual(of('No doubt `Foo` is a real leak.'), [['leak']]);
+});
+
 test('each claim is recomputed with the leak gate and contradictions are flagged', async () => {
   let shape;
   let handler;
