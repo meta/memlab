@@ -297,6 +297,51 @@ test('a fault cold start split is the measurement, not a broken ladder', () => {
   );
 });
 
+test('media the browser blocked on its own is caveated; --block-url blocks are not', () => {
+  const traced = (patterns, extra = {}) => ({
+    ...base(),
+    network_trace: {patterns},
+    ...extra,
+  });
+  const media = reasons => ({
+    glob: '*/v/t6*',
+    media: true,
+    requests: 66,
+    finished: 21,
+    failed: 0,
+    blocked: 45,
+    ...(reasons != null ? {blocked_reasons: reasons} : {}),
+    errors: {},
+  });
+  const bad = auditManifest(traced([media({'mixed-content': 45})]));
+  assert.equal(status(bad, 'media requests'), 'caveat');
+  const detail = bad.checks.find(c => c.name === 'media requests').detail;
+  assert.match(
+    detail,
+    /^≥50% of media requests were blocked by the browser, not by `--block-url` \(environment\): 45 of 66/,
+  );
+  assert.match(
+    detail,
+    /66 request\(s\), 0 failed \(0%\), 45 blocked \(mixed-content ×45\)/,
+  );
+  // Blocked by the round's own --block-url: an info row naming it.
+  const own = auditManifest(traced([media({inspector: 45})]));
+  assert.equal(status(own, 'media requests'), 'info');
+  assert.match(
+    own.checks.find(c => c.name === 'media requests').detail,
+    /45 blocked \(--block-url ×45\)/,
+  );
+  // An older record without reasons, in a round run with --block-url.
+  const old = auditManifest(
+    traced([media(null)], {config: {block_url: ['*/v/t6*']}}),
+  );
+  assert.equal(status(old, 'media requests'), 'info');
+  assert.match(
+    old.checks.find(c => c.name === 'media requests').detail,
+    /45 blocked \(reason not recorded\)/,
+  );
+});
+
 test('a traced round where most media requests failed is caveated as environment', () => {
   const traced = patterns => ({...base(), network_trace: {patterns}});
   const media = (requests, finished, failed) => ({

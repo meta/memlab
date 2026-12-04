@@ -90,7 +90,7 @@ interface RunManifest {
   served_gates?: {dead?: string[]; not_served?: string[]};
   caveats?: string[];
   /** `combos` is what was DRIVEN: the runner drops combos that fail smoke. */
-  config?: {combos?: string[]};
+  config?: {combos?: string[]; block_url?: unknown};
   provisional_notes?: string[];
   stop_reason?: string;
   /** `dev_build: false` is a production-like (minified, __DEV__=0) round. */
@@ -128,9 +128,14 @@ interface RunManifest {
       requests?: number;
       finished?: number;
       failed?: number;
+      /** Loads the browser blocked, and its `blockedReason` counts. */
+      blocked?: number;
+      blocked_reasons?: Record<string, number>;
       errors?: Record<string, number>;
     }>;
   } | null;
+  /** `--block-url` globs the round ran with. */
+  url_blocks?: unknown;
 }
 
 /**
@@ -800,9 +805,24 @@ function networkCheck(m: RunManifest): AuditCheck | null {
       .map(([text, count]) => `${text} ×${formatNumber(count)}`);
     return (
       `\`${p.glob ?? '?'}\`${p.media ? ' (media)' : ''}: ${formatNumber(p.requests ?? 0)} request(s), ` +
-      `${formatNumber(p.failed ?? 0)} failed (${rate}%)${top.length > 0 ? ` — ${top.join(', ')}` : ''}`
+      `${formatNumber(p.failed ?? 0)} failed (${rate}%)${top.length > 0 ? ` — ${top.join(', ')}` : ''}` +
+      blockedText(p)
     );
   };
+  // Blocked by the browser itself, not by `--block-url` (`inspector`).
+  const browserBlocked = (p: (typeof patterns)[number]): number =>
+    p.blocked_reasons != null
+      ? Object.entries(p.blocked_reasons)
+          .filter(([r]) => r !== 'inspector')
+          .reduce((n, [, c]) => n + c, 0)
+      : (p.blocked ?? 0);
+  const blockedMedia = patterns.filter(
+    p =>
+      p.media === true &&
+      (p.requests ?? 0) >= MIN_MEDIA_REQUESTS &&
+      browserBlocked(p) / Math.max(p.requests ?? 0, 1) >= MEDIA_FAILURE_RATE &&
+      !blocksUrls(m),
+  );
   const failing = patterns.filter(
     p =>
       p.media === true &&
@@ -823,11 +843,47 @@ function networkCheck(m: RunManifest): AuditCheck | null {
         'Re-drive where media loads, or answer media requests with fixtures, before calling it a leak.',
     };
   }
+  if (blockedMedia.length > 0) {
+    const blocked = blockedMedia.reduce((n, p) => n + browserBlocked(p), 0);
+    const total = blockedMedia.reduce((n, p) => n + (p.requests ?? 0), 0);
+    return {
+      name: 'media requests',
+      status: 'caveat',
+      detail:
+        `≥${Math.round(MEDIA_FAILURE_RATE * 100)}% of media requests were blocked by the browser, not by \`--block-url\` (environment): ` +
+        `${formatNumber(blocked)} of ${formatNumber(total)}. ${blockedMedia.map(line).join('; ')}. ` +
+        'Those loads never ran, so the round did not drive the working media path either; ' +
+        'find why the browser blocked them (run.json `network_trace` `blocked_reasons` names the reason on rounds that record it), or answer media requests with fixtures, before calling media growth a leak.',
+    };
+  }
   return {
     name: 'media requests',
     status: 'info',
     detail: `Network trace: ${patterns.map(line).join('; ')}.`,
   };
+}
+
+/** The round ran with `--block-url`: a blocked load may be its own. */
+function blocksUrls(m: RunManifest): boolean {
+  const list = m.config?.block_url;
+  return (Array.isArray(list) && list.length > 0) || m.url_blocks != null;
+}
+
+/** `, 45 blocked (mixed-content ×45)`, or '' when none was blocked. */
+function blockedText(p: {
+  blocked?: number;
+  blocked_reasons?: Record<string, number>;
+}): string {
+  const n = p.blocked ?? 0;
+  if (n === 0) return '';
+  const reasons = Object.entries(p.blocked_reasons ?? {})
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 2)
+    .map(
+      ([r, c]) =>
+        `${r === 'inspector' ? '--block-url' : r} ×${formatNumber(c)}`,
+    );
+  return `, ${formatNumber(n)} blocked (${reasons.length > 0 ? reasons.join(', ') : 'reason not recorded'})`;
 }
 
 const MIN_ARM_RUNGS = 2;
