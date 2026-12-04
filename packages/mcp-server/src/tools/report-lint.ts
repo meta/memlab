@@ -44,9 +44,9 @@ export interface ReportClaim {
 const CLAIM_WORDS: Array<[ClaimClass, RegExp]> = [
   [
     // A negation, up to three words, then "leak": "not a memory leak", "not
-    // an unbounded leak". "not only" / "no doubt" do not negate.
+    // an unbounded leak", "nor a leak". "not only" / "no doubt" do not negate.
     'not-leak',
-    /\b(?:not|no|isn'?t|aren'?t|never)\s+(?:(?!(?:only|just|doubt|surprisingly|stops?|stopped|ceases?)\b)[\w-]+\s+){0,3}leak(?:s|ing)?\b/i,
+    /\b(?:not|no|isn'?t|aren'?t|never|nor)\s+(?:(?!(?:only|just|doubt|surprisingly|stops?|stopped|ceases?)\b)[\w-]+\s+){0,3}leak(?:s|ing)?\b/i,
   ],
   ['dev-only', /\bdev(?:elopment)?[- ]only\b|\bdev(?:tools)? artifacts?\b/i],
   [
