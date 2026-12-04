@@ -400,9 +400,10 @@ export async function evidenceGate(p: GateParams): Promise<{
 
 /**
  * The overall verdict of the rows a key matched. One population: its gate.
- * Several: PASS only when they are one name in one kind (a class split by
- * node type) and exactly one of them passes; otherwise the key does not say
- * which population is meant, and any pass makes it `ambiguous`.
+ * Several: PASS when they are one name in one kind (a class split by node
+ * type) and any of them passes, since every row is that class; otherwise the
+ * key does not say which population is meant, and any pass makes it
+ * `ambiguous`.
  */
 export function gateOutcome(
   rows: ReadonlyArray<{kind: string; gate: {pass: boolean}}>,
@@ -410,7 +411,7 @@ export function gateOutcome(
 ): {pass: boolean; ambiguous: boolean} {
   const passing = rows.filter(r => r.gate.pass).length;
   const oneName = exact && new Set(rows.map(r => r.kind)).size === 1;
-  const pass = passing === 1 && (rows.length === 1 || oneName);
+  const pass = passing > 0 && (rows.length === 1 || oneName);
   return {pass, ambiguous: !pass && passing > 0};
 }
 

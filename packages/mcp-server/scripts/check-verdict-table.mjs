@@ -340,6 +340,11 @@ test('a substring key that matches several populations is AMBIGUOUS, not a PASS'
     gateOutcome([row('class', true), row('class', false)], true),
     {pass: true, ambiguous: false},
   );
+  // Both of its rows passing is more evidence, not less.
+  assert.deepEqual(
+    gateOutcome([row('class', true), row('class', true)], true),
+    {pass: true, ambiguous: false},
+  );
   assert.deepEqual(
     gateOutcome([row('class', true), row('class', false)], false),
     {pass: false, ambiguous: true},
