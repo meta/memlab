@@ -249,4 +249,26 @@ test('a chain at the walk cap reads as a floor and is still flagged at settle', 
     lines,
     /≥200,000 at settle \(at the walk cap, so not comparable with c0;/,
   );
+  // A baseline far below the cap: the floor still proves the growth.
+  const below = settleChainFlags(
+    [
+      {
+        label: 'grew',
+        series: [10, 12],
+        settle: 200_000,
+        settlePending: 1,
+        settleShown: 1,
+        settleCapped: true,
+      },
+    ],
+    0,
+    'c0',
+    null,
+  ).join('\n');
+  assert.match(
+    below,
+    /≥200,000 at settle \(at least \+199,990 over c0, the walk stopped at its cap;/,
+    below,
+  );
+  assert.doesNotMatch(below, /not comparable/);
 });

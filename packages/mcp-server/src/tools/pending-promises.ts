@@ -334,6 +334,23 @@ export function chainBaselineIndex(
  * count of roots or of the root's own reactions hides. A row whose own count
  * already shows the growth is the HELD line's, not this one's.
  */
+/**
+ * The settle chain against the baseline. A chain at the walk cap is a floor:
+ * only a baseline at or above it cannot be compared; below it, the floor
+ * still proves at least that much growth.
+ */
+function settleVsBaseline(
+  settle: number,
+  base: number,
+  atCap: boolean,
+  baselineLabel: string,
+): string {
+  if (!atCap) return `+${formatNumber(settle - base)} over ${baselineLabel}`;
+  return base >= settle
+    ? `at the walk cap, so not comparable with ${baselineLabel}`
+    : `at least +${formatNumber(settle - base)} over ${baselineLabel}, the walk stopped at its cap`;
+}
+
 export function settleChainFlags(
   rows: readonly ChainLengthRow[],
   baselineIdx: number,
@@ -368,7 +385,7 @@ export function settleChainFlags(
             : '';
       const s = r.settle as number;
       const atCap = r.settleCapped === true;
-      return `- ${r.label}: chain ${r.series.map(v => (v == null ? '—' : formatNumber(v))).join(' → ')} → ${atCap ? '≥' : ''}${formatNumber(s)} at settle (${atCap ? `at the walk cap, so not comparable with ${baselineLabel}` : `+${formatNumber(s - base)} over ${baselineLabel}`}; the row itself reads ${formatNumber(r.settleShown ?? 0)})${single}`;
+      return `- ${r.label}: chain ${r.series.map(v => (v == null ? '—' : formatNumber(v))).join(' → ')} → ${atCap ? '≥' : ''}${formatNumber(s)} at settle (${settleVsBaseline(s, base, atCap, baselineLabel)}; the row itself reads ${formatNumber(r.settleShown ?? 0)})${single}`;
     }),
   ];
 }
