@@ -251,7 +251,10 @@ export interface GateParams {
  * gap makes the Shape `unknown`; a missing settle rung only leaves the
  * ladder without a settle reading.
  */
-function missingRungNotes(pop: SavedPopulation): string[] {
+function missingRungNotes(
+  pop: SavedPopulation,
+  settleLabel: string | null,
+): string[] {
   const gaps = drivenGaps(pop);
   const settle = (pop.missing ?? []).filter(l => !gaps.includes(l));
   const list = (ls: string[]) => ls.map(l => `\`${l}\``).join(', ');
@@ -261,11 +264,15 @@ function missingRungNotes(pop: SavedPopulation): string[] {
           `> ⚠️ No node-id list on ${list(gaps)} (the code failed there, or returned something else): the series has a gap, so its Shape is \`unknown\`. Fix the code for that rung and save it again.`,
         ]
       : []),
-    ...(settle.length > 0
+    ...(settle.length > 0 && settleLabel != null
       ? [
-          `> ⚠️ No node-id list on the settle rung ${list(settle)}: the gate reads this ladder as having no settle reading. Fix the code for that rung and save it again to check survival at settle.`,
+          `_No node-id list on the settle rung ${list(settle)}; the gate reads the saved settle rung \`${settleLabel}\` instead._`,
         ]
-      : []),
+      : settle.length > 0
+        ? [
+            `> ⚠️ No node-id list on the settle rung ${list(settle)}: the gate reads this ladder as having no settle reading. Fix the code for that rung and save it again to check survival at settle.`,
+          ]
+        : []),
   ];
 }
 
@@ -289,7 +296,7 @@ async function savedPopulationGate(
       `Ladder: the ${t.labels.length} rungs it was saved on (${t.labels[0]} → ${t.labels[t.labels.length - 1]})${hasSettle ? `, settle \`${t.settleLabel}\`` : `, no settle rung (${t.settleNote ?? 'none saved'})`}.`,
       `_${GATE_RULE}_`,
       '_Each rung counts the node ids the saved code returned there; class, owner and bound are read on the last driven rung._',
-      ...missingRungNotes(pop),
+      ...missingRungNotes(pop, t.settleLabel ?? null),
       ...(settleSkippedNote(t) != null ? [settleSkippedNote(t) as string] : []),
       ...(given
         ? [

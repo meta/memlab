@@ -541,6 +541,39 @@ test('a saved population with two settle-named rungs gates the driven ones only'
   );
 });
 
+test('an unsaved settle rung beside a saved one names the settle rung the gate reads', async () => {
+  const early = path.join(dir, 'rung_98_settle.heapsnapshot');
+  if (!fs.existsSync(early)) fs.copyFileSync(settle, early);
+  const code =
+    "const ids = []; snapshot.nodes.forEach(n => { if (n.type === 'object' && n.name === 'LeakItemFixture') ids.push(n.id); }); result = helpers.rung.label.includes('rung_98') ? 'not ids' : {ids};";
+  const saved = await evalAcross(
+    z.object(eShape).parse({
+      paths: [...rungs, early, settle],
+      code,
+      save_as: 'oneSettleSaved',
+    }),
+    {},
+  );
+  const st = saved.content.map(c => c.text).join('\n');
+  assert.match(
+    st,
+    /Not saved on the settle rung `rung_98_settle\.heapsnapshot`: the leak gate reads the saved settle rung `rung_99_settle\.heapsnapshot` instead\./,
+    st.slice(-1500),
+  );
+  assert.doesNotMatch(st, /no settle reading/);
+  const out = await validate(
+    z.object(vShape).parse({population: 'oneSettleSaved', families}),
+    {},
+  );
+  const t = out.content.map(c => c.text).join('\n');
+  assert.equal(out.structuredContent.rows[0].settle, 120, t);
+  assert.doesNotMatch(t, /no settle reading|save it again/);
+  assert.match(
+    t,
+    /No node-id list on the settle rung `rung_98_settle\.heapsnapshot`; the gate reads the saved settle rung `rung_99_settle\.heapsnapshot` instead/,
+  );
+});
+
 test('a saved name that is not a node-id list is refused with what is saved', async () => {
   const out = await evalAcross(
     z

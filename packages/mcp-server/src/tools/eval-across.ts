@@ -979,6 +979,13 @@ export function savePopulationOf(
   const unsaved = targets.filter((_, i) => savedAt[i] == null);
   const missingLabels = unsaved.map(short);
   const missingSettle = unsaved.filter(isSettle).map(short);
+  // The gate reads the last saved settle rung, so an unsaved one beside it
+  // (a re-capture) leaves the ladder with a settle reading.
+  const savedSettle = targets.filter(
+    (t, i) => savedAt[i] != null && isSettle(t),
+  );
+  const readSettle =
+    savedSettle.length > 0 ? short(savedSettle[savedSettle.length - 1]) : null;
   const gaps = missingLabels.filter(l => !missingSettle.includes(l));
   const quote = (ls: string[]) => ls.map(l => `\`${l}\``).join(', ');
   if (rungs.length === 0) {
@@ -993,7 +1000,9 @@ export function savePopulationOf(
         ? ` Not saved on ${quote(gaps)} (no node-id list, or the code failed there): the leak gate reads its Shape as \`unknown\`.`
         : '') +
       (missingSettle.length > 0
-        ? ` Not saved on the settle rung ${quote(missingSettle)}: the leak gate reads the ladder as having no settle reading.`
+        ? readSettle != null
+          ? ` Not saved on the settle rung ${quote(missingSettle)}: the leak gate reads the saved settle rung \`${readSettle}\` instead.`
+          : ` Not saved on the settle rung ${quote(missingSettle)}: the leak gate reads the ladder as having no settle reading.`
         : ''),
     `Pass \`population: "${name}"\` to memlab_validate_finding to gate these per-rung counts, or with \`snapshot\` naming one rung to memlab_retainer_summary / memlab_trace_all / memlab_what_if / memlab_island_doors.`,
   ];
