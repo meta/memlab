@@ -485,11 +485,14 @@ test('eval calls record a normalised code_hash and the head of the code', async 
     b.code_hash,
     'comments, spacing and numbers do not change the hash',
   );
-  assert.equal(
+  assert.match(
     a.code_head,
-    'const n = snapshot.getNodeById(1805005);\nresult = n.references.length; // count',
+    /^const n = snapshot\.getNodeById\(1805005\);\nresult = n\.references\.length; \/\* \(comment [0-9a-f]{12}\) \*\/$/,
   );
-  assert.equal(across.code_head.length, 200);
+  assert.match(
+    across.code_head,
+    /^result = helpers\.byClass\('Foo'\)\.length; \/\* \(comment [0-9a-f]{12}\) \*\/$/,
+  );
   assert.equal(across.code_chars, long.length);
   assert.notEqual(across.code_hash, a.code_hash);
   assert.equal(queries.code_head, 'a: result = 1');
@@ -500,6 +503,44 @@ test('eval calls record a normalised code_hash and the head of the code', async 
     'a string literal is part of the question',
   );
   assert.deepEqual(Object.keys(sweep).sort(), ['is_error', 'ms']);
+});
+
+test('code_head hashes quoted values and comments, keeps code names, and is cut to 200', () => {
+  const head = code => evalCodeFields(code).code_head;
+  const quoted = head(
+    'result = helpers.findStrings(s => s.includes(\'Hey, are you free at 5? call +1 650 555 0100\')) // from the chat\nhelpers.byClass("FiberNode")',
+  );
+  assert.doesNotMatch(quoted, /Hey|650|chat/);
+  assert.match(quoted, /s\.includes\(\(string [0-9a-f]{12}\)\)/);
+  assert.match(quoted, /\/\* \(comment [0-9a-f]{12}\) \*\//);
+  assert.match(quoted, /helpers\.byClass\("FiberNode"\)$/);
+  const more = head(
+    'const re = /https?:\\/\\/example\\.org\\/u\\/\\d+/; const t = `msg ${x}`; result = 1234567890 / 2 / 3;',
+  );
+  assert.doesNotMatch(more, /example|msg/);
+  assert.match(more, /const re = \(regexp [0-9a-f]{12}\);/);
+  assert.match(more, /const t = \(string [0-9a-f]{12}\);/);
+  assert.match(more, /result = \(number [0-9a-f]{12}\) \/ 2 \/ 3;$/);
+  assert.equal(
+    head(`result = [${"helpers.byClass('Foo'), ".repeat(20)}];`).length,
+    200,
+  );
+});
+
+test('normalizeEvalCode reads regular expression literals whole', () => {
+  const hash = code => evalCodeFields(code).code_hash;
+  assert.notEqual(
+    hash("s.match(/https?:\\/\\//) && helpers.byClass('A')"),
+    hash("s.match(/https?:\\/\\//) && helpers.byClass('B')"),
+  );
+  assert.notEqual(
+    hash("/'/.test(s) && helpers.byClass('A')"),
+    hash("/'/.test(s) && helpers.byClass('B')"),
+  );
+  assert.equal(
+    normalizeEvalCode('const r = /a\\/\\/[/]b/g; x = a / 2 / b; // c'),
+    'const r=/a\\/\\/[/]b/g;x=a/0/b;',
+  );
 });
 
 test('normalizeEvalCode drops comments and spacing, reads numbers as 0, keeps strings', () => {
