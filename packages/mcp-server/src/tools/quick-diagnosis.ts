@@ -407,6 +407,8 @@ export function registerQuickDiagnosis(server: McpServer): void {
                 '',
                 compactTable(compact),
                 '',
+                // Findings, not prose: the rows view keeps them.
+                ...nodeServerFlagLines(snapshot, env),
                 rowsFooter('memlab_quick_diagnosis', compact.length),
               ].join('\n'),
             ),

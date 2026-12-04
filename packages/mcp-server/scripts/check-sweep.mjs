@@ -256,3 +256,22 @@ test('a ladder sweep keeps room for section 11 and cuts the snapshot sections fi
     'the snapshot sections use the room it leaves',
   );
 });
+
+test('a growth lead prints signed bytes; other leads a size', async () => {
+  const {SWEEP_SECTION} = await import(
+    pathToFileURL(path.join(here, '..', 'dist', 'lead-registry.js')).href
+  );
+  const mb = 1024 * 1024;
+  assert.match(
+    sweep.leadBytesCell({section: SWEEP_SECTION.growth, bytes: -2 * mb}),
+    /^−2(\.0+)? MB$/,
+  );
+  assert.match(
+    sweep.leadBytesCell({section: SWEEP_SECTION.growth, bytes: 2 * mb}),
+    /^\+2(\.0+)? MB$/,
+  );
+  assert.match(
+    sweep.leadBytesCell({section: SWEEP_SECTION.top, bytes: 2 * mb}),
+    /^2(\.0+)? MB$/,
+  );
+});

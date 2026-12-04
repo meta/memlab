@@ -157,3 +157,41 @@ test('flags only on a Node heap', () => {
   assert.match(lines, /1 completed request/);
   assert.equal(nodeServerFindings(snapshot, 'node').length, 1);
 });
+
+test('quick_diagnosis rows keep the Node.js server findings', async () => {
+  const os = await import('os');
+  const v8 = await import('v8');
+  const vm = await import('vm');
+  const {z} = await import('zod');
+  const load = rel =>
+    import(pathToFileURL(path.join(here, '..', 'dist', rel)).href);
+  const {registerQuickDiagnosis} = await load('tools/quick-diagnosis.js');
+  const {withSnapshotAt} = await load('snapshot-borrow.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'quick-rows-'));
+  try {
+    // A second realm: the Node.js server section flags it.
+    globalThis.__quickRowsRealm = vm.createContext({});
+    const file = v8.writeHeapSnapshot(path.join(dir, 'node.heapsnapshot'));
+    delete globalThis.__quickRowsRealm;
+    let shape;
+    let handler;
+    registerQuickDiagnosis({
+      tool: (...a) => {
+        shape = a[2];
+        handler = a.at(-1);
+      },
+    });
+    const run = detail =>
+      withSnapshotAt(file, async () => {
+        const r = await handler(z.object(shape).parse({detail}), {});
+        return r.content.map(c => c.text).join('\n');
+      });
+    const full = await run('full');
+    assert.match(full, /## Node\.js server[\s\S]*realms/, full.slice(0, 600));
+    const rows = await run('rows');
+    assert.match(rows, /^\|Kind\|Key\|/m);
+    assert.match(rows, /## Node\.js server[\s\S]*realms/, rows.slice(-800));
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});

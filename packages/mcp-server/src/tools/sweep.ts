@@ -784,6 +784,15 @@ const SECTION_NAMES: Record<number, string> = {
   [SEC.growth]: 'growth',
 };
 
+/**
+ * A lead's Bytes cell: a growth lead's bytes are a signed Δ (a holder that
+ * shrank while its edges grew reads negative), every other lead's a size.
+ */
+export function leadBytesCell(l: Pick<Lead, 'section' | 'bytes'>): string {
+  if (l.section !== SEC.growth) return formatBytes(l.bytes);
+  return `${l.bytes < 0 ? '−' : '+'}${formatBytes(Math.abs(l.bytes))}`;
+}
+
 /** `detail: "rows"`: one row per lead, in section order. */
 async function sweepRowsText(
   s: IHeapSnapshot,
@@ -799,7 +808,7 @@ async function sweepRowsText(
     perRung: l.perRung,
     shape: l.shape,
     lastDelta: l.lastDelta,
-    bytes: l.bytes !== 0 ? formatBytes(Math.abs(l.bytes)) : undefined,
+    bytes: l.bytes !== 0 ? leadBytesCell(l) : undefined,
     family: annotator?.note(l.label) ?? null,
   }));
   return [
