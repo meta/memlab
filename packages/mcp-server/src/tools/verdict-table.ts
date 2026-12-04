@@ -27,6 +27,7 @@ import {
   gateCell,
   gateJson,
   type GateResult,
+  isAggregateClass,
   leakGate,
   type OwnerKind,
 } from '../leak-gate.js';
@@ -147,10 +148,58 @@ export interface Candidate {
   exampleId: number | null;
 }
 
+/** Rows per kind added beyond the top `top` when their Shape could pass. */
+export function wideExtra(top: number): number {
+  return Math.max(5, Math.ceil(top / 2));
+}
+
+/**
+ * "Not shown: 1,204 growing class rows (3 linear and kept at settle), …",
+ * or null when nothing growing was cut.
+ */
+export function cutNote(cut: CutCounts | undefined): string | null {
+  if (cut == null) return null;
+  const parts = (Object.entries(cut) as Array<[VerdictKind, KindCut]>)
+    .filter(([, c]) => c.growing > 0)
+    .map(
+      ([kind, c]) =>
+        `${formatNumber(c.growing)} growing ${kind} row(s)` +
+        (c.linearKept > 0
+          ? ` (${formatNumber(c.linearKept)} linear and kept at settle: raise \`top\` to see them)`
+          : ''),
+    );
+  return parts.length === 0 ? null : `_Not shown: ${parts.join(', ')}._`;
+}
+
+/** Growing rows of one kind the table did not show. */
+export interface KindCut {
+  /** Rows that grew first → last and were cut. */
+  growing: number;
+  /** Of those, rows whose Shape is a leak candidate (linear, kept at settle). */
+  linearKept: number;
+}
+
+export type CutCounts = Partial<Record<VerdictKind, KindCut>>;
+
+/**
+ * Beyond the top rows by Δ: the rows that could pass the gate. A Map of +84
+ * entries that grows every interval and survives settle lost to rows of
+ * thousands that step once, so the table missed the gate-PASS population.
+ */
+interface WideRank {
+  settleAt: (key: string) => number;
+  cycles: ReadonlyArray<number | null> | null;
+  /** How many such rows to add per kind. */
+  extra: number;
+  /** Rows that may pass at all (aggregate engine classes cannot). */
+  plausible?: (key: string) => boolean;
+}
+
 /**
  * Keys of one kind that grew first → last, largest Δ first. With `keep`, the
  * keys it accepts whatever their growth: a population named on purpose is
- * judged even when it did not grow.
+ * judged even when it did not grow. With `wide`, the cut rows whose Shape is
+ * a leak candidate follow, largest Δ first, up to `wide.extra`.
  */
 function topKeys(
   keys: Iterable<string>,
@@ -158,6 +207,8 @@ function topKeys(
   rungs: readonly RungCensus[],
   top: number,
   keep?: ((key: string) => boolean) | null,
+  wide?: WideRank | null,
+  cut?: (c: KindCut) => void,
 ): Array<{key: string; driven: number[]}> {
   const out: Array<{key: string; driven: number[]; delta: number}> = [];
   for (const key of keys) {
@@ -167,7 +218,24 @@ function topKeys(
     if (delta > 0 || keep != null) out.push({key, driven, delta});
   }
   out.sort((a, b) => b.delta - a.delta);
-  return out.slice(0, top);
+  const rest = out.slice(top);
+  const kept =
+    wide != null && keep == null
+      ? rest.filter(
+          r =>
+            (wide.plausible?.(r.key) ?? true) &&
+            growthShape(r.driven, {
+              cycles: wide.cycles,
+              settle: wide.settleAt(r.key),
+            }).leakCandidate,
+        )
+      : [];
+  const extra = kept.slice(0, wide?.extra ?? 0);
+  cut?.({
+    growing: rest.filter(r => r.delta > 0).length - extra.length,
+    linearKept: kept.length - extra.length,
+  });
+  return [...out.slice(0, top), ...extra];
 }
 
 type KeyMatch = (kind: VerdictKind, ...names: Array<string | null>) => boolean;
@@ -191,6 +259,8 @@ function candidatesOf(
   settle: RungCensus | null,
   top: number,
   match: KeyMatch | null = null,
+  cycles: ReadonlyArray<number | null> | null = null,
+  cut: CutCounts | null = null,
 ): Candidate[] {
   const last = rungs[rungs.length - 1];
   const out: Candidate[] = [];
@@ -198,6 +268,22 @@ function candidatesOf(
     new Set(rungs.flatMap(r => [...pick(r).keys()]));
   const keepIf = (kind: VerdictKind, names: (k: string) => string[]) =>
     match != null ? (k: string) => match(kind, k, ...names(k)) : null;
+  // Without a settle rung nothing passes the gate: no wider ranking.
+  const wide = (
+    settleAt: (r: RungCensus, k: string) => number,
+    plausible?: (k: string) => boolean,
+  ): WideRank | null =>
+    settle == null || match != null
+      ? null
+      : {
+          settleAt: k => settleAt(settle, k),
+          cycles,
+          extra: wideExtra(top),
+          plausible,
+        };
+  const cutOf = (kind: VerdictKind) => (c: KindCut) => {
+    if (cut != null) cut[kind] = c;
+  };
 
   // V8 machinery (code, feedback, maps) grows with every new code path and
   // would fill the class rows; it is not app memory.
@@ -205,12 +291,18 @@ function candidatesOf(
     const {type, name} = splitClassKey(k);
     return !isEngineClass(name, type);
   });
+  const classCount = (r: RungCensus, k: string) => r.classes.get(k)?.count ?? 0;
   const classRows = topKeys(
     match != null ? union(r => r.classes) : appClasses,
-    (r, k) => r.classes.get(k)?.count ?? 0,
+    classCount,
     rungs,
     top,
     keepIf('class', k => [splitClassKey(k).name]),
+    wide(classCount, k => {
+      const {type, name} = splitClassKey(k);
+      return !isAggregateClass(type, name);
+    }),
+    cutOf('class'),
   );
   const names = classRows.map(c => splitClassKey(c.key).name);
   for (const {key, driven} of classRows) {
@@ -230,9 +322,11 @@ function candidatesOf(
   const statOf = (k: string) =>
     last.collections.get(k) ??
     rungs.find(r => r.collections.has(k))?.collections.get(k);
+  const entriesOf = (r: RungCensus, k: string) =>
+    r.collections.get(k)?.entries ?? 0;
   for (const {key, driven} of topKeys(
     union(r => r.collections),
-    (r, k) => r.collections.get(k)?.entries ?? 0,
+    entriesOf,
     rungs,
     top,
     keepIf('collection', k =>
@@ -240,6 +334,8 @@ function candidatesOf(
         (x): x is string => x != null,
       ),
     ),
+    wide(entriesOf),
+    cutOf('collection'),
   )) {
     const stat = statOf(key);
     out.push({
@@ -252,12 +348,16 @@ function candidatesOf(
       exampleId: stat?.ids[0]?.id ?? null,
     });
   }
+  const detachedOf = (r: RungCensus, k: string) =>
+    r.detached.counts.get(k) ?? 0;
   for (const {key, driven} of topKeys(
     union(r => r.detached.counts),
-    (r, k) => r.detached.counts.get(k) ?? 0,
+    detachedOf,
     rungs,
     top,
     keepIf('detached', () => []),
+    wide(detachedOf),
+    cutOf('detached'),
   )) {
     out.push({
       kind: 'detached',
@@ -270,15 +370,19 @@ function candidatesOf(
   }
   const pendingOf = (k: string) =>
     last.pending.get(k) ?? rungs.find(r => r.pending.has(k))?.pending.get(k);
+  const promisesOf = (r: RungCensus, k: string) =>
+    r.pending.get(k)?.promises ?? 0;
   for (const {key, driven} of topKeys(
     union(r => r.pending),
-    (r, k) => r.pending.get(k)?.promises ?? 0,
+    promisesOf,
     rungs,
     top,
     keepIf('pending', k => [
       pendingOf(k)?.owner ?? '',
       pendingOf(k)?.creator ?? '',
     ]),
+    wide(promisesOf),
+    cutOf('pending'),
   )) {
     const row = pendingOf(key);
     out.push({
@@ -290,12 +394,16 @@ function candidatesOf(
       exampleId: row?.root ?? null,
     });
   }
+  const listenersOf = (r: RungCensus, k: string) =>
+    r.listeners.counts.get(k) ?? 0;
   for (const {key, driven} of topKeys(
     union(r => r.listeners.counts),
-    (r, k) => r.listeners.counts.get(k) ?? 0,
+    listenersOf,
     rungs,
     top,
     keepIf('listener', () => []),
+    wide(listenersOf),
+    cutOf('listener'),
   )) {
     out.push({
       kind: 'listener',
@@ -654,6 +762,8 @@ export interface VerdictTableResult {
   rungPaths: string[];
   settlePath: string | null;
   cycles: Array<number | null> | null;
+  /** Growing rows of each kind not shown (table mode). */
+  cut?: CutCounts;
 }
 
 /** The ladder's driven rungs, settle rung and cycle axis. */
@@ -732,6 +842,7 @@ export async function computeVerdictTable(
       c => c.collections,
     ),
   );
+  const cut: CutCounts = {};
   let cands =
     select != null
       ? candidatesOf(
@@ -740,7 +851,7 @@ export async function computeVerdictTable(
           input.top,
           keyMatcher(select, false),
         )
-      : candidatesOf(censuses, settleCensus, input.top);
+      : candidatesOf(censuses, settleCensus, input.top, null, cycles, cut);
   // With an exact match, the rows that only contain the key are named, not
   // gated: `FontLoader` the class is not the pending chain its module owns.
   let alsoMatching: string[] = [];
@@ -799,6 +910,7 @@ export async function computeVerdictTable(
     rungPaths: rungs.map(r => r.localPath),
     settlePath: settleRung?.localPath ?? null,
     cycles,
+    cut,
   };
 }
 
@@ -1146,7 +1258,7 @@ export function verdictRowJson(r: VerdictRow): Record<string, unknown> {
 export function registerVerdictTable(server: McpServer): void {
   server.tool(
     'memlab_verdict_table',
-    'One verdict row per candidate population of a ladder: the top growing classes (V8 engine classes left out), collections, detached DOM element types, pending-promise chains and listener groups (`top` of each kind, by growth). Each row has its counts per rung and at settle, the growth Shape, the last-interval Δ, the settle residual, the owner on the production path once every dev edge is cut (or dev-only), the artifact class, the known family and its verdict, and the leak gate (`Validate`: PASS, or FAIL with the class to report the row as — one-time, transient, bounded, dev, flat, aggregate, artifact, unknown — and its first reason; the same gate as memlab_validate_finding). A candidate is a PASS. `Bound` is memlab_bound_evidence on the example node of each row that passes the rest of the gate (bounded-by-time, bounded-by-cap, no-bound-found, or numbers not captured); a bound fails the gate. Also returned as JSON (`structuredContent.rows`). Pass `run_dir` (the settle rung is read from run.json) or `paths` (oldest first; a file named `*settle*` is the settle rung; resident handles work too).',
+    'One verdict row per candidate population of a ladder: the top growing classes (V8 engine classes left out), collections, detached DOM element types, pending-promise chains and listener groups (`top` of each kind, by growth, then up to half as many more per kind whose Shape is a leak candidate — linear, last-interval Δ > 0, kept at settle — so a small steadily growing population is not crowded out; the rows cut are counted). Each row has its counts per rung and at settle, the growth Shape, the last-interval Δ, the settle residual, the owner on the production path once every dev edge is cut (or dev-only), the artifact class, the known family and its verdict, and the leak gate (`Validate`: PASS, or FAIL with the class to report the row as — one-time, transient, bounded, dev, flat, aggregate, artifact, unknown — and its first reason; the same gate as memlab_validate_finding). A candidate is a PASS. `Bound` is memlab_bound_evidence on the example node of each row that passes the rest of the gate (bounded-by-time, bounded-by-cap, no-bound-found, or numbers not captured); a bound fails the gate. Also returned as JSON (`structuredContent.rows`). Pass `run_dir` (the settle rung is read from run.json) or `paths` (oldest first; a file named `*settle*` is the settle rung; resident handles work too).',
     {
       run_dir: z
         .string()
@@ -1222,7 +1334,7 @@ export function registerVerdictTable(server: McpServer): void {
           `## Verdict table (${labels.length} rungs: ${labels[0]} → ${labels[labels.length - 1]}${t.settleLabel != null ? `, settle \`${t.settleLabel}\`` : ', no settle rung'})`,
           '',
           VERDICT_RULE,
-          `**${formatNumber(candidates)} leak candidate(s)** of ${formatNumber(rows.length)} rows (top ${formatNumber(top)} per kind by growth). \`*\` before an owner: the shortest path crosses a dev edge, and this production path survives the cut. \`Validate\` is the leak gate \`memlab_validate_finding\` applies to one population (FAIL <class>: first reason, (+N) more); only a PASS row may be written up as a production leak or "unbounded". \`Bound\` is memlab_bound_evidence, read only on rows that pass the rest of the gate (— elsewhere); a bound fails the gate, and \`numbers not captured\` means the capture cannot show a cap or a delay.` +
+          `**${formatNumber(candidates)} leak candidate(s)** of ${formatNumber(rows.length)} rows (top ${formatNumber(top)} per kind by growth${t.settleLabel != null ? `, then up to ${formatNumber(wideExtra(top))} more per kind whose Shape is a leak candidate` : ''}). \`*\` before an owner: the shortest path crosses a dev edge, and this production path survives the cut. \`Validate\` is the leak gate \`memlab_validate_finding\` applies to one population (FAIL <class>: first reason, (+N) more); only a PASS row may be written up as a production leak or "unbounded". \`Bound\` is memlab_bound_evidence, read only on rows that pass the rest of the gate (— elsewhere); a bound fails the gate, and \`numbers not captured\` means the capture cannot show a cap or a delay.` +
             (t.settleLabel == null
               ? ` No settle rung${t.settleNote != null ? ` (${t.settleNote})` : ''}, so nothing is a candidate: survival is unknown.`
               : ''),
@@ -1231,6 +1343,7 @@ export function registerVerdictTable(server: McpServer): void {
             : []),
           '',
           verdictTable(rows),
+          ...(cutNote(t.cut) != null ? ['', cutNote(t.cut) as string] : []),
           '',
           `_${((Date.now() - started) / 1000).toFixed(0)} s._`,
         ].join('\n');
@@ -1239,6 +1352,7 @@ export function registerVerdictTable(server: McpServer): void {
           rungs: labels,
           settle: t.settleLabel,
           rows: rows.map(verdictRowJson),
+          cut: t.cut ?? {},
         });
       } catch (error) {
         return errorResult(

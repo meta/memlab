@@ -48,7 +48,11 @@ run_dir: "…", rungs: [1 (or "c25")]`.
 `memlab_verdict_table({run_dir})` (or `paths`, oldest first, with the settle
 rung among them) gives one row per candidate population: the top growing
 classes (V8 engine classes left out), collections, detached DOM element types, pending-promise chains and
-listener groups (`top` of each kind, 20 by default). Each row has its count
+listener groups (`top` of each kind by growth, 20 by default, then up to
+half as many more per kind whose Shape is a leak candidate: `linear`, a
+last-interval Δ above 0 and kept at settle, so a small population that grows
+steadily is not crowded out by large one-time steps; a line under the table
+counts the growing rows that were cut). Each row has its count
 at every rung and at settle, the growth Shape, the last-interval Δ, the
 settle residual (settle minus the first rung, with the share of the growth
 kept), the owner on the production path once every development-only edge is

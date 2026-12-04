@@ -270,6 +270,30 @@ test('collections, pending chains and listener groups get rows too', () => {
   assert.deepEqual(l?.series, [0, 15, 30, 45]);
 });
 
+test('a small linear row kept at settle is not crowded out by bigger steps', async () => {
+  // top 1: the collection with the largest Δ is the one-time step (+200).
+  const narrow = await handler(
+    z.object(shape).parse({paths: [...rungs, settle], families, top: 1}),
+    {},
+  );
+  const t = narrow.content.map(c => c.text).join('\n');
+  const nrows = narrow.structuredContent?.rows ?? [];
+  const cols = nrows.filter(r => r.kind === 'collection');
+  assert.ok(cols.length > 1, JSON.stringify(cols.map(r => r.key)));
+  assert.notEqual(cols[0].shape, 'linear');
+  const m = cols.find(r => /leakMap/.test(r.key));
+  assert.ok(m != null, JSON.stringify(cols.map(r => [r.key, r.shape])));
+  assert.equal(m.shape, 'linear');
+  assert.match(t, /then up to 5 more per kind whose Shape is a leak candidate/);
+  assert.match(t, /_Not shown: [\d,]+ growing class row\(s\)/);
+  assert.ok(
+    nrows
+      .filter(r => r.kind === 'class')
+      .every(r => r.series.at(-1) > r.series[0]),
+  );
+  assert.ok(narrow.structuredContent.cut.class.growing > 0);
+});
+
 let vShape;
 let validate;
 registerValidateFinding({
