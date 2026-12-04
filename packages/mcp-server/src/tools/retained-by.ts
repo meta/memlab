@@ -12,7 +12,11 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {IHeapNode} from '@memlab/core';
 import {z} from 'zod';
 import {structuredResult} from '../structured.js';
-import {getSnapshot, getSnapshotByHandle} from '../heap-state.js';
+import {
+  getSnapshot,
+  getSnapshotByHandle,
+  snapshotRefHelpText,
+} from '../heap-state.js';
 import {
   RETAINED_BY,
   RETAINED_BY_LABEL,
@@ -63,7 +67,9 @@ export function registerRetainedBy(server: McpServer): void {
           handle != null ? getSnapshotByHandle(handle) : getSnapshot();
         if (snapshot == null) {
           return errorResult(
-            new Error(`Snapshot "${handle}" is not resident.`),
+            new Error(
+              `Snapshot "${handle}" is not resident. ${snapshotRefHelpText()}`,
+            ),
           );
         }
         let heapSelf = 0;

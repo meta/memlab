@@ -20,6 +20,7 @@ import {
   handlesSharingBasename,
   resolveHandle,
   setCurrentSnapshot,
+  snapshotRefHelpText,
 } from '../heap-state.js';
 import {sizeInput, withSizeHint} from '../byte-size.js';
 import {getRegisteredTool} from '../tool-registry.js';
@@ -344,7 +345,7 @@ export function registerExplainDelta(server: McpServer): void {
               candidates.length > 1
                 ? `\`baseline\` "${baselineRef}" matches ${candidates.length} resident snapshots ` +
                     `(${candidates.join(', ')}), so it cannot be resolved by name. Pass one of those handles.`
-                : `\`baseline\` "${baselineRef}" is neither a resident handle nor a readable snapshot file.`,
+                : `\`baseline\` "${baselineRef}" is neither a resident snapshot nor a readable snapshot file. ${snapshotRefHelpText()}`,
             );
           }
           baselineRef = loaded;
@@ -363,7 +364,7 @@ export function registerExplainDelta(server: McpServer): void {
                 candidates.length > 1
                   ? `\`target\` "${targetRef}" matches ${candidates.length} resident snapshots ` +
                       `(${candidates.join(', ')}), so it cannot be resolved by name. Pass one of those handles.`
-                  : `\`target\` "${targetRef}" is neither a resident handle nor a readable snapshot file.`,
+                  : `\`target\` "${targetRef}" is neither a resident snapshot nor a readable snapshot file. ${snapshotRefHelpText()}`,
               );
             }
             targetRef = loadedTarget;

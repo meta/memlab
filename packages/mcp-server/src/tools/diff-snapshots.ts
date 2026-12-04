@@ -25,6 +25,8 @@ import {
   getSnapshotByHandle,
   listSnapshots,
   setCurrentSnapshot,
+  resolveHandle,
+  snapshotRefHelpText,
 } from '../heap-state.js';
 import {
   clampLabelTo,
@@ -95,10 +97,12 @@ async function resolveDiffSnapshot(arg: string): Promise<ResolvedSnapshot> {
   }
   const byHandle = getSnapshotByHandle(arg);
   if (byHandle) {
+    // An alias (`r0`, `last`, a file stem) is reported as the handle it names.
+    const handle = resolveHandle(arg) ?? arg;
     return {
       snapshot: byHandle,
-      label: arg,
-      residentHandle: arg,
+      label: handle,
+      residentHandle: handle,
       resolvedPath: null,
     };
   }
@@ -122,9 +126,8 @@ async function resolveDiffSnapshot(arg: string): Promise<ResolvedSnapshot> {
   }
   if (!fs.existsSync(resolved)) {
     throw new Error(
-      `"${arg}" is neither a resident snapshot handle nor an existing file. ` +
-        `Use memlab_snapshots (action:"list") to see resident handles, or pass a ` +
-        `valid .heapsnapshot path.`,
+      `"${arg}" is neither a resident snapshot nor an existing file. ` +
+        `${snapshotRefHelpText()} Or pass a valid .heapsnapshot path.`,
     );
   }
   const snapshot = await getFullHeapFromFile(resolved);

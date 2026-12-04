@@ -16,6 +16,7 @@ import {
   getCurrentHandle,
   setCurrentSnapshot,
   removeSnapshot,
+  snapshotRefHelpText,
   setSessionConfig,
   getSessionConfig,
   resetEmittedNotes,
@@ -135,13 +136,14 @@ export function registerSnapshots(server: McpServer): void {
           }
           if (!setCurrentSnapshot(handle)) {
             return errorResult(
-              `No resident snapshot with handle "${handle}". Use action:"list" to see handles.`,
+              `No resident snapshot is "${handle}". ${snapshotRefHelpText()}`,
             );
           }
           return textResult(
-            [`Active snapshot is now "${handle}".`, ...configChanges].join(
-              '\n',
-            ),
+            [
+              `Active snapshot is now "${getCurrentHandle() ?? handle}".`,
+              ...configChanges,
+            ].join('\n'),
           );
         }
 
@@ -150,7 +152,9 @@ export function registerSnapshots(server: McpServer): void {
             return errorResult('action "unload" requires a handle.');
           }
           if (!removeSnapshot(handle)) {
-            return errorResult(`No resident snapshot with handle "${handle}".`);
+            return errorResult(
+              `No resident snapshot is "${handle}". ${snapshotRefHelpText()}`,
+            );
           }
           const cur = getCurrentHandle();
           const mem = releaseMemory();

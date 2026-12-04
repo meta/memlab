@@ -15,7 +15,7 @@ import {
   getSnapshot,
   getSnapshotByHandle,
   getMetadataByHandle,
-  listSnapshots,
+  snapshotRefHelpText,
 } from '../heap-state.js';
 import {
   formatBytes,
@@ -108,11 +108,8 @@ export function registerMatchObject(server: McpServer): void {
         const source: IHeapSnapshot = getSnapshot();
         const target = getSnapshotByHandle(target_handle);
         if (target == null) {
-          const available = listSnapshots()
-            .map(m => m.handle)
-            .join(', ');
           return errorResult(
-            `No resident snapshot with handle "${target_handle}". Resident: ${available || '(none)'}. Load the other snapshot with memlab_load_snapshot({file_path, keep_previous: true}).`,
+            `No resident snapshot is "${target_handle}". ${snapshotRefHelpText()} Load the other snapshot with memlab_load_snapshot({file_path, keep_previous: true}).`,
           );
         }
         const targetMeta = getMetadataByHandle(target_handle);

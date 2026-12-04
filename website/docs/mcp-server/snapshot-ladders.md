@@ -503,7 +503,12 @@ being parsed again; a file rewritten since it was parsed is parsed again.
 The header maps each path to the handle it read, for example
 ``Paths → handles: rung_00_c0.heapsnapshot → `rung_00_c0` (resident) ·
 rung_03_c100.heapsnapshot → `rung_03_c100` (parsed in 13 s, kept in the rung
-cache)``, so the next call can pass `handles` instead. Rungs that need a
+cache)``, so the next call can pass `handles` instead. A handle can also be
+given as `r<N>` (the rung file `rung_NN_…`), `first`, `last`, `settle` or the
+file stem, here and in every tool that takes a snapshot (`snapshot`,
+`baseline` / `target`, `handles`), and `rungs` with `run_dir` takes `r<N>`
+too. A name that fits two resident snapshots, such as `r0` with two rounds
+loaded, is refused with the list of residents and their aliases. Rungs that need a
 parse are parsed one at a time, and each one is reported as a progress step
 when the client sent a progress token.
 

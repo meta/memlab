@@ -16,6 +16,7 @@ import {
   getCurrentHandle,
   getSnapshot,
   getSnapshotByHandle,
+  snapshotRefHelpText,
 } from '../heap-state.js';
 import {populationParam, resolveSavedNodeIds} from '../result-handles.js';
 import {
@@ -568,7 +569,7 @@ export function registerIslandDoors(server: McpServer): void {
           return errorResult(
             new Error(
               handle != null
-                ? `Snapshot "${handle}" is not resident.`
+                ? `Snapshot "${handle}" is not resident. ${snapshotRefHelpText()}`
                 : 'No snapshot loaded. Use memlab_load_snapshot first.',
             ),
           );

@@ -12,7 +12,11 @@ import type {IHeapNode, IHeapSnapshot} from '@memlab/core';
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {z} from 'zod';
 import {tickAnalysis} from '../analysis-budget.js';
-import {getSnapshot, getSnapshotByHandle} from '../heap-state.js';
+import {
+  getSnapshot,
+  getSnapshotByHandle,
+  snapshotRefHelpText,
+} from '../heap-state.js';
 import {
   errorResult,
   formatNumber,
@@ -170,7 +174,9 @@ export function registerCountPopulation(server: McpServer): void {
           handle != null ? getSnapshotByHandle(handle) : getSnapshot();
         if (snapshot == null) {
           return errorResult(
-            new Error(`Snapshot "${handle}" is not resident.`),
+            new Error(
+              `Snapshot "${handle}" is not resident. ${snapshotRefHelpText()}`,
+            ),
           );
         }
 

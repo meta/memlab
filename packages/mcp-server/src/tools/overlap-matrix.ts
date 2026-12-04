@@ -12,7 +12,11 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {IHeapSnapshot} from '@memlab/core';
 import memlabCore from '@memlab/core';
 import {z} from 'zod';
-import {getSnapshot, getSnapshotByHandle} from '../heap-state.js';
+import {
+  getSnapshot,
+  getSnapshotByHandle,
+  snapshotRefHelpText,
+} from '../heap-state.js';
 import {
   boundedDominatorRetainedSize,
   errorResult,
@@ -92,7 +96,9 @@ export function registerOverlapMatrix(server: McpServer): void {
           handle != null ? getSnapshotByHandle(handle) : getSnapshot();
         if (snapshot == null) {
           return errorResult(
-            new Error(`Snapshot "${handle}" is not resident.`),
+            new Error(
+              `Snapshot "${handle}" is not resident. ${snapshotRefHelpText()}`,
+            ),
           );
         }
 

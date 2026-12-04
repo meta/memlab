@@ -17,6 +17,7 @@ import {
   getMetadataByHandle,
   getSnapshot,
   getSnapshotByHandle,
+  snapshotRefHelpText,
 } from '../heap-state.js';
 import {
   boundedDominatorRetainedSize,
@@ -199,7 +200,9 @@ export function registerUnitCost(server: McpServer): void {
           handle != null ? getSnapshotByHandle(handle) : getSnapshot();
         if (target == null) {
           return errorResult(
-            new Error(`Snapshot "${handle}" is not resident.`),
+            new Error(
+              `Snapshot "${handle}" is not resident. ${snapshotRefHelpText()}`,
+            ),
           );
         }
         const targetLabel = handle ?? getCurrentHandle() ?? '(active)';
@@ -232,7 +235,7 @@ export function registerUnitCost(server: McpServer): void {
           if (baseSnapshot == null) {
             return errorResult(
               new Error(
-                `Baseline snapshot "${baseline_handle}" is not resident.`,
+                `Baseline snapshot "${baseline_handle}" is not resident. ${snapshotRefHelpText()}`,
               ),
             );
           }

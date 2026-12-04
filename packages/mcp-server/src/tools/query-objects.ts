@@ -12,7 +12,11 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {IHeapEdge, IHeapNode, IHeapSnapshot} from '@memlab/core';
 import {z} from 'zod';
 import {nodeRef, pageInfo, structuredResult} from '../structured.js';
-import {getSnapshot, getSnapshotByHandle} from '../heap-state.js';
+import {
+  getSnapshot,
+  getSnapshotByHandle,
+  snapshotRefHelpText,
+} from '../heap-state.js';
 import {pageLines, paginate} from '../pagination.js';
 import {
   nativeContextAttribution,
@@ -254,7 +258,7 @@ export function registerQueryObjects(server: McpServer): void {
           return errorResult(
             new Error(
               handle != null
-                ? `Snapshot "${handle}" is not resident.`
+                ? `Snapshot "${handle}" is not resident. ${snapshotRefHelpText()}`
                 : 'No snapshot is loaded. Use memlab_load_snapshot first.',
             ),
           );

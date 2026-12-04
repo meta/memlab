@@ -12,7 +12,11 @@ import type {IHeapEdge, IHeapNode, IHeapSnapshot} from '@memlab/core';
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {z} from 'zod';
 import {tickAnalysis} from '../analysis-budget.js';
-import {getSnapshot, getSnapshotByHandle} from '../heap-state.js';
+import {
+  getSnapshot,
+  getSnapshotByHandle,
+  snapshotRefHelpText,
+} from '../heap-state.js';
 import {
   errorResult,
   formatBytes,
@@ -124,7 +128,7 @@ export function registerConsoleRetention(server: McpServer): void {
           return errorResult(
             new Error(
               handle != null
-                ? `Snapshot "${handle}" is not resident.`
+                ? `Snapshot "${handle}" is not resident. ${snapshotRefHelpText()}`
                 : 'No snapshot loaded. Use memlab_load_snapshot first.',
             ),
           );

@@ -14,7 +14,7 @@ import {
   getCurrentHandle,
   getMetadataByHandle,
   getSnapshotByHandle,
-  listSnapshots,
+  snapshotRefHelpText,
 } from '../heap-state.js';
 import {
   clusterByRetainerPath,
@@ -106,11 +106,8 @@ export function registerRetainerDiff(server: McpServer): void {
           const snap = getSnapshotByHandle(h);
           const meta = getMetadataByHandle(h);
           if (snap == null || meta == null) {
-            const available = listSnapshots()
-              .map(m => m.handle)
-              .join(', ');
             throw new Error(
-              `No resident snapshot with handle "${h}". Resident: ${available === '' ? '(none)' : available}. Load both rungs with memlab_load_snapshot({keep_previous: true}).`,
+              `No resident snapshot is "${h}". ${snapshotRefHelpText()} Load both rungs with memlab_load_snapshot({keep_previous: true}).`,
             );
           }
           if (meta.light) {

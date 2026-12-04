@@ -23,7 +23,7 @@ import {loadRunManifest, type RunManifest} from './run-manifest.js';
 export type RungSelector = number | string;
 
 export const RUNG_SELECTOR_HELP =
-  'an index (negative counts from the end), a cycle count like "c50", "first", "last", "settle" ("settle_off" / "settle_on" for one arm of an A/B round), or a rung file name';
+  'an index (negative counts from the end), a cycle count like "c50", "r2" (the rung file `rung_02_…`), "first", "last", "settle" ("settle_off" / "settle_on" for one arm of an A/B round), or a rung file name';
 
 /** The shared `rungs` parameter of the tools that take `run_dir`. */
 export function rungsParam(what = 'which rungs, in report order') {
@@ -193,6 +193,25 @@ function selectOne(
     return e.path;
   }
   const want = String(s).trim().toLowerCase();
+  // `r2`: the rung whose file is `rung_02_…` (the settle rung's `r99` too),
+  // the same alias a resident snapshot answers to.
+  const rn = /^r(?:ung)?_?(\d+)$/.exec(want);
+  if (rn != null) {
+    const n = Number(rn[1]);
+    const hits = entries.filter(
+      e => Number(/^rung_(\d+)_/i.exec(e.name)?.[1] ?? NaN) === n,
+    );
+    if (hits.length === 1) return hits[0].path;
+    if (hits.length === 0 && !entries.some(e => /^rung_\d+_/i.test(e.name))) {
+      const e = driven[n];
+      if (e != null) return e.path;
+    }
+    throw notFound(
+      hits.length > 1
+        ? `"${sel}" matches ${hits.length} rungs`
+        : `no rung is "${sel}"`,
+    );
+  }
   if (want === 'first' || want === 'last') {
     const e = want === 'first' ? driven[0] : driven[driven.length - 1];
     if (e == null) throw notFound('there are no driven rungs');

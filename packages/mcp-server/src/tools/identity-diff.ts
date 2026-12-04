@@ -15,7 +15,7 @@ import {
   getCurrentHandle,
   getMetadataByHandle,
   getSnapshotByHandle,
-  listSnapshots,
+  snapshotRefHelpText,
 } from '../heap-state.js';
 import {selectPopulation} from './trace-all.js';
 import {
@@ -135,11 +135,7 @@ export function registerIdentityDiff(server: McpServer): void {
           const meta = getMetadataByHandle(h);
           if (snap == null || meta == null) {
             throw new Error(
-              `No resident snapshot with handle "${h}". Resident: ${
-                listSnapshots()
-                  .map(m => m.handle)
-                  .join(', ') || '(none)'
-              }. Load both with memlab_load_snapshot({keep_previous: true}).`,
+              `No resident snapshot is "${h}". ${snapshotRefHelpText()} Load both with memlab_load_snapshot({keep_previous: true}).`,
             );
           }
           return {snap, meta};

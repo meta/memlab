@@ -14,6 +14,7 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import path from 'path';
 import {tickAnalysis} from './analysis-budget.js';
 import {noteActiveSnapshotUsed} from './read-scope.js';
+import {aliasHandle, snapshotRefHelp, snapshotStem} from './snapshot-alias.js';
 
 /** A heap snapshot file: a snapshot or an allocation timeline. */
 export const SNAPSHOT_SUFFIX = /\.(heapsnapshot|heaptimeline)$/i;
@@ -500,8 +501,10 @@ export function listSavedResults(): Array<{name: string; handle: string}> {
 
 function uniqueHandle(base: string): string {
   // Sanitize to a short slug, then disambiguate against existing handles.
+  // `rung_01_c43.heapsnapshot.gz` is `rung_01_c43`, like its plain spelling.
   const slug =
     base
+      .replace(/\.gz$/i, '')
       .replace(SNAPSHOT_SUFFIX, '')
       .replace(/[^A-Za-z0-9._-]+/g, '_')
       .replace(/^_+|_+$/g, '')
@@ -778,7 +781,27 @@ export function resolveHandle(ref: string): string | null {
   }
   const base = ref.replace(SNAPSHOT_SUFFIX, '');
   if (base !== ref && loaded.has(base)) return base;
-  return null;
+  return aliasHandle(ref, aliasCandidates());
+}
+
+function aliasCandidates(): Array<{
+  handle: string;
+  fileName: string;
+  filePath: string;
+}> {
+  return [...loaded.values()].map(({metadata: m}) => ({
+    handle: m.handle,
+    fileName: m.fileName,
+    filePath: m.filePath,
+  }));
+}
+
+/**
+ * For an error about a snapshot reference: the residents with the aliases
+ * each answers to, and every spelling a reference may take.
+ */
+export function snapshotRefHelpText(): string {
+  return snapshotRefHelp(aliasCandidates());
 }
 
 /**
@@ -803,9 +826,10 @@ function resolvePathRef(ref: string): string | null {
     : null;
 }
 
-/** Two spellings of the same file, `.heapsnapshot` suffix optional on either. */
+/** Two spellings of the same file, `.heapsnapshot(.gz)` suffix optional on either. */
 function samePathIgnoringSuffix(a: string, b: string): boolean {
-  const strip = (p: string): string => p.replace(SNAPSHOT_SUFFIX, '');
+  const strip = (p: string): string =>
+    p.replace(/\.gz$/i, '').replace(SNAPSHOT_SUFFIX, '');
   const sa = strip(a);
   const sb = strip(b);
   // Absolute-resolved equality is the CWD-stable case. But `path.resolve` bakes
@@ -836,14 +860,10 @@ function isPathSuffix(longer: string, shorter: string): boolean {
  * twice over. Error paths use this to say which handles it could have meant.
  */
 export function handlesSharingBasename(ref: string): string[] {
-  const leaf = ref.replace(SNAPSHOT_SUFFIX, '').split(/[/\\]/).pop();
-  if (leaf == null || leaf === '') return [];
+  const leaf = snapshotStem(ref);
+  if (leaf === '') return [];
   return [...loaded.entries()]
-    .filter(
-      ([, {metadata}]) =>
-        metadata.filePath.replace(SNAPSHOT_SUFFIX, '').split(/[/\\]/).pop() ===
-        leaf,
-    )
+    .filter(([, {metadata}]) => snapshotStem(metadata.filePath) === leaf)
     .map(([handle]) => handle);
 }
 
@@ -857,8 +877,9 @@ export function getMetadataByHandle(handle: string): SnapshotMetadata | null {
   return resolved == null ? null : (loaded.get(resolved)?.metadata ?? null);
 }
 
-export function setCurrentSnapshot(handle: string): boolean {
-  if (!loaded.has(handle)) return false;
+export function setCurrentSnapshot(ref: string): boolean {
+  const handle = resolveHandle(ref);
+  if (handle == null) return false;
   cachedHandles.delete(handle);
   currentHandle = handle;
   touch(handle);
@@ -894,7 +915,8 @@ export function takeActiveNotice(): string | null {
   return notice;
 }
 
-export function removeSnapshot(handle: string): boolean {
+export function removeSnapshot(ref: string): boolean {
+  const handle = loaded.has(ref) ? ref : (resolveHandle(ref) ?? ref);
   const existed = loaded.delete(handle);
   if (existed) {
     lastUsed.delete(handle);

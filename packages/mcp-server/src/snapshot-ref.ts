@@ -12,9 +12,9 @@ import fs from 'fs';
 import {z} from 'zod';
 import {
   getMetadataByHandle,
-  listSnapshots,
   resolveHandle,
   runWithBorrowedHandle,
+  snapshotRefHelpText,
 } from './heap-state.js';
 import {scaleBudgetToHeap} from './analysis-budget.js';
 import {noteRungCached, withSnapshotAt} from './snapshot-borrow.js';
@@ -100,7 +100,7 @@ export function snapshotParam() {
     .string()
     .optional()
     .describe(
-      'Run against this snapshot instead of the active one: a resident handle, or a .heapsnapshot path (parsed once and kept in the session rung cache, so the next call on the same path reuses it). The active snapshot is not changed.',
+      'Run against this snapshot instead of the active one: a resident handle or one of its aliases (`r<N>` for its rung number, `first` / `last` / `settle`, its file stem), or a .heapsnapshot path (parsed once and kept in the session rung cache, so the next call on the same path reuses it). The active snapshot is not changed.',
     );
 }
 
@@ -119,12 +119,10 @@ export async function withSnapshotRef<T>(
   }
   const {localPath} = resolveSnapshotPath(ref);
   if (!fs.existsSync(localPath)) {
-    const handles = listSnapshots().map(m => m.handle);
     throw new Error(
-      `\`snapshot: "${ref}"\` is neither a resident handle` +
-        (handles.length > 0 ? ` (${handles.join(', ')})` : '') +
-        ' nor a readable .heapsnapshot path.' +
-        (ref.includes('/') ? ` ${missingSnapshotMessage(localPath)}` : ''),
+      ref.includes('/')
+        ? `\`snapshot: "${ref}"\` is not a readable .heapsnapshot path. ${missingSnapshotMessage(localPath)} ${snapshotRefHelpText()}`
+        : `\`snapshot: "${ref}"\` names no resident snapshot. ${snapshotRefHelpText()}`,
     );
   }
   return withSnapshotAt(localPath, () => fn());

@@ -18,7 +18,9 @@ import {
   getMetadataByHandle,
   getSnapshot,
   listSnapshots,
+  resolveHandle,
   runWithBorrowedHandle,
+  snapshotRefHelpText,
 } from '../heap-state.js';
 import {currentProgress} from '../progress.js';
 import {
@@ -706,12 +708,16 @@ async function runEvalAcross({
           ),
         );
       }
-      const chosen = handles != null && handles.length > 0 ? handles : resident;
+      // An alias (`r0`, `last`, a file stem) reads as the handle it names.
+      const chosen =
+        handles != null && handles.length > 0
+          ? handles.map(h => resolveHandle(h) ?? h)
+          : resident;
       const unknown = chosen.filter(h => getMetadataByHandle(h) == null);
       if (unknown.length > 0) {
         return errorResult(
           new Error(
-            `Unknown snapshot handle(s): ${unknown.join(', ')}. Resident: ${resident.join(', ')}. ` +
+            `Unknown snapshot handle(s): ${unknown.join(', ')}. ${snapshotRefHelpText()} ` +
               'Handles come from memlab_snapshots or the alias passed to memlab_load_snapshot.',
           ),
         );
