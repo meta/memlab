@@ -55,6 +55,8 @@ const {getSnapshot, resetEmittedNotes} = await load('heap-state.js');
 const {registerRetainerTrace} = await load('tools/retainer-trace.js');
 const {recordEdge, recordPath} = await load('session-record.js');
 const {resetSuggestionBudget} = await load('utils.js');
+const {evalCodeFields, normalizeEvalCode} = await load('code-hash.js');
+const normalizedHashOf = code => evalCodeFields(code).code_hash;
 const {z} = await import('zod');
 
 /** Call a tool's handler with its zod defaults applied, as the SDK would. */
@@ -436,6 +438,79 @@ async function audit(runDir) {
   const res = await handler({run_dir: runDir});
   return res.content.map(c => c.text).join('\n');
 }
+
+test('eval calls record a normalised code_hash and the head of the code', async () => {
+  const file = path.join(tmp(), 'records.jsonl');
+  const long = `result = helpers.byClass('Foo').length; // ${'x'.repeat(300)}`;
+  await withRecordFile(file, async () => {
+    await withToolCallRecord(
+      'memlab_eval',
+      {
+        code: 'const n = snapshot.getNodeById(1805005);\nresult = n.references.length; // count',
+      },
+      async () => ({content: []}),
+    );
+    await withToolCallRecord(
+      'memlab_eval',
+      {
+        code: '/* again */ const n=snapshot.getNodeById(42);  result = n.references.length;',
+      },
+      async () => ({content: []}),
+    );
+    await withToolCallRecord(
+      'memlab_eval_across',
+      {code: long, handles: ['r0', 'r1']},
+      async () => ({content: []}),
+    );
+    await withToolCallRecord(
+      'memlab_eval',
+      {queries: [{name: 'a', code: 'result = 1'}], mode: 'eval'},
+      async () => ({content: []}),
+    );
+    await withToolCallRecord(
+      'memlab_eval',
+      {code: "result = helpers.byClass('Bar').length", mode: 'lint'},
+      async () => ({content: []}),
+    );
+    await withToolCallRecord('memlab_sweep', {code: 'x'}, async () => ({
+      content: [],
+    }));
+  });
+  const [a, b, across, queries, lint, sweep] = readRecords(file).map(
+    r => r.data,
+  );
+  assert.match(a.code_hash, /^[0-9a-f]{12}$/);
+  assert.equal(
+    a.code_hash,
+    b.code_hash,
+    'comments, spacing and numbers do not change the hash',
+  );
+  assert.equal(
+    a.code_head,
+    'const n = snapshot.getNodeById(1805005);\nresult = n.references.length; // count',
+  );
+  assert.equal(across.code_head.length, 200);
+  assert.equal(across.code_chars, long.length);
+  assert.notEqual(across.code_hash, a.code_hash);
+  assert.equal(queries.code_head, 'a: result = 1');
+  assert.equal(lint.eval_mode, 'lint');
+  assert.notEqual(
+    lint.code_hash,
+    normalizedHashOf("result = helpers.byClass('Foo').length"),
+    'a string literal is part of the question',
+  );
+  assert.deepEqual(Object.keys(sweep).sort(), ['is_error', 'ms']);
+});
+
+test('normalizeEvalCode drops comments and spacing, reads numbers as 0, keeps strings', () => {
+  assert.equal(
+    normalizeEvalCode(
+      "const a = 12.5e3; // x\n/* y */ let  b = 'a  // 7';\nreturn   a+b",
+    ),
+    "const a=0;let b='a  // 7';return a+b",
+  );
+  assert.equal(normalizeEvalCode('x1 + 0x1F'), 'x1+0');
+});
 
 test('round_audit records its verdict and the run shape, and its answer is unchanged', async () => {
   const dir = roundDir();

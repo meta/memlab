@@ -15,6 +15,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
+import {evalCodeFields} from './code-hash.js';
 import {getSnapshotMetadata} from './heap-state.js';
 import {lastSnapshotReadInScope, noteRoundPath} from './read-scope.js';
 import {
@@ -45,7 +46,10 @@ import {SERVER_VERSION} from './server-version.js';
  * A record holds verdicts, counts, class names and that round summary. It
  * never holds snapshot paths, string contents or the answer text. The one
  * kind with prose, `finding_note`, holds only what the agent wrote about a
- * finding, after `scrubNote` has hashed what it quoted.
+ * finding, after `scrubNote` has hashed what it quoted. A `tool_call` of
+ * `memlab_eval` / `memlab_eval_across` also holds the caller's own code: its
+ * first 200 characters and a hash of it normalized (`code-hash.ts`), so the
+ * eval patterns repeated across sessions can be counted.
  */
 
 /** Bumped when a field changes meaning or goes away; new fields keep it. */
@@ -347,8 +351,45 @@ export async function withToolCallRecord<T>(
     noteRecord(tool, 'tool_call', {
       ms: Date.now() - started,
       is_error: isError,
+      ...evalCallFields(tool, params),
     });
   }
+}
+
+const EVAL_TOOLS = new Set(['memlab_eval', 'memlab_eval_across']);
+
+/**
+ * `code_hash`, `code_head` and `code_chars` of an eval call's code (its
+ * `queries` as `name: code` lines), plus `eval_mode` when it is not a run.
+ * Empty for any other tool, and for a call whose code is a file or a probe set.
+ */
+export function evalCallFields(
+  tool: string,
+  params: unknown,
+): Record<string, unknown> {
+  if (!EVAL_TOOLS.has(tool) || params == null || typeof params !== 'object') {
+    return {};
+  }
+  const p = params as {code?: unknown; queries?: unknown; mode?: unknown};
+  let code: string | null = null;
+  if (typeof p.code === 'string' && p.code.trim() !== '') {
+    code = p.code;
+  } else if (Array.isArray(p.queries)) {
+    code = p.queries
+      .map(q => {
+        const {name, code: c} = (q ?? {}) as {name?: unknown; code?: unknown};
+        return typeof c === 'string' ? `${String(name ?? '')}: ${c}` : null;
+      })
+      .filter((x): x is string => x != null)
+      .join('\n');
+  }
+  if (code == null || code === '') return {};
+  return {
+    ...evalCodeFields(code),
+    ...(typeof p.mode === 'string' && p.mode !== 'eval'
+      ? {eval_mode: p.mode}
+      : {}),
+  };
 }
 
 /**
