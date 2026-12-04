@@ -11,7 +11,7 @@
 import {useEffect, useState} from 'react';
 
 // deal with SSR
-const _window =
+const windowOrStub =
   typeof window !== 'undefined'
     ? window
     : {
@@ -22,7 +22,7 @@ const _window =
       };
 
 function getWindowSize() {
-  const {innerHeight: height, innerWidth: width} = _window;
+  const {innerHeight: height, innerWidth: width} = windowOrStub;
   return {
     width,
     height,
@@ -37,8 +37,8 @@ export default function useWindowSize() {
       setWindowSize(getWindowSize());
     }
 
-    _window.addEventListener('resize', handleResize);
-    return () => _window.removeEventListener('resize', handleResize);
+    windowOrStub.addEventListener('resize', handleResize);
+    return () => windowOrStub.removeEventListener('resize', handleResize);
   }, []);
 
   return windowSize;
