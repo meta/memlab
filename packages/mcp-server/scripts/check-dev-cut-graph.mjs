@@ -50,6 +50,7 @@ const {
 } = await load('dev-edges.js');
 const {artifactFamilyOf} = await load('heap-budget.js');
 const {withSnapshotAt} = await load('snapshot-borrow.js');
+const {helperHelp, runEval} = await load('tools/eval.js');
 
 const core = (await import('@memlab/core')).default;
 core.config.errorHandling = core.ErrorHandling.Throw;
@@ -188,6 +189,36 @@ test('a dev-only object stays dev-only; its property-store slot is cut too', asy
     assert.equal(devRouteOf(snap, child).kind, 'dev-only');
     assert.match(formatDevRoute(snap, child), /dev-only/);
   });
+});
+
+test('helpers.prodReachable reads the same cut graph, with the path on request', async () => {
+  let value;
+  const r = await withSnapshotAt(file, () =>
+    runEval({
+      code:
+        "const b = helpers.byClass('StatusButtonFixture')[0]; const c = helpers.byClass('DebugChildFixture')[0]; " +
+        'const bp = helpers.prodReachable(b, {path: true}); const cp = helpers.prodReachable(c, {path: true}); ' +
+        'result = {b: helpers.prodReachable(b), c: helpers.prodReachable(c), bRoute: bp.route, bHop: bp.devHop != null, ' +
+        "bPath: bp.path.map(s => s.edge).join(' > '), cRoute: cp.route, cPath: cp.path, sameAsArtifact: helpers.isArtifact(c) != null && helpers.isArtifact(b) == null};",
+      onResult: x => {
+        value = x;
+      },
+    }),
+  );
+  const text = r.content.map(x => x.text).join('\n');
+  assert.equal(value.b, true, text);
+  assert.equal(value.c, false, text);
+  assert.equal(value.bRoute, 'production-dev-shortest', text);
+  assert.equal(value.bHop, true, text);
+  assert.match(value.bPath, /currentOpenMenus/, text);
+  assert.doesNotMatch(value.bPath, /\$RefreshSig\$|allSignaturesByType/, text);
+  assert.equal(value.cRoute, 'dev-only', text);
+  assert.equal(value.cPath, null, text);
+  assert.equal(value.sameAsArtifact, true, text);
+  assert.match(
+    helperHelp('prodReachable'),
+    /^helpers\.prodReachable\(nodeOrId, \{path\?\}\) -> boolean/,
+  );
 });
 
 test('label and printed path come from one walk', async () => {

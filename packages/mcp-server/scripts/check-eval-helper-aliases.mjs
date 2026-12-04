@@ -112,7 +112,7 @@ test('help lists the aliases and answers one by its target', () => {
   const all = helperHelp();
   assert.match(
     all,
-    /^Aliases: entryNodes → mapEntryNodes, groupCount → histogram\. Map rows of mapEntries/m,
+    /^Aliases: entryNodes → mapEntryNodes, groupCount → histogram\.$/m,
   );
   assert.doesNotMatch(all, /^entryNodes/m);
   assert.match(

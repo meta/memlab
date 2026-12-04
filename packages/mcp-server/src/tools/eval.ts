@@ -24,9 +24,12 @@ import vm from 'node:vm';
 import memlabCore from '@memlab/core';
 const {utils, NumericSet} = memlabCore;
 import {
+  devRouteOf,
+  isDevCutSink,
   shortestPathAvoidingDevEdges,
   shortestPathDevHop,
 } from '../dev-edges.js';
+import {cachedDevReach} from './dev-artifacts.js';
 import {sizeInput, withSizeHint} from '../byte-size.js';
 import {spillResult} from '../result-spill.js';
 import {minifiedSignal} from '../minified.js';
@@ -1973,6 +1976,7 @@ const HELPER_NAMES = [
   'histogram',
   'hooks',
   'isArtifact',
+  'prodReachable',
   'isNodeWorthInspecting',
   'isOrphaned',
   'isRealDetached',
@@ -2159,7 +2163,7 @@ export function helperHelp(name?: string): string {
   return [
     `${rows.length} helpers. \`helpers.help("name")\` for one in full; \`mode: "describe_env"\` for the calling conventions and every detail.`,
     ...rows,
-    `Aliases: ${aliases}. Map rows of mapEntries / entries also have .keyNode / .valueNode.`,
+    `Aliases: ${aliases}.`,
   ].join('\n');
 }
 
@@ -2572,6 +2576,7 @@ export function registerEval(server: McpServer): void {
             "familyOf(nodeOrId)->family|null (nearest framework family on the dominator chain, as memlab_memory_partition counts it), pathLabel(nodeOrId)->`module:<Name>.<export>`|`global:<name>`|`script:<file>:<line>:<col>`|… (first owner on the shortest path; minification-safe; `script:` names the nearest closure's code when the path has no module or global owner), shapeFamily(nodeOrId)->family|null (the node's own record family by property names) — all memoized per snapshot, " +
             'isArtifact(nodeOrId)->family|null (the dev/automation or known-artifact family memlab_artifact_budget files the node under: "harness", "reactFastRefresh", "devEdge", "console", "ax", …; null = app memory), ' +
             'rootPathAvoidingDev(nodeOrId)->[{id,name,type,edge}]|null (shortest path on the dev-cut graph: no React DEV/Fast Refresh/devtools edge, starting at a GC root or a module top-level scope; null = dev-only, the same verdict as isArtifact), ' +
+            'prodReachable(nodeOrId, {path?})->boolean (true = the node survives the dev cut, i.e. it exists in a production build; `{path: true}` -> {reachable, route, devHop, path}), ' +
             "fiberHooks(componentName, {limit?, onlyPending?, aggregate?})->[{fiber, hooks:[{index, statefulOrdinal, kind, memoizedState, pending, lastRenderedState, bailout}]}] (a component's hook list in order; statefulOrdinal counts only useState/useReducer, so it maps to the Nth such call in source; `pending` is null when nothing is queued, else [{value, count}]; `onlyPending` keeps only hooks (and fibers) with something queued; `aggregate` instead returns [{hookIndex, statefulOrdinal, kind, value, count, fibers}] summed over every fiber), " +
             "fiberOf(nodeOrId)->fiberId|null (a DOM node's `__reactFiber$…` fiber, or the node itself if it is a fiber), componentName(nodeOrId)->string|null, hooks(nodeOrId)->[same rows as fiberHooks]|null (one fiber's hooks), memoCacheSlots(nodeOrId, {limit?})->[{block, slot, id, value}]|null (React Compiler cache: `updateQueue.memoCache.data[block][slot]`, the slots that keep a compiled component's stale closures and elements alive; [] when the fiber has no cache; small integers emit no edge and are not listed), " +
             'stringValue(nodeOrId, {maxLen?, slices?: "parent"|"marker"})->string (text of a flat, `(concatenated string)` or `(sliced string)` node; a slice is returned as its whole parent because the snapshot records no offset, or as `‹slice›` with slices:"marker"; a flat string longer than 1,024 chars comes back cut at 1,024, so compare self_size too), ' +
@@ -3840,6 +3845,37 @@ export async function runEval({
     const isArtifactHelper = (x: number | {id: number}): string | null => {
       const node = resolveNode(x);
       return node == null ? null : artifactFamilyOf(snapshot, node);
+    };
+    // The dev-cut verdict isArtifact and the dev-only labels use: reachable
+    // from a GC root or a production module scope with every React DEV / Fast
+    // Refresh / devtools edge cut. A dev root itself is not production.
+    const prodReachable = (
+      x: number | {id: number},
+      opts: {path?: boolean} = {},
+    ) => {
+      const node = resolveNode(x);
+      if (node == null) {
+        throw new Error(`prodReachable: node ${JSON.stringify(x)} not found`);
+      }
+      const {devRoots, reached} = cachedDevReach(snapshot);
+      const reachable =
+        !isDevCutSink(devRoots, node.id) &&
+        (reached == null || reached[node.nodeIndex] === 1);
+      if (opts.path !== true) return reachable;
+      const route = devRouteOf(snapshot, node);
+      return {
+        reachable,
+        route: reachable ? route.kind : 'dev-only',
+        devHop:
+          route.kind !== 'production' && route.devHop != null
+            ? {
+                holder: route.devHop.holder.id,
+                edge: route.devHop.edgeName,
+                reason: route.devHop.reason,
+              }
+            : null,
+        path: reachable ? rootPathAvoidingDev(node) : null,
+      };
     };
     const pathLabelHelper = (x: number | {id: number}): string | null => {
       const node = resolveNode(x);
@@ -7010,6 +7046,7 @@ export async function runEval({
       pathTree: pathTreeHelper,
       familyOf: familyOfHelper,
       isArtifact: isArtifactHelper,
+      prodReachable,
       pathLabel: pathLabelHelper,
       shapeFamily: shapeFamilyHelper,
       stringsWithPrefix,
@@ -8367,6 +8404,7 @@ function describeEnvLines(): string[] {
     '- `helpers.fiberText(componentName, {limit=20, maxLen=300}) -> [{fiber, text}]` — what each mounted instance of a component renders (text fibers and single string children of its subtree, joined like `textContent`), a fiber and its alternate once. Reads rows below the fold that no screenshot shows.',
     '- `helpers.dominates(id, {population?, limit?}) -> {count, selfSize, ids, truncated}` — what this node actually owns (bounded 500-hop dominator walk). `population` is a predicate over nodes.',
     '- `helpers.pathTree() -> {subtreeBytes(id), parent(id), children(id, {minBytes?, limit?}), roots()}` — the shortest-path tree with app bytes per subtree (loaded code and bundle text count 0). It PARTITIONS the heap, so a shared cache keeps its size. Built once per snapshot and kept across eval calls; `memlab_path_tree` prints it.',
+    '- `helpers.prodReachable(nodeOrId, {path?}) -> boolean` — is this node production memory? True when it is reachable from a GC root or a production module scope once every React DEV (`_owner`, `_debug*`), Fast Refresh, devtools and console-handle edge is CUT: the dev-only verdict of `memlab_dev_artifacts` and `isArtifact`, not "is the shortest path a dev one" (on a dev build that is true for nearly everything). A dev root itself is false. With `{path: true}` it returns `{reachable, route, devHop, path}`: `route` is `production` (the shortest path has no dev edge), `production-dev-shortest` (the shortest path crosses `devHop`, a production path survives) or `dev-only`, and `path` the surviving production path (as `rootPathAvoidingDev`). Filter a population with it: `ids.filter(id => helpers.prodReachable(id))`.',
     "- `helpers.isArtifact(nodeOrId) -> family | null` — the reason `memlab_artifact_budget` does not count the node as app memory, as a family name: a dev/automation family when it is a dev root or reachable only through dev roots (`harness` for the measurement harness's wrappers and `__memlab*` globals, `console`, `a11y`, `devGlobal`, `reactDebugStack`, `reactFastRefresh`, `devEdge` for a React DEV edge or a devtools module), else a known-artifact kind (`ax`, `cdp-network`, `cdp-perf`, `cdp-console`, `stack-capture`, `warmup`). Null for app memory, and for loaded code, bundle text and other realms. Built once per snapshot; filter an owner tally with it, e.g. `ids.filter(id => helpers.isArtifact(id) == null)`.",
     "- `helpers.familyOf(nodeOrId)`, `helpers.pathLabel(nodeOrId)`, `helpers.shapeFamily(nodeOrId)` — the memoized attribution `memlab_memory_partition` uses: nearest framework family on the dominator chain; first `module:<Name>.<export>` / `global:<name>` owner on the shortest path (else `script:<file>:<line>:<col>` of the nearest closure); the node's own record family. Per-snapshot memos persist across calls, so a whole-heap attribution walk costs one pass the first time and almost nothing after.",
     '- `helpers.owner(idOrNode, {maxHops?}) -> {id, name, type, hops, selfSize, named} | null` — nearest dominator carrying a class identity, skipping V8 containers (`Object`, `Array`, `system / …`, `(closure)`); memoized per snapshot at the default `maxHops`. Minified single-letter names are KEPT: in a production bundle they are the only identity there is — pair with `memlab_identify`. `named:false` means the walk found only containers and is reporting the furthest node reached.',

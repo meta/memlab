@@ -137,6 +137,15 @@ it.
   DEV edge or a devtools module, `console`, …) or a known artifact kind
   (`ax`, `cdp-network`, …). It returns null for app memory. Filter an owner
   tally with it, e.g. `ids.filter(id => helpers.isArtifact(id) == null)`.
+- `helpers.prodReachable(id)` is true when the node exists in a production
+  build: it is reachable from a GC root or a module's top-level scope once
+  every development edge (React `_owner` / `_debug*`, Fast Refresh, devtools,
+  console handles) is cut. It is the same check as the dev-only labels, not
+  "is the shortest path a dev one", which on a development build is true for
+  nearly everything. `helpers.prodReachable(id, {path: true})` returns
+  `{reachable, route, devHop, path}`: `route` is `production`,
+  `production-dev-shortest` (the shortest path crosses `devHop`, and the
+  production `path` survives the cut) or `dev-only`.
 - Helpers do common work: `helpers.ctxVars(node)` lists a scope's variables,
   `helpers.arrayLen(node)` counts a collection's entries, and
   `helpers.firstRetainer(node)` names the object one hop up.
