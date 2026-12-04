@@ -150,6 +150,28 @@ test('the header states the rule and the columns', () => {
   assert.match(text, /`Bound` is memlab_bound_evidence/);
 });
 
+test('a second settle-named path is neither a driven rung nor the settle rung', async () => {
+  const early = path.join(dir, 'rung_98_settle.heapsnapshot');
+  fs.copyFileSync(settle, early);
+  const r = await handler(
+    z
+      .object(shape)
+      .parse({paths: [...rungs, early, settle], families, top: 50}),
+    {},
+  );
+  const t = r.content.map(c => c.text).join('\n');
+  const leak = r.structuredContent.rows.find(
+    x => x.kind === 'class' && x.key === 'LeakItemFixture',
+  );
+  assert.deepEqual(leak?.series, [0, 40, 80, 120], t.slice(0, 2000));
+  assert.equal(leak.shape, 'linear');
+  assert.equal(r.structuredContent.settle, 'rung_99_settle.heapsnapshot');
+  assert.match(
+    t,
+    /2 paths are named like a settle capture: the last, `rung_99_settle\.heapsnapshot`, is the settle rung; `rung_98_settle\.heapsnapshot` is neither a driven rung nor read/,
+  );
+});
+
 test('steady growth that survives settle in production is a candidate', () => {
   const r = row('class', 'LeakItemFixture');
   assert.ok(r != null, text.slice(0, 3000));

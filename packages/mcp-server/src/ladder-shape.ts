@@ -374,3 +374,23 @@ export function lastDeltaCell(r: GrowthShapeResult): string {
 export function isSettleLabel(label: string): boolean {
   return /(^|[^a-z])settle([^a-z]|$)/i.test(label);
 }
+
+/**
+ * A ladder's driven items and its settle reading. Every item named like a
+ * settle capture leaves the driven series (a second one read as the last
+ * driven rung would decide its shape); the last of them is the settle
+ * reading, a re-capture replacing the earlier one, which is `skipped`.
+ */
+export function splitSettle<T>(
+  items: readonly T[],
+  isSettle: (item: T) => boolean,
+): {driven: T[]; settle: T | null; skipped: T[]} {
+  const driven: T[] = [];
+  const settles: T[] = [];
+  for (const item of items) (isSettle(item) ? settles : driven).push(item);
+  return {
+    driven,
+    settle: settles.length > 0 ? settles[settles.length - 1] : null,
+    skipped: settles.slice(0, -1),
+  };
+}

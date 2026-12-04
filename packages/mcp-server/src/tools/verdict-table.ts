@@ -34,6 +34,7 @@ import {
   growthShape,
   type GrowthShapeResult,
   isSettleLabel,
+  splitSettle,
   lastDeltaCell,
   shapeCell,
 } from '../ladder-shape.js';
@@ -643,6 +644,8 @@ export interface VerdictTableResult {
   labels: string[];
   settleLabel: string | null;
   settleNote: string | null;
+  /** Settle-named rungs before the last one: neither driven nor read. */
+  settleSkipped?: string[];
   /** The last driven rung (owners and examples are read there). */
   lastPath: string;
   /** Driven and settle rung files. */
@@ -656,6 +659,7 @@ export function ladderOf(input: VerdictTableInput): {
   driven: string[];
   settlePath: string | null;
   settleNote: string | null;
+  settleSkipped?: string[];
   cycles: Array<number | null> | null;
 } {
   const given = [...(input.paths ?? []), ...(input.handles ?? [])];
@@ -676,13 +680,15 @@ export function ladderOf(input: VerdictTableInput): {
     const st = settleFor(inputs.manifest, inputs.segment, inputs.segmentCount);
     return {driven, settlePath: st.path, settleNote: st.note, cycles};
   }
-  const settleIdx = given.findIndex(p => isSettleLabel(path.basename(p)));
-  const driven = given.filter((_, i) => i !== settleIdx);
+  const {driven, settle, skipped} = splitSettle(given, p =>
+    isSettleLabel(path.basename(p)),
+  );
   const named = rungCycles(driven);
   return {
     driven,
-    settlePath: settleIdx >= 0 ? given[settleIdx] : null,
+    settlePath: settle,
     settleNote: null,
+    settleSkipped: skipped.map(p => path.basename(p)),
     cycles: named.every(c => c != null) ? named : null,
   };
 }
@@ -695,7 +701,8 @@ export async function computeVerdictTable(
   input: VerdictTableInput,
   select: VerdictSelect | null = null,
 ): Promise<VerdictTableResult> {
-  const {driven, settlePath, settleNote, cycles} = ladderOf(input);
+  const {driven, settlePath, settleNote, settleSkipped, cycles} =
+    ladderOf(input);
   if (driven.length < 2) {
     throw new Error(
       'needs at least two driven rungs (`run_dir`, or `paths` oldest first).',
@@ -783,6 +790,7 @@ export async function computeVerdictTable(
     labels: drivenRungs.map(r => r.label.replace(/^.*\//, '')),
     settleLabel: settleRung?.label.replace(/^.*\//, '') ?? null,
     settleNote,
+    settleSkipped,
     lastPath: last.localPath,
     rungPaths: rungs.map(r => r.localPath),
     settlePath: settleRung?.localPath ?? null,
@@ -906,7 +914,8 @@ export async function computeIdsVerdict(
   ids: readonly number[],
   snapshotRef: string | null,
 ): Promise<{row: VerdictRow; renumbered: number; t: VerdictTableResult}> {
-  const {driven, settlePath, settleNote, cycles} = ladderOf(input);
+  const {driven, settlePath, settleNote, settleSkipped, cycles} =
+    ladderOf(input);
   if (driven.length < 2) {
     throw new Error(
       'needs at least two driven rungs (`run_dir`, or `paths` oldest first).',
@@ -972,6 +981,7 @@ export async function computeIdsVerdict(
       labels: drivenRungs.map(r => r.label.replace(/^.*\//, '')),
       settleLabel: settleRung?.label.replace(/^.*\//, '') ?? null,
       settleNote,
+      settleSkipped,
       lastPath: drivenRungs[drivenRungs.length - 1].localPath,
       rungPaths: rungs.map(r => r.localPath),
       settlePath: settleRung?.localPath ?? null,
@@ -1061,6 +1071,13 @@ export async function computePopulationVerdict(
       cycles,
     },
   };
+}
+
+/** The header note for settle-named paths that were not read, or null. */
+export function settleSkippedNote(t: VerdictTableResult): string | null {
+  const skipped = t.settleSkipped ?? [];
+  if (skipped.length === 0) return null;
+  return `> ⚠️ ${formatNumber(skipped.length + 1)} paths are named like a settle capture: the last, \`${t.settleLabel}\`, is the settle rung; ${skipped.map(s => `\`${s}\``).join(', ')} ${skipped.length === 1 ? 'is' : 'are'} neither a driven rung nor read.`;
 }
 
 /** One row as JSON, for `structuredContent.rows`. */
@@ -1177,6 +1194,9 @@ export function registerVerdictTable(server: McpServer): void {
             (t.settleLabel == null
               ? ` No settle rung${t.settleNote != null ? ` (${t.settleNote})` : ''}, so nothing is a candidate: survival is unknown.`
               : ''),
+          ...(settleSkippedNote(t) != null
+            ? ['', settleSkippedNote(t) as string]
+            : []),
           '',
           verdictTable(rows),
           '',
