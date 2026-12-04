@@ -233,7 +233,9 @@ headroom (2 to 16; 6 before the first rung is parsed).
 the next parse still fits in memory (`MEMLAB_SESSION_RUNG_HEADROOM`). The
 ladder tools read the rungs already
 parsed first, so a repeat call over a ladder longer than the cache still
-reuses every cached rung. Each result that read rungs ends with a line that
+reuses every cached rung. A rung is parsed once even when several calls need
+it at the same time (background jobs over one ladder): the later calls wait
+for the first parse and read its graph. Each result that read rungs ends with a line that
 says what the call cost and why:
 
 ```text

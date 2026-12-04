@@ -97,6 +97,46 @@ export function aliasHandle(
   return only(list.filter(c => snapshotStem(c.fileName) === stem));
 }
 
+/**
+ * Why `ref` (`first` / `last` / `r<N>`) names no single resident when more
+ * than one could be meant, e.g. "rung 1 is resident from 2 files (a, b)";
+ * null when it is not ambiguous.
+ */
+export function aliasAmbiguity(
+  ref: string,
+  all: readonly AliasCandidate[],
+): string | null {
+  const want = ref.trim().toLowerCase();
+  const rung = RUNG_ALIAS.exec(want);
+  const numbered = all.filter(c => rungNumber(c) != null && !isSettle(c));
+  const byNumber = new Map<number, AliasCandidate[]>();
+  for (const c of numbered) {
+    const n = rungNumber(c) as number;
+    byNumber.set(n, [...(byNumber.get(n) ?? []), c]);
+  }
+  const twice = [...byNumber.entries()].filter(
+    ([n, cs]) => cs.length > 1 && (rung == null || n === Number(rung[1])),
+  );
+  if (
+    twice.length === 0 ||
+    (rung == null && want !== 'first' && want !== 'last')
+  ) {
+    return null;
+  }
+  const files = (cs: AliasCandidate[]): string =>
+    cs.map(c => c.filePath).join(', ');
+  return (
+    `\`${ref}\` is ambiguous: ` +
+    twice
+      .map(
+        ([n, cs]) =>
+          `rung ${n} is resident from ${cs.length} files (${files(cs)})`,
+      )
+      .join('; ') +
+    ". Name the rung by its handle or path, or unload the other round's rungs."
+  );
+}
+
 /** The aliases each resident answers to, as `handle (r3, last)`. */
 export function aliasesOf(all: readonly AliasCandidate[]): string[] {
   const list = [...all];

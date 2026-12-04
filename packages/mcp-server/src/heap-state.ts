@@ -14,7 +14,12 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import path from 'path';
 import {tickAnalysis} from './analysis-budget.js';
 import {noteActiveSnapshotUsed} from './read-scope.js';
-import {aliasHandle, snapshotRefHelp, snapshotStem} from './snapshot-alias.js';
+import {
+  aliasAmbiguity,
+  aliasHandle,
+  snapshotRefHelp,
+  snapshotStem,
+} from './snapshot-alias.js';
 
 /** A heap snapshot file: a snapshot or an allocation timeline. */
 export const SNAPSHOT_SUFFIX = /\.(heapsnapshot|heaptimeline)$/i;
@@ -713,6 +718,60 @@ function* residentsByPath(filePath: string): Generator<SnapshotMetadata> {
   }
 }
 
+/**
+ * Parses in flight, by file identity. Two background jobs over the same
+ * ladder each found a rung not resident and each parsed it: four copies of
+ * every intermediate rung (`rung_01_c35#2`…), 15.7 GB for five 370 MB rungs,
+ * and `first` / `last` then refused (a rung number held twice). A second
+ * reader waits for the first parse and reuses its graph instead.
+ */
+const inFlightParses = new Map<string, Promise<void>>();
+
+function parseKey(filePath: string): string {
+  return realPathOrNull(filePath) ?? path.resolve(filePath);
+}
+
+/**
+ * Mark `filePath` as being parsed until the returned function is called
+ * (after the graph is registered, or on failure).
+ */
+export function beginParse(filePath: string): () => void {
+  const key = parseKey(filePath);
+  let done: () => void = () => undefined;
+  const pending = new Promise<void>(resolve => {
+    done = resolve;
+  });
+  inFlightParses.set(key, pending);
+  return () => {
+    if (inFlightParses.get(key) === pending) inFlightParses.delete(key);
+    done();
+  };
+}
+
+/** True while another call parses `filePath`'s file. */
+export function isParseInFlight(filePath: string): boolean {
+  return inFlightParses.has(parseKey(filePath));
+}
+
+/**
+ * Wait for another call's parse of `filePath` to end, then return the
+ * resident it registered (null when none is in flight, or it failed or was
+ * dropped already).
+ */
+export async function residentAfterParse(
+  filePath: string,
+): Promise<SnapshotMetadata | null> {
+  // Bounded: a rung evicted right after each parse is parsed by the caller.
+  for (let i = 0; i < 3; i++) {
+    const pending = inFlightParses.get(parseKey(filePath));
+    if (pending == null) return null;
+    await pending;
+    const hit = findResidentByPath(filePath);
+    if (hit != null) return hit;
+  }
+  return null;
+}
+
 export function statOrNull(filePath: string): FileStat | null {
   try {
     const st = fs.statSync(filePath);
@@ -784,12 +843,26 @@ export function resolveHandle(ref: string): string | null {
   return aliasHandle(ref, aliasCandidates());
 }
 
+/**
+ * One candidate per file: a second resident of the same file (a parse that
+ * raced another, or a copy loaded before this was single-flighted) is not a
+ * second rung of that number, so it does not make `first` / `last` / `r<N>`
+ * ambiguous. The copy still matching its file on disk is preferred.
+ */
 function aliasCandidates(): Array<{
   handle: string;
   fileName: string;
   filePath: string;
 }> {
-  return [...loaded.values()].map(({metadata: m}) => ({
+  const byFile = new Map<string, SnapshotMetadata>();
+  for (const {metadata: m} of loaded.values()) {
+    const key = parseKey(m.filePath);
+    const seen = byFile.get(key);
+    if (seen == null || (!isUnchangedOnDisk(seen) && isUnchangedOnDisk(m))) {
+      byFile.set(key, m);
+    }
+  }
+  return [...byFile.values()].map(m => ({
     handle: m.handle,
     fileName: m.fileName,
     filePath: m.filePath,
@@ -802,6 +875,11 @@ function aliasCandidates(): Array<{
  */
 export function snapshotRefHelpText(): string {
   return snapshotRefHelp(aliasCandidates());
+}
+
+/** Why `ref` is an ambiguous alias among the residents, or null. */
+export function snapshotRefAmbiguity(ref: string): string | null {
+  return aliasAmbiguity(ref, aliasCandidates());
 }
 
 /**

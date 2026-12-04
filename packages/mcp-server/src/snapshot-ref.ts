@@ -14,6 +14,7 @@ import {
   getMetadataByHandle,
   resolveHandle,
   runWithBorrowedHandle,
+  snapshotRefAmbiguity,
   snapshotRefHelpText,
 } from './heap-state.js';
 import {scaleBudgetToHeap} from './analysis-budget.js';
@@ -104,6 +105,12 @@ export function snapshotParam() {
     );
 }
 
+/** ` (… is ambiguous: …)` for an alias two residents could answer, else ''. */
+function ambiguity(ref: string): string {
+  const why = snapshotRefAmbiguity(ref);
+  return why == null ? '' : `: ${why.replace(/\.$/, '')}`;
+}
+
 /** Run `fn` with `ref` as the active snapshot, then restore the session. */
 export async function withSnapshotRef<T>(
   ref: string,
@@ -122,7 +129,7 @@ export async function withSnapshotRef<T>(
     throw new Error(
       ref.includes('/')
         ? `\`snapshot: "${ref}"\` is not a readable .heapsnapshot path. ${missingSnapshotMessage(localPath)} ${snapshotRefHelpText()}`
-        : `\`snapshot: "${ref}"\` names no resident snapshot. ${snapshotRefHelpText()}`,
+        : `\`snapshot: "${ref}"\` names no resident snapshot${ambiguity(ref)}. ${snapshotRefHelpText()}`,
     );
   }
   return withSnapshotAt(localPath, () => fn());

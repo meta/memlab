@@ -45,6 +45,8 @@ import {
   clearAllSnapshots,
   evictLeastRecentlyUsed,
   findResidentByPath,
+  isParseInFlight,
+  residentAfterParse,
   retainOnlySnapshot,
   setCurrentSnapshot,
   resetEmittedNotes,
@@ -545,6 +547,21 @@ function privateCacheRoot(): string {
   );
   cacheRootOverride = fallback;
   return fallback;
+}
+
+/**
+ * The rung file name a local path stands for: a decompressed `.gz` rung's
+ * temp file (`<hash>-rung_01_c35.heapsnapshot`) stands for
+ * `rung_01_c35.heapsnapshot`, so its handle and `r<N>` alias are the rung's.
+ */
+export function rungFileNameOf(localPath: string): string {
+  const base = path.basename(localPath);
+  return path.basename(path.dirname(localPath)) === 'gunzip' &&
+    path
+      .dirname(path.dirname(localPath))
+      .startsWith(path.join(os.tmpdir(), 'memlab-cache-'))
+    ? base.replace(/^[0-9a-f]{16}-/, '')
+    : base;
 }
 
 /** Decompressed rungs — regenerable from the local `.gz` they came from. */
@@ -1511,6 +1528,10 @@ export function registerLoadSnapshot(server: McpServer): void {
         // dominator tree, so serving it would silently answer a retention
         // question with zeros. The reverse is fine — a full graph satisfies a
         // light request.
+        if (!force_reload && isParseInFlight(resolved)) {
+          // A background job is parsing this file: reuse its graph.
+          await residentAfterParse(resolved);
+        }
         if (!force_reload) {
           const resident = findResidentByPath(resolved);
           if (resident != null && (!resident.light || light)) {

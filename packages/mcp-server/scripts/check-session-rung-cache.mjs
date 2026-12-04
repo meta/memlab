@@ -437,3 +437,96 @@ test('a call that re-parses an evicted rung says so, with the cost', async () =>
     assert.equal(reparseNote({count: 0, ms: 0}), '');
   });
 });
+
+test('two concurrent readers of one rung parse it once, and `last` still resolves', async () => {
+  hs.clearAllSnapshots();
+  await withEnv({MEMLAB_SESSION_RUNGS: '6'}, async () => {
+    const ladder = fs.mkdtempSync(path.join(dir, 'ladder-'));
+    const [r0, r1, r3] = ['rung_00_c0', 'rung_01_c35', 'rung_03_c80'].map(n =>
+      v8.writeHeapSnapshot(path.join(ladder, `${n}.heapsnapshot`)),
+    );
+    await withSnapshotAt(r0, () => null);
+    await withSnapshotAt(r3, () => null);
+    const read = () =>
+      runWithRungStats(() =>
+        withSnapshotAt(r1, async () => {
+          await new Promise(resolve => setTimeout(resolve, 20));
+          return hs.getCurrentHandle();
+        }),
+      );
+    const runs = await Promise.all([read(), read()]);
+    assert.deepEqual(
+      runs.map(r => r.stats),
+      [
+        {parsed: 1, cached: 0},
+        {parsed: 0, cached: 1},
+      ],
+    );
+    assert.equal(runs[0].result, runs[1].result);
+    const copies = hs
+      .listSnapshots({includeCached: true})
+      .filter(m => m.filePath === r1);
+    assert.equal(copies.length, 1);
+    assert.ok(!copies[0].handle.includes('#'), copies[0].handle);
+    assert.equal(hs.resolveHandle('last'), hs.findResidentByPath(r3).handle);
+    assert.equal(hs.resolveHandle('r1'), copies[0].handle);
+  });
+});
+
+test('a second resident of the same file does not make `first` / `last` ambiguous', () => {
+  hs.clearAllSnapshots();
+  const ladder = fs.mkdtempSync(path.join(dir, 'dup-'));
+  const f = n => {
+    const p = path.join(ladder, `${n}.heapsnapshot`);
+    fs.writeFileSync(p, 'x');
+    return p;
+  };
+  const [a, b, c] = ['rung_00_c0', 'rung_01_c10', 'rung_02_c20'].map(f);
+  hs.setSnapshot({}, a, meta('rung_00_c0.heapsnapshot'), {replace: false});
+  const hb = hs.setSnapshot({}, b, meta('rung_01_c10.heapsnapshot'), {
+    replace: false,
+  }).handle;
+  const hb2 = hs.setSnapshot({}, b, meta('rung_01_c10.heapsnapshot'), {
+    replace: false,
+  }).handle;
+  const hc = hs.setSnapshot({}, c, meta('rung_02_c20.heapsnapshot'), {
+    replace: false,
+  }).handle;
+  assert.equal(hb2, `${hb}#2`);
+  assert.equal(hs.resolveHandle('last'), hc);
+  assert.equal(hs.resolveHandle('r1'), hb);
+  assert.equal(hs.snapshotRefAmbiguity('last'), null);
+  // Another round's rung 1 is a real second rung 1: refused, and said why.
+  const other = fs.mkdtempSync(path.join(dir, 'other-'));
+  const b9 = path.join(other, 'rung_01_c10.heapsnapshot');
+  fs.writeFileSync(b9, 'y');
+  hs.setSnapshot({}, b9, meta('rung_01_c10.heapsnapshot'), {replace: false});
+  assert.equal(hs.resolveHandle('last'), null);
+  assert.match(
+    hs.snapshotRefAmbiguity('last'),
+    /^`last` is ambiguous: rung 1 is resident from 2 files \(.*dup-.*rung_01_c10\.heapsnapshot, .*other-.*rung_01_c10\.heapsnapshot\)/,
+  );
+  assert.equal(hs.snapshotRefAmbiguity('r2'), null);
+});
+
+test("a compressed rung's handle and `r<N>` are the rung's, not its temp file's", async () => {
+  hs.clearAllSnapshots();
+  const {resolveSnapshotPath} = await import(
+    pathToFileURL(path.join(dist, 'tools', 'load-snapshot.js')).href
+  );
+  const zlib = await import('zlib');
+  const ladder = fs.mkdtempSync(path.join(dir, 'gz-'));
+  const plain = v8.writeHeapSnapshot(
+    path.join(ladder, 'rung_01_c35.heapsnapshot'),
+  );
+  fs.writeFileSync(`${plain}.gz`, zlib.gzipSync(fs.readFileSync(plain)));
+  fs.unlinkSync(plain);
+  const {localPath} = resolveSnapshotPath(plain);
+  assert.notEqual(localPath, plain);
+  await withEnv({MEMLAB_SESSION_RUNGS: '2'}, () =>
+    withSnapshotAt(localPath, () => null),
+  );
+  const handle = hs.findResidentByPath(localPath)?.handle;
+  assert.equal(handle, 'rung_01_c35');
+  assert.equal(hs.resolveHandle('r1'), handle);
+});

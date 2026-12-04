@@ -40,6 +40,9 @@ import {
   isCachedHandle,
   setCachedHandle,
   statOrNull,
+  beginParse,
+  isParseInFlight,
+  residentAfterParse,
 } from './heap-state.js';
 import {beginAnalysisBudget, scaleBudgetToHeap} from './analysis-budget.js';
 import {
@@ -47,6 +50,7 @@ import {
   fileSizeRefusal,
   getHeapHeadroomMB,
   resolveSnapshotPath,
+  rungFileNameOf,
 } from './tools/load-snapshot.js';
 import {noteSnapshotRead} from './read-scope.js';
 import {missingSnapshotMessage} from './rung-select.js';
@@ -420,7 +424,13 @@ export async function withSnapshotAt<T>(
   localPath: string,
   fn: (snapshot: IHeapSnapshot) => Promise<T> | T,
 ): Promise<T> {
-  const resident = findResidentByPath(localPath);
+  let resident = findResidentByPath(localPath);
+  if (resident == null && isParseInFlight(localPath)) {
+    currentProgress().note?.(
+      `waiting for another call's parse of ${localPath.replace(/^.*\//, '')}`,
+    );
+    resident = await residentAfterParse(localPath);
+  }
   let snapshot: IHeapSnapshot | null =
     resident != null ? getSnapshotByHandle(resident.handle) : null;
   const stats = rungStatsStore.getStore();
@@ -436,21 +446,23 @@ export async function withSnapshotAt<T>(
   // another borrow's rung, which is unloaded when that borrow ends.
   const previousHandle = getSessionHandle();
   let temporaryHandle: string | null = null;
+  let endParse: (() => void) | null = null;
   pinHandle(previousHandle);
   // Before the parse: a rewrite during it must not look like the parsed file.
   const fileStat = resident == null ? statOrNull(localPath) : null;
 
   const retention = retentionStore.getStore() ?? sessionRetention;
+  const reused = resident?.handle;
   if (
     retention != null &&
-    resident != null &&
-    retention.handles.includes(resident.handle)
+    reused != null &&
+    retention.handles.includes(reused)
   ) {
     retention.reuses++;
     // Most recently borrowed last, so eviction takes the coldest rung.
     retention.handles = [
-      ...retention.handles.filter(h => h !== resident.handle),
-      resident.handle,
+      ...retention.handles.filter(h => h !== reused),
+      reused,
     ];
   }
   try {
@@ -461,6 +473,8 @@ export async function withSnapshotAt<T>(
       currentProgress().note?.(
         `loading ${name} (the parse and dominator pass block without further output)`,
       );
+      // Ends once the graph is registered: a concurrent reader then reuses it.
+      endParse = beginParse(localPath);
       snapshot = await timedLoad(localPath, 'temporary', () =>
         loadFollowingCompression(localPath),
       );
@@ -474,11 +488,21 @@ export async function withSnapshotAt<T>(
         reparses.count++;
         reparses.ms += Date.now() - started;
       }
+    }
+    // A load of the same file that finished during this parse: keep one copy.
+    const late =
+      snapshot != null && resident == null
+        ? findResidentByPath(localPath)
+        : null;
+    if (late != null) {
+      resident = late;
+      snapshot = getSnapshotByHandle(late.handle) ?? snapshot;
+    } else if (resident == null && snapshot != null) {
       const meta = setSnapshot(
         snapshot,
         localPath,
         {
-          fileName: localPath.replace(/^.*\//, ''),
+          fileName: rungFileNameOf(localPath),
           nodeCount: snapshot.nodes?.length ?? 0,
           edgeCount: snapshot.edges?.length ?? 0,
           // Node 0 is V8's synthetic root: it dominates every node, so its
@@ -494,6 +518,8 @@ export async function withSnapshotAt<T>(
       // call's only.
       restoreCurrentHandle(previousHandle);
     }
+    endParse?.();
+    endParse = null;
     // Only once the rung is loaded: a failed load was not read.
     noteSnapshotRead(localPath);
     const borrowed = temporaryHandle ?? resident?.handle;
@@ -506,13 +532,18 @@ export async function withSnapshotAt<T>(
     scaleBudgetToHeap(rung.nodes?.length ?? 0);
     return await runWithBorrowedHandle(borrowed, () => fn(rung));
   } finally {
+    endParse?.();
     // Retained: removed later by its scope (or evicted for room) instead.
     const kept =
       temporaryHandle != null &&
       retention != null &&
       snapshot != null &&
       retain(retention, temporaryHandle, snapshot, previousHandle);
-    if (temporaryHandle != null && !kept) {
+    if (temporaryHandle != null && !kept && isPinned(temporaryHandle)) {
+      // A concurrent reader of the same file is borrowing it: leave it to
+      // the idle unloader and the memory guard instead.
+      setCachedHandle(temporaryHandle, true);
+    } else if (temporaryHandle != null && !kept) {
       removeSnapshot(temporaryHandle);
       // Ladder tools borrow one rung after another; free each before the next.
       // This frame's own reference has to go first, or the GC keeps the rung.
