@@ -44,7 +44,10 @@ import {
   evictionsSince,
   peakRss,
   recordCall,
+  recordCallError,
+  recordCallTimeout,
 } from './perf-stats.js';
+import {withFeedbackPointer} from './feedback.js';
 import {toolAnnotations} from './tool-annotations.js';
 import {
   getSnapshotMetadata,
@@ -55,7 +58,7 @@ import {
 } from './heap-state.js';
 import {makeProgressReporter, runWithProgress} from './progress.js';
 import {runWithReadScope} from './read-scope.js';
-import {withToolCallRecord} from './session-record.js';
+import {recordFiles, withToolCallRecord} from './session-record.js';
 import {withFileSizeLimit} from './file-size-scope.js';
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {
@@ -644,7 +647,7 @@ export function installAnalysisGuardrail(server: McpServer): void {
         toolArgs.splice(lastIdx, 0, toolAnnotations(name, params));
       }
       const handlerIdx = toolArgs.length - 1;
-      toolArgs[handlerIdx] = async (...hArgs: unknown[]) => {
+      const guarded = async (...hArgs: unknown[]): Promise<unknown> => {
         // The SDK calls handler(args, extra) for schema tools, handler(extra)
         // otherwise. Read an optional per-call timeout_ms off the params.
         const params = hArgs[0];
@@ -684,12 +687,16 @@ export function installAnalysisGuardrail(server: McpServer): void {
           ): unknown =>
             wantsJson(name, params)
               ? jsonOutput(name, params, result)
-              : withRungLine(
-                  trimStandingNotes(terseOutput(name, result)),
-                  rungs.parsed,
-                  rungs.cached,
-                  evicted,
-                  reparsed,
+              : withFeedbackPointer(
+                  name,
+                  withRungLine(
+                    trimStandingNotes(terseOutput(name, result)),
+                    rungs.parsed,
+                    rungs.cached,
+                    evicted,
+                    reparsed,
+                  ),
+                  () => recordFiles().length > 0,
                 );
           const est = shouldAutoJob(name, params);
           const key = est != null ? jobKey(name, params) : null;
@@ -760,6 +767,7 @@ export function installAnalysisGuardrail(server: McpServer): void {
           return finish(result, rungs, evicted, reparsed);
         } catch (e) {
           if (e instanceof ScanTimeoutError) {
+            recordCallTimeout();
             const ran = Math.round(activeElapsedMs() / 1000);
             const limit = Math.round((activeTimeoutMs_() || timeoutMs) / 1000);
             const memory = serverMemoryLine(evictionsSince(startEvictionSeq));
@@ -778,6 +786,16 @@ export function installAnalysisGuardrail(server: McpServer): void {
         } finally {
           recordCall(name, Date.now() - started);
           endAnalysisBudget();
+        }
+      };
+      toolArgs[handlerIdx] = async (...hArgs: unknown[]) => {
+        let failed = true;
+        try {
+          const result = await guarded(...hArgs);
+          failed = (result as {isError?: unknown} | null)?.isError === true;
+          return result;
+        } finally {
+          if (failed) recordCallError();
         }
       };
     }

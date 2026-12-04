@@ -13,6 +13,7 @@ import {execFile} from 'child_process';
 import fs from 'fs';
 import {z} from 'zod';
 import {evictionSeq, perfSnapshot} from '../perf-stats.js';
+import {feedbackSubmissions} from '../feedback.js';
 import {SERVER_VERSION} from '../server-version.js';
 import {fixStatusCommand, lastFixStatusOutcome} from '../fix-status.js';
 import {recordUploadCommand, recordUploadLine} from '../record-upload.js';
@@ -180,6 +181,12 @@ export function registerServerStatus(server: McpServer): void {
                   : `; last lookup (${last.diff}) FAILED: ${last.detail}`),
           );
         }
+        const submitted = feedbackSubmissions();
+        lines.push(
+          submitted > 0
+            ? `- memlab feedback: submitted ${submitted} this session`
+            : '- memlab feedback: not yet. Before you finish, call `memlab_feedback` (`memlab_feedback({prompt: true})` shows what to cover).',
+        );
         const uploads = uploadStatusLine();
         if (uploads != null) lines.push(`- Session-record uploads: ${uploads}`);
         const trigger = recordUploadLine();

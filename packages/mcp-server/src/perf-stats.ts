@@ -125,6 +125,36 @@ export function recordCall(tool: string, ms: number): void {
   s.lastMs = ms;
 }
 
+let callErrors = 0;
+let callTimeouts = 0;
+
+/** A call that failed: it threw, or answered with an error. */
+export function recordCallError(): void {
+  callErrors++;
+}
+
+/** A call the analysis guardrail stopped at its time budget. */
+export function recordCallTimeout(): void {
+  callTimeouts++;
+}
+
+/** This process's calls so far, as a `memlab_feedback` record carries them. */
+export function sessionUsage(): {
+  calls: number;
+  distinct_tools: number;
+  errors: number;
+  timeouts: number;
+} {
+  let total = 0;
+  for (const s of calls.values()) total += s.count;
+  return {
+    calls: total,
+    distinct_tools: calls.size,
+    errors: callErrors,
+    timeouts: callTimeouts,
+  };
+}
+
 /** The tools this server process has run, for steering lines. */
 export function calledTools(): ReadonlySet<string> {
   return new Set(calls.keys());

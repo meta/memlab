@@ -72,6 +72,7 @@ export const CORE_TOOLS = new Set([
   'memlab_growth_check',
   'memlab_coverage_check',
   'memlab_finding_note',
+  'memlab_feedback',
 ]);
 
 /**
@@ -104,6 +105,7 @@ export const ANALYSIS_TOOLS = new Set([
   'memlab_finding_index',
   'memlab_growth_check',
   'memlab_coverage_check',
+  'memlab_feedback',
 ]);
 
 /** Named profiles: a toolset key that stands for a fixed tool list. */

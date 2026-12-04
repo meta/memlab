@@ -98,6 +98,7 @@ import {registerHypothesis} from './tools/hypothesis.js';
 import {registerLadder} from './tools/ladder.js';
 import {registerFindingIndex} from './tools/finding-index.js';
 import {registerFindingNote} from './tools/finding-note.js';
+import {registerMemlabFeedback} from './tools/memlab-feedback.js';
 import {registerValidateFinding} from './tools/validate-finding.js';
 import {registerCounterevidence} from './tools/counterevidence.js';
 import {registerReportLint} from './tools/report-lint.js';
@@ -218,11 +219,15 @@ import {registerStaleContextSnapshots} from './tools/stale-context-snapshots.js'
 import {registerReactUpdateQueues} from './tools/react-update-queues.js';
 import {registerIdSpaceAudit} from './tools/id-space-audit.js';
 import {SERVER_VERSION} from './server-version.js';
+import {SERVER_INSTRUCTIONS} from './feedback.js';
 
-const server = new McpServer({
-  name: 'memlab',
-  version: SERVER_VERSION, // single source: src/server-version.ts
-});
+const server = new McpServer(
+  {
+    name: 'memlab',
+    version: SERVER_VERSION, // single source: src/server-version.ts
+  },
+  {instructions: SERVER_INSTRUCTIONS},
+);
 
 // Wrap every tool with a wall-clock guardrail (default 90s, override per-call
 // with timeout_ms or globally with MEMLAB_ANALYSIS_TIMEOUT_MS). Must run before
@@ -307,6 +312,7 @@ registerHypothesis(server);
 registerLadder(server);
 registerFindingIndex(server);
 registerFindingNote(server);
+registerMemlabFeedback(server);
 registerValidateFinding(server);
 registerCounterevidence(server);
 registerReportLint(server);

@@ -821,6 +821,10 @@ const GROUPS: Group[] = [
         "Send your write-up of one finding to the leak-hunt runs app: `explanation`, `root_cause`, `suggested_fix`, and a fix's `fix_diff` and `fix_rationale`, for the round in `run_dir`. Quoted values, URLs and ids are hashed on this host before the note is recorded.",
       ],
       [
+        'memlab_feedback',
+        'Before you finish a session that used memlab: send your suggestions for improving memlab (tools, skills, harness) to the leak-hunt runs app, one submission per call, scrubbed on this host. `prompt: true` returns what to cover; `areas` tags them; `round_dir` stores them with a round.',
+      ],
+      [
         'memlab_validate_finding',
         'Before calling anything a leak: the LEAK GATE on one population (`key`, `population: "<kind>:<key>"`, `node_ids`, or a population saved by `save_as`) of a ladder — PASS only for linear growth with a non-zero last-interval Δ, kept at settle, production-reachable after the dev cut, and no bounded / transient / dev-only family; a FAIL names what to report it as (one-time, transient, bounded, dev, flat, aggregate, artifact, unknown). Also checks a write-up declares every check (reproduced, at rest, production-like, retainer path, per-cycle rate, not a known artifact, the fix verdict for a fix) with evidence or a reason: VALID or INVALID.',
       ],

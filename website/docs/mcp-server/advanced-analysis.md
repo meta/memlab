@@ -351,6 +351,16 @@ Answers are cached for ten minutes per change, a lookup that fails says why
 (a timeout, the exit code, or the first line of its error output), and
 `memlab_server_status` shows the last lookup's result.
 
+An agent's suggestions for improving memlab are a session record too:
+`memlab_feedback({text, areas})` writes one `memlab_feedback` record (the text
+scrubbed like a finding note and cut to 32,000 characters, its suggestion
+count, the `areas` it names, the agent runtime and this server's call counts),
+with the round of `round_dir` when given, else as the session's.
+`memlab_feedback({prompt: true})` returns what to cover. Until one is
+recorded, `memlab_server_status` says so and the first answer of a closing
+tool (the leak report, hunt report, round digest, verdict table or report
+lint) ends with a one-line pointer to it.
+
 A wrapper that uploads the session records `--record` writes can report each
 attempt in a JSON status file, `MEMLAB_UPLOAD_STATUS_FILE`:
 `{at, exit, rounds: [{round_key, label, status, error}], error, fix, log}`,

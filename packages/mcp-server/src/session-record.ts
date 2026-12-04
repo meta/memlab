@@ -44,9 +44,10 @@ import {SERVER_VERSION} from './server-version.js';
  * rounds by that hash.
  *
  * A record holds verdicts, counts, class names and that round summary. It
- * never holds snapshot paths, string contents or the answer text. The one
- * kind with prose, `finding_note`, holds only what the agent wrote about a
- * finding, after `scrubNote` has hashed what it quoted. A `tool_call` of
+ * never holds snapshot paths, string contents or the answer text. The kinds
+ * with prose, `finding_note` and `memlab_feedback`, hold only what the agent
+ * wrote about a finding or about memlab, after `scrubNote` has hashed what it
+ * quoted. A `tool_call` of
  * `memlab_eval` / `memlab_eval_across` also holds the caller's own code: its
  * first 200 characters and a hash of it normalized (`code-hash.ts`), so the
  * eval patterns repeated across sessions can be counted.
@@ -63,6 +64,7 @@ export type RecordKind =
   | 'optimization'
   | 'retainer_trace'
   | 'finding_note'
+  | 'memlab_feedback'
   | 'tool_call';
 
 export interface RecordRound {
@@ -151,20 +153,23 @@ export function resetRecordFilesForTests(): void {
 }
 
 /**
- * Append one record when recording is on. Never throws: a record that cannot
- * be written is reported on stderr, and the wrapper, which knows which tools
- * it called, treats the missing line as a failed session.
+ * Append one record when recording is on, and say whether a file took it.
+ * Never throws: a record that cannot be written is reported on stderr, and
+ * the wrapper, which knows which tools it called, treats the missing line as
+ * a failed session. The record names `round` when given, none for `null`,
+ * else the round of the snapshot the call read.
  */
 export function noteRecord(
   tool: string,
   kind: RecordKind,
   data: Record<string, unknown>,
-): void {
+  named?: RecordRound | null,
+): boolean {
   const files = recordFiles();
   if (files.length === 0) {
-    return;
+    return false;
   }
-  const round = currentRound();
+  const round = named === undefined ? currentRound() : (named ?? undefined);
   const record: SessionRecord = {
     contract: RECORD_CONTRACT_VERSION,
     tool,
@@ -189,6 +194,7 @@ export function noteRecord(
   // A report closes a round's analysis; per-call lines alone are not worth
   // an upload.
   if (written && kind !== 'tool_call') scheduleRecordUpload();
+  return written;
 }
 
 function shortHash(text: string): string {

@@ -1,0 +1,172 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
+import fs from 'fs';
+import path from 'path';
+import {z} from 'zod';
+import {
+  countSuggestions,
+  detectRuntime,
+  FEEDBACK_AREAS,
+  FEEDBACK_PROMPT,
+  MAX_FEEDBACK_CHARS,
+  noteFeedbackSubmitted,
+  unknownAreas,
+} from '../feedback.js';
+import {scrubNote} from '../note-scrub.js';
+import {sessionUsage} from '../perf-stats.js';
+import {
+  noteRecord,
+  recordFiles,
+  type RecordRound,
+  roundOf,
+} from '../session-record.js';
+import {errorResult, toolResult} from '../utils.js';
+
+/** Input characters read; the record keeps `MAX_FEEDBACK_CHARS` of them. */
+const MAX_INPUT_CHARS = 200_000;
+
+function promptText(): string {
+  return [
+    '## memlab feedback: what to cover',
+    '',
+    FEEDBACK_PROMPT,
+    '',
+    'Write it as a Markdown list, one suggestion per top-level item, and send it with `memlab_feedback({text, areas})`.',
+    `\`areas\` (optional) tags what it is about: ${FEEDBACK_AREAS.map(a => `\`${a}\``).join(', ')}.`,
+    'Give `round_dir` when the feedback is about one leak-hunt round, so it is stored with that run. Nothing was recorded by this call.',
+  ].join('\n');
+}
+
+/** A round's directory, given it or its `snapshots` directory. */
+function roundDirOf(dir: string): string {
+  const resolved = path.resolve(dir);
+  return path.basename(resolved) === 'snapshots'
+    ? path.dirname(resolved)
+    : resolved;
+}
+
+export function registerMemlabFeedback(server: McpServer): void {
+  server.tool(
+    'memlab_feedback',
+    `Before you finish a session that used memlab: send your suggestions for improving memlab (the MCP server, its skills/plugin, the leak-hunt harness). They are recorded with the session's records and reach the leak-hunt runs app; each call is one more submission, never a replacement. \`memlab_feedback({prompt: true})\` returns what to cover and records nothing. The text is scrubbed before it leaves the host: URLs, email addresses, quoted strings and long ids become short hashes, so name tools, classes and counts, never page content. What to cover: "${FEEDBACK_PROMPT}"`,
+    {
+      prompt: z
+        .boolean()
+        .optional()
+        .describe(
+          'true: return what the feedback should cover, and record nothing.',
+        ),
+      text: z
+        .string()
+        .max(MAX_INPUT_CHARS)
+        .optional()
+        .describe(
+          `Your suggestions as Markdown, one per top-level list item (at most ${MAX_FEEDBACK_CHARS.toLocaleString('en-US')} characters are kept).`,
+        ),
+      areas: z
+        .array(z.string().max(64))
+        .max(FEEDBACK_AREAS.length)
+        .optional()
+        .describe(`What the feedback is about: ${FEEDBACK_AREAS.join(', ')}.`),
+      round_dir: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          "A leak-hunt round's directory, when the feedback is about that round; without it the feedback is the session's.",
+        ),
+    },
+    async params => {
+      try {
+        if (params.prompt === true) return toolResult(promptText(), null);
+        const text = params.text ?? '';
+        if (text.trim() === '') {
+          return errorResult(
+            'Nothing to record: give your suggestions as `text`, or call `memlab_feedback({prompt: true})` for what to cover.',
+          );
+        }
+        const areas = [...new Set(params.areas ?? [])];
+        const unknown = unknownAreas(areas);
+        if (unknown.length > 0) {
+          return errorResult(
+            `Unknown area(s): ${unknown.join(', ')}. Use any of: ${FEEDBACK_AREAS.join(', ')}.`,
+          );
+        }
+        let round: RecordRound | null = null;
+        if (params.round_dir != null) {
+          const dir = roundDirOf(params.round_dir);
+          if (!fs.statSync(dir, {throwIfNoEntry: false})?.isDirectory()) {
+            return errorResult(
+              `\`round_dir\` ${dir} is not a directory: give the round's directory, or leave it out for the session's feedback.`,
+            );
+          }
+          round = roundOf(dir);
+        }
+        if (recordFiles().length === 0) {
+          noteFeedbackSubmitted();
+          return toolResult(
+            'Recording is off on this host (no records file and no uploader), so the feedback was not recorded. Nothing was sent.',
+            null,
+          );
+        }
+        const note = scrubNote(text, MAX_FEEDBACK_CHARS);
+        const suggestions = countSuggestions(note.text);
+        const written = noteRecord(
+          'memlab_feedback',
+          'memlab_feedback',
+          {
+            text: note.text,
+            scrubbed: note.scrubbed,
+            truncated: note.truncated,
+            ...(areas.length > 0 ? {areas} : {}),
+            suggestions,
+            runtime: detectRuntime(),
+            session_usage: sessionUsage(),
+          },
+          round,
+        );
+        if (!written) {
+          return errorResult(
+            'The feedback could not be written to the records file (see the server log); call memlab_feedback again.',
+          );
+        }
+        noteFeedbackSubmitted();
+        const lines = [
+          `Recorded your feedback: ${suggestions} suggestion(s)` +
+            (areas.length > 0 ? `, areas ${areas.join(', ')}` : '') +
+            (round != null
+              ? `, with round \`${round.label ?? round.key}\``
+              : ", as this session's") +
+            '. It is uploaded with the records and appears in the runs app.',
+        ];
+        if (suggestions === 0) {
+          lines.push(
+            'No top-level list item was found: write each suggestion as a `- ` or `1. ` item so they can be counted.',
+          );
+        }
+        if (note.scrubbed > 0) {
+          lines.push(
+            `${note.scrubbed} quoted value(s) were replaced by short hashes before recording.`,
+          );
+        }
+        if (note.truncated) {
+          lines.push(
+            `Cut to ${MAX_FEEDBACK_CHARS.toLocaleString('en-US')} characters.`,
+          );
+        }
+        return toolResult(lines.join('\n'), null);
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+}

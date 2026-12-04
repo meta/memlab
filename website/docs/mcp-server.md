@@ -111,6 +111,12 @@ Then take a heap snapshot of your page (in Chrome DevTools: **Memory** →
 **Heap snapshot** → **Take snapshot** → right-click → **Save...**) and ask the
 assistant to load it.
 
+Before a session that used memlab ends, the assistant is asked to send its
+suggestions for improving memlab with `memlab_feedback`
+(`memlab_feedback({prompt: true})` shows what to cover). Where the server
+records sessions, they are kept with its session records; elsewhere nothing
+is sent.
+
 ## Learn More
 
 - <a id="setup"></a>[Install and Set Up](./mcp-server/setup.md): every
@@ -122,7 +128,7 @@ assistant to load it.
   snapshots.
 - <a id="what-the-tools-can-answer"></a>[Tool Reference](./mcp-server/tools.md):
   every tool, grouped by the question it answers, and how to expose fewer
-  (`MEMLAB_TOOLSET=analysis` keeps the 28 snapshot-analysis tools).
+  (`MEMLAB_TOOLSET=analysis` keeps the 29 snapshot-analysis tools).
 - <a id="snapshot-ladders"></a>[Snapshot Ladders](./mcp-server/snapshot-ladders.md):
   measure growth over a series of snapshots, and run long analyses.
 - [Advanced Analysis](./mcp-server/advanced-analysis.md): closures and scope
