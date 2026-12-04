@@ -50,9 +50,36 @@ export interface BoundEvidence {
 
 const COLLECTION_NAMES = new Set(['Map', 'Set', 'Array', 'WeakMap', 'WeakSet']);
 
-// A field that caps a collection, by its name.
-const CAP_NAME =
-  /(^|_|[a-z])(max|limit|cap|capacity|threshold|budget|maxsize|maxlength|maxentries|maxcount|maxitems)([A-Z_]|$)|^(max|limit|cap|capacity|size_?limit|max_?size|max_?entries|max_?length)$/i;
+// The words of a field name that make it a cap on a collection.
+const CAP_WORDS = new Set([
+  'max',
+  'limit',
+  'cap',
+  'capacity',
+  'threshold',
+  'budget',
+  'maxsize',
+  'maxlength',
+  'maxentries',
+  'maxcount',
+  'maxitems',
+  'sizelimit',
+]);
+
+/**
+ * Whether a field name names a cap, by whole words: `maxSize`, `MAX_ENTRIES`,
+ * `cacheLimit`, `capacity`, but not `escapeCount` or `captureId`, which only
+ * contain the letters.
+ */
+export function isCapName(name: string): boolean {
+  const words = name
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .map(w => w.toLowerCase());
+  return words.some(w => CAP_WORDS.has(w));
+}
 // Linked-list fields of an LRU next to its Map.
 const LIST_FIELDS = [
   ['head', 'tail'],
@@ -120,7 +147,7 @@ function capsOf(
   const out: Array<{field: Field; value: number | null}> = [];
   for (const o of owners) {
     for (const f of fieldsOf(o)) {
-      if (!isNumberNode(f.node) || !CAP_NAME.test(f.name)) continue;
+      if (!isNumberNode(f.node) || !isCapName(f.name)) continue;
       out.push({field: f, value: numberValue(f.node)});
     }
   }
@@ -174,7 +201,8 @@ function prop(node: IHeapNode, name: string): IHeapNode | null {
 
 /**
  * Pending timers: a Node.js `Timeout` (`_onTimeout`, `_idleTimeout` is the
- * delay, `_repeat` an interval), a scheduler task record (`callback`,
+ * delay, `_repeat` an interval; one that fired or was cleared, `_destroyed`
+ * true or `_idleTimeout` -1, is not pending), a scheduler task record (`callback`,
  * `startTime`, `expirationTime`), and a browser's native timer holding its
  * callback.
  */
@@ -186,11 +214,14 @@ export function pendingTimers(snapshot: IHeapSnapshot): Timer[] {
     if (n.type === 'object' && n.name === 'Timeout') {
       const cb = prop(n, '_onTimeout');
       if (cb == null || cb.type !== 'closure') return;
+      if (prop(n, '_destroyed')?.name === 'true') return;
+      const delay = numberValue(prop(n, '_idleTimeout'));
+      if (delay != null && delay < 0) return;
       const rep = prop(n, '_repeat');
       out.push({
         node: n,
         callback: cb,
-        delay: numberValue(prop(n, '_idleTimeout')),
+        delay,
         repeat: rep == null ? null : isNumberNode(rep),
         kind: 'setTimeout',
       });

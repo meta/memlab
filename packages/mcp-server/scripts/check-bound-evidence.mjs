@@ -39,7 +39,7 @@ if (!fs.existsSync(path.join(dist, 'bound-evidence.js'))) {
   process.exit(1);
 }
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
-const {boundEvidence} = await load('bound-evidence.js');
+const {boundEvidence, isCapName} = await load('bound-evidence.js');
 const {numberValue, numbersCaptured, propertyNumber} =
   await load('numeric-values.js');
 const {registerBoundEvidence} = await load('tools/bound-evidence.js');
@@ -94,7 +94,37 @@ for (let i = 0; i < 50; i++) {
   unboundedFixture.set(`u${i}`, {i});
   polledFixture.set(`p${i}`, {i});
 }
-globalThis.__boundFixture = {capped, lru, unboundedFixture, polledFixture};
+// Counters that only contain the letters of a cap word.
+class EscapeCounterFixture {
+  constructor() {
+    this.escapeCount = 1000;
+    this.captureId = 900;
+    this.items = new Map();
+  }
+}
+const escapes = new EscapeCounterFixture();
+for (let i = 0; i < 50; i++) escapes.items.set(`e${i}`, {i});
+// Each entry keeps a timer that already fired; its callback still closes
+// over the key but never deletes the entry.
+const firedFixture = new Map();
+for (let i = 0; i < 20; i++) {
+  const k = `f${i}`;
+  firedFixture.set(k, {
+    k,
+    timer: setTimeout(function staleTimerFixture() {
+      return k;
+    }, 1),
+  });
+}
+await new Promise(resolve => setTimeout(resolve, 50));
+globalThis.__boundFixture = {
+  capped,
+  lru,
+  unboundedFixture,
+  polledFixture,
+  escapes,
+  firedFixture,
+};
 
 const withNumbers = v8.writeHeapSnapshot(
   path.join(dir, 'numbers.heapsnapshot'),
@@ -242,4 +272,26 @@ test('memlab_bound_evidence by key and by node id on a snapshot path', async () 
   assert.equal(byKey.structuredContent.verdict, 'numbers not captured');
   const none = await call({key: 'NoSuchCollectionAnywhere', snapshot: without});
   assert.equal(none.isError, true);
+});
+
+test('a cap is a whole word of the field name', () => {
+  for (const n of ['max', 'maxSize', 'MAX_ENTRIES', 'cacheLimit', 'capacity']) {
+    assert.equal(isCapName(n), true, n);
+  }
+  for (const n of ['escapeCount', 'captureId', 'capped', 'maximize']) {
+    assert.equal(isCapName(n), false, n);
+  }
+  const b = boundEvidence(snapN, mapOf(snapN, 'EscapeCounterFixture', 'items'));
+  assert.equal(b.verdict, 'no-bound-found', b.lines.join('\n'));
+});
+
+test('a timer that already fired is not a per-entry expiry', () => {
+  const b = boundEvidence(snapN, mapOf(snapN, 'Object', 'firedFixture'));
+  assert.equal(b.verdict, 'no-bound-found', b.lines.join('\n'));
+  assert.ok(
+    !b.lines.some(l => /staleTimerFixture/.test(l)),
+    b.lines.join('\n'),
+  );
+  const p = boundEvidence(snapP, mapOf(snapP, 'Object', 'firedFixture'));
+  assert.notEqual(p.verdict, 'bounded-by-time', p.lines.join('\n'));
 });
