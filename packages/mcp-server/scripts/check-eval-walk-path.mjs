@@ -39,6 +39,7 @@ const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
 const {helperHelp, isWalkRoute, runEval, walkHops} =
   await load('tools/eval.js');
 const {evalErrorHint} = await load('eval-hints.js');
+const {accessMechanisms} = await load('tools/ladder-probe.js');
 const {withSnapshotAt} = await load('snapshot-borrow.js');
 const core = (await import('@memlab/core')).default;
 core.config.errorHandling = core.ErrorHandling.Throw;
@@ -173,4 +174,28 @@ test('help lists both forms', () => {
     /walk\(nodeOrId, "clearInterval\.context\.s\.table"\)/,
   );
   assert.match(helperHelp('edgeTarget'), /strict: true/);
+});
+
+test('strict edgeTarget returns an edge to a synthetic root instead of null', async () => {
+  const {value, text} = await evalOn(
+    "const lax = helpers.edgeTarget(1, '1'); const strict = helpers.edgeTarget(1, '1', {strict: true}); result = {lax, strictId: strict?.id ?? null, walked: helpers.walk(1, '1').id};",
+  );
+  assert.deepEqual(value, {lax: null, strictId: 3, walked: 3}, text);
+});
+
+test('only a path walk is an edge-name lookup; a predicate walk is a raw walk', () => {
+  const kinds = code => [...accessMechanisms(code)].sort();
+  assert.deepEqual(kinds("helpers.walk(id, 'a.b.c')"), ['edge-name']);
+  assert.deepEqual(kinds("helpers.walk(helpers.byClass('X')[0], ['a', 0])"), [
+    'class',
+    'edge-name',
+  ]);
+  assert.deepEqual(kinds('helpers.walk({x: n => n.self_size > 9})'), [
+    'raw-walk',
+  ]);
+  assert.deepEqual(kinds('helpers.walk(preds, {collect: true})'), ['raw-walk']);
+  assert.deepEqual(kinds('helpers.walk(makePreds(), {collect: true})'), [
+    'raw-walk',
+  ]);
+  assert.deepEqual(kinds("helpers.walk({names: ['a', 'b']})"), ['raw-walk']);
 });

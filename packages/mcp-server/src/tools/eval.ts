@@ -6136,7 +6136,12 @@ export async function runEval({
       for (const e of n.references) {
         if (e.type === 'hidden') continue;
         if (String(e.name_or_index) !== edgeName) continue;
-        return e.toNode.id > 3 ? wrapNode(e.toNode) : null;
+        // Strict never answers null: an edge to a synthetic root returns
+        // that root, as `walk` does.
+        if (e.toNode.id > 3 || opts?.strict === true) {
+          return wrapNode(e.toNode);
+        }
+        return null;
       }
       if (opts?.strict === true) {
         const names = edgeNamesOf(n);

@@ -233,6 +233,16 @@ export function linearFit(xs: number[], ys: number[]): LinearFit {
  * what it does. That is enough to catch the mismatch that matters, which is a
  * control written with a different helper family.
  */
+// `helpers.walk(<node or id>, <path>)`: a string, template or array path as
+// the second argument. Every other `helpers.walk(` call is the predicate walk
+// (`walk(preds, opts)`), whether `preds` is a literal, a variable or a call.
+const WALK_ARG = String.raw`(?:[^,(){}]|\([^()]*\))*`;
+const PATH_WALK = String.raw`\bhelpers\.walk\s*\(${WALK_ARG},\s*['"\`\[]`;
+const PATH_WALK_RE = new RegExp(PATH_WALK);
+const PREDICATE_WALK_RE = new RegExp(
+  String.raw`\bhelpers\.walk\s*\((?!${WALK_ARG},\s*['"\`\[])`,
+);
+
 export const ACCESS_MECHANISMS: ReadonlyArray<{
   id: string;
   label: string;
@@ -242,8 +252,10 @@ export const ACCESS_MECHANISMS: ReadonlyArray<{
     id: 'edge-name',
     label:
       'edge-name lookup (withProp / byEdgeName / edgeTarget / derefPath / walk(id, path))',
-    pattern:
-      /\b(withProp|byEdgeName|edgeTarget|derefPath|findWithin|getProp)\s*\(|\bhelpers\.walk\s*\(\s*[^{\s]/,
+    pattern: new RegExp(
+      String.raw`\b(withProp|byEdgeName|edgeTarget|derefPath|findWithin|getProp)\s*\(|` +
+        PATH_WALK_RE.source,
+    ),
   },
   {
     id: 'shape',
@@ -289,8 +301,10 @@ export const ACCESS_MECHANISMS: ReadonlyArray<{
   {
     id: 'raw-walk',
     label: 'raw graph walk (snapshot.nodes / .references)',
-    pattern:
-      /\bsnapshot\s*\.\s*(nodes|edges)\b|\.references\b|\bhelpers\.walk\s*\(\s*\{/,
+    pattern: new RegExp(
+      String.raw`\bsnapshot\s*\.\s*(nodes|edges)\b|\.references\b|` +
+        PREDICATE_WALK_RE.source,
+    ),
   },
 ];
 
