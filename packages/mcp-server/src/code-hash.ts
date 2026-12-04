@@ -26,6 +26,13 @@ type TokenKind =
 interface Token {
   kind: TokenKind;
   text: string;
+  /**
+   * For a `)` or a `++` / `--`: whether a `/` after it starts a regular
+   * expression. A `)` that closes an `if (…)`, `while (…)`, `for (…)` or
+   * `with (…)` head ends a statement head, so an operand comes next; a
+   * postfix `++` ends an operand, so a `/` after it divides.
+   */
+  regexpNext?: boolean;
 }
 
 const isIdent = (c: string | undefined): boolean =>
@@ -49,12 +56,25 @@ const REGEXP_AFTER_WORD = new Set([
   'await',
 ]);
 
+/** Words whose `(…)` head is followed by a statement, not an operator. */
+const CONTROL_HEADS = new Set(['if', 'while', 'for', 'with']);
+
 function regexpAllowed(prev: Token | undefined): boolean {
   if (prev == null) return true;
   if (prev.kind === 'word') return REGEXP_AFTER_WORD.has(prev.text);
-  if (prev.kind === 'punct') return !/^[)\]}]$/.test(prev.text);
+  if (prev.regexpNext != null) return prev.regexpNext;
+  if (prev.kind === 'punct') return !/^[\]}]$/.test(prev.text);
   return false;
 }
+
+/** Whether a token ends an operand, so a `++` / `--` after it is postfix. */
+const endsOperand = (t: Token | undefined): boolean =>
+  t != null &&
+  (t.kind === 'number' ||
+    t.kind === 'string' ||
+    t.kind === 'regexp' ||
+    (t.kind === 'word' && !REGEXP_AFTER_WORD.has(t.text)) ||
+    (t.kind === 'punct' && /^[)\]}]$/.test(t.text)));
 
 /** Index just past a regular expression literal opening at `i`, or -1. */
 function regexpEnd(code: string, i: number): number {
@@ -159,16 +179,28 @@ function literalEnd(
 
 /**
  * The code as tokens: comments, whitespace runs, string / template and
- * regular expression literals, numbers, words and single punctuators. A
- * `/` is read as a regular expression where an operand is expected, so a
- * `//` inside `/https?:\/\//` is not a comment.
+ * regular expression literals, numbers, words and single punctuators (`++`
+ * and `--` are one). A `/` is read as a regular expression where an operand
+ * is expected, so a `//` inside `/https?:\/\//` is not a comment, and the
+ * body of `if (ok) /term/.test(s)` is one regexp, not words.
  */
 function tokenize(code: string): Token[] {
   const out: Token[] = [];
   let prev: Token | undefined;
+  // One entry per open `(`: whether it opens a control statement's head.
+  const parens: boolean[] = [];
   let i = 0;
   const push = (kind: TokenKind, end: number): void => {
-    const t = {kind, text: code.slice(i, end)};
+    const t: Token = {kind, text: code.slice(i, end)};
+    if (kind === 'punct') {
+      if (t.text === '(') {
+        parens.push(prev?.kind === 'word' && CONTROL_HEADS.has(prev.text));
+      } else if (t.text === ')') {
+        t.regexpNext = parens.pop() ?? false;
+      } else if (t.text === '++' || t.text === '--') {
+        t.regexpNext = !endsOperand(prev);
+      }
+    }
     out.push(t);
     if (kind !== 'comment' && kind !== 'space') prev = t;
     i = end;
@@ -192,6 +224,7 @@ function tokenize(code: string): Token[] {
       while (j < code.length && isIdent(code[j])) j++;
       push('word', j);
     } else {
+      if ((c === '+' || c === '-') && code[j] === c) j++;
       push('punct', j);
     }
   }
@@ -271,9 +304,9 @@ const hashed = (t: Token): string =>
 /**
  * The code fit to leave the host: every comment and regular expression
  * literal, every string or template literal that is not a plain code name or
- * that is a search term, and any number of nine or more digits are replaced
- * by a short hash. Eval code quotes what it searches for (a URL, a message,
- * an id), and that is snapshot content.
+ * that is a search term are replaced by a short hash, and any number of
+ * nine or more digits by its length. Eval code quotes what it searches for (a
+ * URL, a message, an id), and that is snapshot content.
  */
 export function scrubEvalCode(code: string): string {
   let out = '';
@@ -287,7 +320,9 @@ export function scrubEvalCode(code: string): string {
       const keep = isCodeName(t.text.slice(1, -1)) && !isSearchArgument(before);
       out += keep ? t.text : hashed(t);
     } else if (t.kind === 'number' && /\d{9,}/.test(t.text)) {
-      out += `(number ${shortHash(t.text)})`;
+      // No hash: one over a 9 to 12 digit id is reversed by trying every
+      // value, and `code_hash` already reads every number as 0.
+      out += `(number ${t.text.length} chars)`;
     } else {
       out += t.text;
     }

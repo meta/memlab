@@ -520,7 +520,7 @@ test('code_head hashes quoted values and comments, keeps code names, and is cut 
   assert.doesNotMatch(more, /example|msg/);
   assert.match(more, /const re = \(regexp [0-9a-f]{12}\);/);
   assert.match(more, /const t = \(string [0-9a-f]{12}\);/);
-  assert.match(more, /result = \(number [0-9a-f]{12}\) \/ 2 \/ 3;$/);
+  assert.match(more, /result = \(number 10 chars\) \/ 2 \/ 3;$/);
   assert.equal(
     head(`result = [${"helpers.byClass('Foo'), ".repeat(20)}];`).length,
     200,
@@ -568,6 +568,31 @@ test('normalizeEvalCode reads regular expression literals whole', () => {
     normalizeEvalCode('const r = /a\\/\\/[/]b/g; x = a / 2 / b; // c'),
     'const r=/a\\/\\/[/]b/g;x=a/0/b;',
   );
+});
+
+test('a regexp after a control-statement head is hashed, a division after a postfix ++ is not', () => {
+  const head = code => evalCodeFields(code).code_head;
+  const ctl = head(
+    'if (ok) /secret-term/.test(s); while (n) /other words/i.exec(t); f(x) / 2 / y;',
+  );
+  assert.doesNotMatch(ctl, /secret|term|other|words/);
+  assert.match(
+    ctl,
+    /^if \(ok\) \(regexp [0-9a-f]{12}\)\.test\(s\); while \(n\) \(regexp [0-9a-f]{12}\)\.exec\(t\); f\(x\) \/ 2 \/ y;$/,
+  );
+  assert.equal(normalizeEvalCode('i++ / 2 / 3'), 'i++/0/0');
+  assert.equal(normalizeEvalCode('x = a-- / 2 / b'), 'x=a--/0/b');
+  assert.equal(normalizeEvalCode('x = ++/a/.lastIndex'), 'x=++/a/.lastIndex');
+  assert.equal(
+    evalCodeFields('i++ / 2 / 3').code_hash,
+    evalCodeFields('i++ / 5 / 7').code_hash,
+  );
+});
+
+test('a long number in code_head is its length, not a hash a range search reverses', () => {
+  const head = evalCodeFields('result = helpers.get(165551234567)').code_head;
+  assert.equal(head, 'result = helpers.get((number 12 chars))');
+  assert.doesNotMatch(head, /[0-9a-f]{12}/);
 });
 
 test('normalizeEvalCode drops comments and spacing, reads numbers as 0, keeps strings', () => {
