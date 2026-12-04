@@ -228,7 +228,7 @@ test('pending promises by creator marks the drained creator', async () => {
       include_settle: true,
     }),
   );
-  assert.match(text, /\| settle \|/);
+  assert.match(text, /\| +settle +\|/);
   assert.match(text, /DRAINED/);
   assert.match(text, /gained reactions while driven but DRAINED at settle/);
 });

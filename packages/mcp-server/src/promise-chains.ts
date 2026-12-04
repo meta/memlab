@@ -367,3 +367,127 @@ export function promiseChains(
   out.sort((a, b) => b.depth - a.depth || b.promises - a.promises);
   return out;
 }
+
+const CAPABILITY = 'system / PromiseCapability';
+const DEFAULT_REACH_CAP = 200_000;
+
+function isPromise(n: IHeapNode): boolean {
+  return n.type === 'object' && n.name === 'Promise';
+}
+
+/**
+ * The promises one reaction leads to: its derived promise
+ * (`promise_or_capability`, directly or through a capability), and the
+ * promises its handler closures hold in their own scope, which is where a
+ * retry or poll step keeps the promise of its next attempt.
+ */
+function nextPromises(reaction: IHeapNode, out: IHeapNode[]): void {
+  for (const e of reaction.references) {
+    const t = e.toNode;
+    if (isPromise(t)) out.push(t);
+    else if (t.name === CAPABILITY) {
+      for (const ce of t.references)
+        if (isPromise(ce.toNode)) out.push(ce.toNode);
+    } else if (t.type === 'closure') {
+      for (const ce of t.references) {
+        if (ce.name_or_index !== 'context') continue;
+        for (const ve of ce.toNode.references) {
+          if (ve.type !== 'context' && ve.type !== 'internal') continue;
+          if (isPromise(ve.toNode)) out.push(ve.toNode);
+        }
+      }
+    }
+  }
+}
+
+/**
+ * The reaction chain of one or more pending promises: every reaction reached
+ * by walking from them to their reactions, from each reaction to the next
+ * pending promise (derived promise, capability, or a promise in its handler's
+ * scope), and on. A loop whose single root promise has one `.then` while each
+ * failed attempt parks another pending step behind it reads `1` as a reaction
+ * count and its true backlog here. `visited` lets several roots share one
+ * walk (a group's union).
+ */
+export function reactionChain(
+  roots: Iterable<IHeapNode>,
+  opts: {cap?: number; visited?: Set<number>} = {},
+): {reactions: number; promises: number; truncated: boolean} {
+  const cap = opts.cap ?? DEFAULT_REACH_CAP;
+  const seen = opts.visited ?? new Set<number>();
+  const queue: IHeapNode[] = [];
+  for (const r of roots) {
+    if (!seen.has(r.id)) {
+      seen.add(r.id);
+      queue.push(r);
+    }
+  }
+  let reactions = 0;
+  let promises = 0;
+  const next: IHeapNode[] = [];
+  for (let q = 0; q < queue.length; q++) {
+    if (reactions >= cap) return {reactions, promises, truncated: true};
+    const p = queue[q];
+    if (firstReaction(p) == null) continue;
+    promises++;
+    const {ids} = promiseReactions(p, cap);
+    for (const id of ids) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      reactions++;
+      const r = p.snapshot.getNodeById(id);
+      if (r == null) continue;
+      next.length = 0;
+      nextPromises(r, next);
+      for (const n of next) {
+        if (seen.has(n.id)) continue;
+        seen.add(n.id);
+        queue.push(n);
+      }
+    }
+  }
+  return {reactions, promises, truncated: false};
+}
+
+/**
+ * Every pending promise no other pending promise's chain reaches, with the
+ * length of its reaction chain, longest first: the roots a ladder tracks.
+ */
+export function reactionChainRoots(
+  snapshot: IHeapSnapshot,
+  cap = DEFAULT_REACH_CAP,
+): Array<{
+  node: IHeapNode;
+  reactions: number;
+  chain: number;
+  truncated: boolean;
+}> {
+  const pending: IHeapNode[] = [];
+  snapshot.nodes.forEach((n: IHeapNode) => {
+    if (isPromise(n) && firstReaction(n) != null) pending.push(n);
+  });
+  const reached = new Set<number>();
+  const next: IHeapNode[] = [];
+  for (const p of pending) {
+    for (const id of promiseReactions(p, cap).ids) {
+      const r = snapshot.getNodeById(id);
+      if (r == null) continue;
+      next.length = 0;
+      nextPromises(r, next);
+      for (const n of next) if (n.id !== p.id) reached.add(n.id);
+    }
+  }
+  const out = pending
+    .filter(p => !reached.has(p.id))
+    .map(node => {
+      const c = reactionChain([node], {cap});
+      return {
+        node,
+        reactions: promiseReactions(node, cap).count,
+        chain: c.reactions,
+        truncated: c.truncated,
+      };
+    });
+  out.sort((a, b) => b.chain - a.chain);
+  return out;
+}

@@ -413,6 +413,16 @@ Some leaks are invisible in every heap figure. These tools find them:
   is flagged: it is the recursive `step().then(() => step())` retry or poll
   loop, where every link has a single reaction, so a ranking by reactions
   per promise misses it.
+  Every view also reads each root's **reaction chain**: the reactions reached
+  by walking from a pending promise to its reactions, and from each reaction
+  to the next pending promise (its derived promise, a capability, or a promise
+  its handler keeps in scope, where a retry step keeps its next attempt). A
+  cell reads `1 (chain 2,232)` when one reaction on the root hides a long
+  chain behind it, and the default view tracks the roots with the longest
+  chains. A root still pending at settle with a longer chain than at the
+  baseline rung (the last rung before run.json's fault window, else the
+  first) is flagged: a loop a fault left waiting, which a root count reads as
+  one pending promise.
 
 ## Who Holds the Growth
 

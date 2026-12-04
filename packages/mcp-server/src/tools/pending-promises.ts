@@ -10,6 +10,8 @@
 
 import type {IHeapNode} from '@memlab/core';
 import memlabCore from '@memlab/core';
+import fs from 'fs';
+import path from 'path';
 const {utils, NumericSet} = memlabCore;
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {z} from 'zod';
@@ -34,6 +36,8 @@ import {
   pendingPromises,
   promiseChains,
   promiseReactions,
+  reactionChain,
+  reactionChainRoots,
   reactionHandlers,
   reactionNativeCost,
 } from '../promise-chains.js';
@@ -119,16 +123,25 @@ async function creatorLadder(
   settle: Settle = NO_SETTLE,
 ): Promise<string[]> {
   if (rungPaths.length < 2) return [title, '', 'Need at least two rungs.'];
-  const perRung: Array<Map<string, {promises: number; reactions: number}>> = [];
+  type CreatorRow = {promises: number; reactions: number; chain: number};
+  const perRung: Array<Map<string, CreatorRow>> = [];
   const byCreator = (p: string) =>
     withSnapshotAt(p, snap => {
-      const m = new Map<string, {promises: number; reactions: number}>();
+      const m = new Map<string, CreatorRow>();
+      const nodes = new Map<string, IHeapNode[]>();
       for (const {node, reactions} of pendingPromises(snap)) {
         const c = creatorOf(snap, node);
-        const row = m.get(c) ?? {promises: 0, reactions: 0};
+        const row = m.get(c) ?? {promises: 0, reactions: 0, chain: 0};
         row.promises++;
         row.reactions += reactions;
         m.set(c, row);
+        const list = nodes.get(c);
+        if (list == null) nodes.set(c, [node]);
+        else list.push(node);
+      }
+      // The union of every member's reaction chain, walked once per creator.
+      for (const [c, list] of nodes) {
+        (m.get(c) as CreatorRow).chain = reactionChain(list).reactions;
       }
       return m;
     });
@@ -145,10 +158,18 @@ async function creatorLadder(
     .map(([c]) => c);
   let growing = 0;
   let drainedGrowers = 0;
+  const lengths: ChainLengthRow[] = [];
   const rows = creators.map(c => {
     const series = perRung.map(m => m.get(c)?.reactions ?? 0);
     const slope = linearFit(xs, series).slope;
     const settled = atSettle != null ? (atSettle.get(c)?.reactions ?? 0) : null;
+    lengths.push({
+      label: `\`${c}\``,
+      series: perRung.map(m => m.get(c)?.chain ?? 0),
+      settle: atSettle != null ? (atSettle.get(c)?.chain ?? 0) : null,
+      settlePending: atSettle != null ? (atSettle.get(c)?.promises ?? 0) : null,
+      settleShown: settled,
+    });
     const verdict = settleVerdict(
       series[0],
       series[series.length - 1],
@@ -160,8 +181,10 @@ async function creatorLadder(
     }
     return [
       c,
-      ...series.map(formatNumber),
-      ...(atSettle != null ? [formatNumber(settled ?? 0)] : []),
+      ...perRung.map(m => withChain(m.get(c)?.reactions ?? 0, m.get(c)?.chain)),
+      ...(atSettle != null
+        ? [withChain(settled ?? 0, atSettle.get(c)?.chain)]
+        : []),
       `${slope >= 0 ? '+' : ''}${slope.toFixed(3)}`,
       ...(atSettle != null ? [verdict ?? '—'] : []),
       formatNumber(last.get(c)?.promises ?? 0),
@@ -204,7 +227,10 @@ async function creatorLadder(
           `**${drainedGrowers} creator(s) gained reactions while driven but DRAINED at settle** — in-flight work (requests, retries) that resolved once the app went idle, not a leak.`,
         ]
       : []),
+    ...chainFlagLines(lengths, axis, rungPaths, settle),
     ...(atSettle != null ? ['', VERDICT_NOTE] : []),
+    '',
+    CHAIN_LENGTH_NOTE,
   ];
 }
 
@@ -225,7 +251,106 @@ function matchableOwner(owner: string): boolean {
  * reads in-flight work as a pin: one round showed 32 -> 2,201 -> 2,201 ->
  * 2,201 pending promises, and the settle rung held 25.
  */
-type Settle = {path: string | null; label: string | null; note: string | null};
+type Settle = {
+  path: string | null;
+  label: string | null;
+  note: string | null;
+  /** run.json `faults.window` (`[start, end)` cycles), when the round had one. */
+  window?: [number, number] | null;
+};
+
+/** run.json `faults.window` of a round, or null. */
+export function faultWindowOf(runDir: string): [number, number] | null {
+  try {
+    const raw = JSON.parse(
+      fs.readFileSync(path.join(runDir, 'run.json'), 'utf8'),
+    ) as {faults?: {window?: unknown} | null};
+    const w = raw.faults?.window;
+    return Array.isArray(w) &&
+      w.length === 2 &&
+      w.every(x => typeof x === 'number' && Number.isFinite(x))
+      ? [w[0] as number, w[1] as number]
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** One row's reaction-chain length at each driven rung and at settle. */
+export interface ChainLengthRow {
+  label: string;
+  series: Array<number | null>;
+  settle: number | null;
+  /** Pending promises of the row at settle (a single loop is 1). */
+  settlePending: number | null;
+  /** What the row's own cell counts at settle (reactions, or depth). */
+  settleShown: number | null;
+}
+
+/**
+ * The rung the chain lengths are compared against: the last one before the
+ * fault window starts, else the first.
+ */
+export function chainBaselineIndex(
+  axis: readonly number[] | null,
+  window: readonly [number, number] | null | undefined,
+): number {
+  if (window == null || axis == null) return 0;
+  let at = 0;
+  axis.forEach((c, i) => {
+    if (c <= window[0]) at = i;
+  });
+  return at;
+}
+
+/**
+ * Rows still pending at settle with a longer reaction chain than at the
+ * baseline rung, where the chain is more than twice what the row's own cell
+ * counts: a loop a fault (or a stall) left waiting, whose queued steps a
+ * count of roots or of the root's own reactions hides. A row whose own count
+ * already shows the growth is the HELD line's, not this one's.
+ */
+export function settleChainFlags(
+  rows: readonly ChainLengthRow[],
+  baselineIdx: number,
+  baselineLabel: string,
+  window: readonly [number, number] | null | undefined,
+): string[] {
+  const hits = rows.filter(r => {
+    const base = r.series[baselineIdx] ?? 0;
+    return (
+      r.settle != null &&
+      r.settle > 0 &&
+      r.settle > base &&
+      r.settle > 2 * (r.settleShown ?? 0)
+    );
+  });
+  if (hits.length === 0) return [];
+  const why =
+    window != null
+      ? `after the fault window c${window[0]}–c${window[1]}`
+      : 'after the driven cycles';
+  return [
+    `**${hits.length} root(s) still pending at settle with a reaction chain above ${baselineLabel}** — a loop left waiting ${why}, holding more queued reactions than before, behind a count that shows few of them:`,
+    ...hits.map(r => {
+      const base = r.series[baselineIdx] ?? 0;
+      const single =
+        r.settlePending === 1
+          ? '; a single pending loop at settle'
+          : r.settlePending != null
+            ? `; ${formatNumber(r.settlePending)} promises pending at settle`
+            : '';
+      return `- ${r.label}: chain ${r.series.map(v => (v == null ? '—' : formatNumber(v))).join(' → ')} → ${formatNumber(r.settle as number)} at settle (+${formatNumber((r.settle as number) - base)} over ${baselineLabel}; the row itself reads ${formatNumber(r.settleShown ?? 0)})${single}`;
+    }),
+  ];
+}
+
+/** `N`, or `N (chain M)` when the reaction chain is longer than N. */
+function withChain(n: number, chain: number | null | undefined): string {
+  return chain != null && chain > n
+    ? `${formatNumber(n)} (chain ${formatNumber(chain)})`
+    : formatNumber(n);
+}
 
 export function settleFor(
   manifest: RunManifest,
@@ -259,6 +384,25 @@ export function settleFor(
 
 const NO_SETTLE: Settle = {path: null, label: null, note: null};
 
+const CHAIN_LENGTH_NOTE =
+  "_`N (chain M)`: M reactions hang off the row's pending promises once the walk follows each reaction to the next pending promise — its derived promise, a capability, or a promise its handler keeps in scope (a retry step's next attempt). One root with one reaction can hold a long chain._";
+
+/** The settle flag lines for a ladder's chain lengths, with a leading blank. */
+function chainFlagLines(
+  lengths: readonly ChainLengthRow[],
+  axis: readonly number[] | null,
+  rungPaths: readonly string[],
+  settle: Settle,
+): string[] {
+  const at = chainBaselineIndex(axis, settle.window);
+  const label =
+    axis != null && axis[at] != null
+      ? `c${axis[at]}`
+      : (rungPaths[at]?.replace(/^.*\//, '') ?? 'the first rung');
+  const lines = settleChainFlags(lengths, at, label, settle.window);
+  return lines.length > 0 ? ['', ...lines] : [];
+}
+
 function settleNoteLines(settle: Settle): string[] {
   return settle.note != null ? [`> ⚠️ **Settle:** ${settle.note}`, ''] : [];
 }
@@ -275,6 +419,8 @@ interface ChainRow {
   promises: number;
   retained: number;
   root: number;
+  /** Reactions on the reaction chain of every chain with this key. */
+  length: number;
 }
 
 /**
@@ -285,6 +431,7 @@ interface ChainRow {
 export function chainRows(snapshot: IHeapSnapshot): Map<string, ChainRow> {
   const labeler = cachedPathLabeler(snapshot);
   const out = new Map<string, ChainRow>();
+  const walked = new Map<string, Set<number>>();
   for (const c of promiseChains(snapshot)) {
     const owner = labeler.labelOf(c.root);
     const creator = creatorOf(snapshot, c.head);
@@ -297,6 +444,14 @@ export function chainRows(snapshot: IHeapSnapshot): Map<string, ChainRow> {
       () => true,
       (n: IHeapNode) => n.retainedSize,
     );
+    const visited = walked.get(key) ?? new Set<number>();
+    walked.set(key, visited);
+    const members: IHeapNode[] = [];
+    for (const id of c.memberIds) {
+      const n = snapshot.getNodeById(id);
+      if (n != null) members.push(n);
+    }
+    const length = reactionChain(members, {visited}).reactions;
     const row = out.get(key);
     if (row == null) {
       out.set(key, {
@@ -307,11 +462,13 @@ export function chainRows(snapshot: IHeapSnapshot): Map<string, ChainRow> {
         promises: c.promises,
         retained,
         root: c.root.id,
+        length,
       });
     } else {
       row.chains++;
       row.promises += c.promises;
       row.retained += retained;
+      row.length += length;
       if (c.depth > row.depth) {
         row.depth = c.depth;
         row.root = c.root.id;
@@ -325,7 +482,7 @@ const CHAIN_NOTE =
   "_A chain is pending promises linked because one settles when another does: a reaction's derived promise (what `.then` returns) or the promise its resolving functions settle (a promise resolved with another promise). **Depth** is the longest such path in promises. A depth that grows by one per turn of some loop and is still there at settle is the recursive `step().then(() => step())` retry/poll anti-pattern: each turn returns a new pending promise the previous one waits on, so the first one never settles. Every link has one reaction, so a ranking by reactions per promise does not see it._";
 
 function chainCell(r: ChainRow | undefined): string {
-  return r == null ? '—' : formatNumber(r.depth);
+  return r == null ? '—' : withChain(r.depth, r.length);
 }
 
 /** Chain depth per `<owner> ⟵ <creator>` at every rung, with settle. */
@@ -353,8 +510,16 @@ async function chainLadder(
   let growing = 0;
   let drained = 0;
   const flagged: string[] = [];
+  const lengths: ChainLengthRow[] = [];
   const rows = keys.map(k => {
     const r = last.get(k) as ChainRow;
+    lengths.push({
+      label: `\`${r.owner}\` ⟵ ${r.creator}`,
+      series: perRung.map(m => m.get(k)?.length ?? null),
+      settle: atSettle != null ? (atSettle.get(k)?.length ?? 0) : null,
+      settlePending: atSettle != null ? (atSettle.get(k)?.promises ?? 0) : null,
+      settleShown: atSettle != null ? (atSettle.get(k)?.depth ?? 0) : null,
+    });
     const series = perRung.map(m => m.get(k)?.depth ?? 0);
     const slope = linearFit(xs, series).slope;
     const settled = atSettle != null ? (atSettle.get(k)?.depth ?? 0) : null;
@@ -433,8 +598,11 @@ async function chainLadder(
           `**${drained} chain(s) grew while driven but DRAINED at settle** — in-flight work, not a leak.`,
         ]
       : []),
+    ...chainFlagLines(lengths, axis, rungPaths, settle),
     '',
     CHAIN_NOTE,
+    '',
+    CHAIN_LENGTH_NOTE,
     ...(atSettle != null ? ['', VERDICT_NOTE] : []),
   ];
 }
@@ -453,6 +621,7 @@ function chainTable(snapshot: IHeapSnapshot, top: number): string[] {
         'Root owner',
         'Head creator (first handler)',
         'Depth',
+        'Reaction chain',
         'Chains',
         'Promises',
         'Retained',
@@ -462,12 +631,13 @@ function chainTable(snapshot: IHeapSnapshot, top: number): string[] {
         `\`${r.owner}\``,
         r.creator,
         formatNumber(r.depth),
+        formatNumber(r.length),
         formatNumber(r.chains),
         formatNumber(r.promises),
         formatBytes(r.retained),
         `@${r.root}`,
       ]),
-      new Set([2, 3, 4, 5]),
+      new Set([2, 3, 4, 5, 6]),
     ),
     '',
     CHAIN_NOTE,
@@ -480,7 +650,8 @@ export function registerPendingPromises(server: McpServer): void {
   server.tool(
     'memlab_pending_promises',
     'Unsettled Promises ranked by REACTION-CHAIN length, with retained size, the native (Blink task-attribution / soft-navigation) memory their reactions keep alive, and the production owner path. One promise that never settles keeps every `.then` callback attached to it, so the leak is a long chain on ONE promise — invisible to a count of unsettled promises. ' +
-      'With `run_dir` (or `paths`) it takes the top promises on the last rung and reads each one at every rung, by node id or else by owner path: "+N reactions/cycle on one promise" is a promise that never settles while every interaction attaches to it. With `run_dir`, the round\'s settle rung is read too and each grower is marked HELD or DRAINED at settle. Without either it ranks the loaded snapshot.',
+      'With `run_dir` (or `paths`) it takes the top promises on the last rung and reads each one at every rung, by node id or else by owner path: "+N reactions/cycle on one promise" is a promise that never settles while every interaction attaches to it. With `run_dir`, the round\'s settle rung is read too and each grower is marked HELD or DRAINED at settle. Without either it ranks the loaded snapshot. ' +
+      "Every view also reads the REACTION CHAIN of each root (the reactions reached by walking reaction → derived promise / capability / a promise its handler keeps in scope → that promise's reactions): a cell reads `1 (chain 2,232)` when one reaction hides a long chain, and a root still pending at settle with a longer chain than at the baseline rung (the last before run.json `faults.window`, else the first) is flagged — a retry or poll loop a fault left waiting.",
     {
       run_dir: z
         .string()
@@ -574,8 +745,9 @@ export function registerPendingPromises(server: McpServer): void {
           rungPaths = manifest.paths;
           axis = manifest.cyclesPerRung;
           const segs = ladderSegments(manifest);
+          const window = faultWindowOf(run_dir);
           if (include_settle !== false && segs.length <= 1) {
-            settle = settleFor(manifest, null, 1);
+            settle = {...settleFor(manifest, null, 1), window};
           }
           // A reload splits the run into isolates (an A/B round's arms): each
           // is tracked on its own, over its own cycles.
@@ -599,7 +771,7 @@ export function registerPendingPromises(server: McpServer): void {
                 title: `### Segment ${seg.index}${arm != null ? ` (${arm.name.toUpperCase()} arm)` : ''}: rungs ${seg.firstRung}-${seg.lastRung}`,
                 settle:
                   include_settle !== false
-                    ? settleFor(manifest, seg, segs.length)
+                    ? {...settleFor(manifest, seg, segs.length), window}
                     : NO_SETTLE,
               };
             });
@@ -659,18 +831,32 @@ async function promiseLadder(
   if (rungPaths.length < 2) {
     return [title, '', 'Need at least two rungs.'];
   }
-  type Chain = {count: number; capped: boolean; byOwner?: boolean};
+  type Chain = {
+    count: number;
+    capped: boolean;
+    byOwner?: boolean;
+    /** Reactions on its whole reaction chain. */
+    chain: number;
+  };
   type Cell = Chain | null | typeof AMBIGUOUS;
   const chainOf = (node: IHeapNode): Chain => {
     const {count, truncated} = promiseReactions(node);
-    return {count, capped: truncated};
+    return {count, capped: truncated, chain: reactionChain([node]).reactions};
   };
   // The last rung picks the promises to track, and the same load gives
-  // its own column and pending total.
+  // its own column and pending total. A root whose reaction chain is long
+  // is tracked even when it holds a single reaction itself.
   const last = rungPaths[rungPaths.length - 1];
   const {tracked, lastCounts, lastTotal} = await withSnapshotAt(last, snap => {
     const pending = pendingPromises(snap);
-    const head = pending.slice(0, top);
+    const roots = new Map(
+      reactionChainRoots(snap).map(r => [r.node.id, r.chain]),
+    );
+    const rank = (p: {node: IHeapNode; reactions: number}) =>
+      Math.max(p.reactions, roots.get(p.node.id) ?? 0);
+    const head = [...pending]
+      .sort((a, b) => rank(b) - rank(a) || b.reactions - a.reactions)
+      .slice(0, top);
     return {
       tracked: head.map(({node}) => ({
         id: node.id,
@@ -763,10 +949,30 @@ async function promiseLadder(
       ? '—'
       : c === AMBIGUOUS
         ? '?'
-        : `${c.capped ? '≥' : ''}${formatNumber(c.count)}${c.byOwner === true ? '*' : ''}`;
+        : `${c.capped ? '≥' : ''}${withChain(c.count, c.chain)}${c.byOwner === true ? '*' : ''}`;
+  const lengths: ChainLengthRow[] = [];
   const rows = tracked.map((t, ti) => {
     const cells = perRung.map(r => r[ti]);
     const chains = cells.map(c => (c === AMBIGUOUS ? null : c));
+    const settleChain = atSettle?.counts[ti];
+    lengths.push({
+      label: `@${t.id} (${t.creator})`,
+      series: chains.map(c => c?.chain ?? null),
+      settle:
+        atSettle == null || settleChain === AMBIGUOUS
+          ? null
+          : (settleChain?.chain ?? 0),
+      settlePending:
+        atSettle == null || settleChain === AMBIGUOUS
+          ? null
+          : settleChain != null && settleChain.count > 0
+            ? 1
+            : 0,
+      settleShown:
+        atSettle == null || settleChain === AMBIGUOUS
+          ? null
+          : (settleChain?.count ?? 0),
+    });
     const series = chains.map(c => c?.count ?? null);
     // A chain at the walk cap is at least that long, so its flat
     // series says nothing about growth.
@@ -878,7 +1084,10 @@ async function promiseLadder(
           `**${drainedGrowers} promise(s) gained reactions while driven but DRAINED at settle** — in-flight work that settled once the app went idle, not a leak.`,
         ]
       : []),
+    ...chainFlagLines(lengths, axis, rungPaths, settle),
     ...(atSettle != null ? ['', VERDICT_NOTE] : []),
+    '',
+    CHAIN_LENGTH_NOTE,
     ...(atCap > 0
       ? [
           '',
