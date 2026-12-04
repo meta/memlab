@@ -966,24 +966,34 @@ function populationRungOf(target: Target, v: unknown): PopulationRung | null {
  */
 export function savePopulationOf(
   name: string,
-  targets: ReadonlyArray<{label: string}>,
+  targets: ReadonlyArray<{label: string; path?: string | null}>,
   savedAt: ReadonlyArray<PopulationRung | null>,
 ): string[] {
   const rungs = savedAt.filter((r): r is PopulationRung => r != null);
-  const missingLabels = targets
-    .filter((_, i) => savedAt[i] == null)
-    .map(t => t.label.replace(/ — .*$/, ''));
-  const missing = missingLabels.map(l => `\`${l}\``);
+  const short = (t: {label: string}) => t.label.replace(/ — .*$/, '');
+  // A handle label (`s4 — rung_99_settle.heapsnapshot`) names the settle
+  // capture only after the dash, or in its path.
+  const isSettle = (t: {label: string; path?: string | null}) =>
+    isSettleLabel(t.label) ||
+    (t.path != null && isSettleLabel(path.basename(t.path)));
+  const unsaved = targets.filter((_, i) => savedAt[i] == null);
+  const missingLabels = unsaved.map(short);
+  const missingSettle = unsaved.filter(isSettle).map(short);
+  const gaps = missingLabels.filter(l => !missingSettle.includes(l));
+  const quote = (ls: string[]) => ls.map(l => `\`${l}\``).join(', ');
   if (rungs.length === 0) {
     return [
       `_Not saved as "${name}": no rung's \`result\` was a list of node ids (an array or Set of ids or nodes, or \`{ids: [...]}\`)._`,
     ];
   }
-  savePopulationAcross(name, rungs, missingLabels);
+  savePopulationAcross(name, rungs, missingLabels, missingSettle);
   return [
     `**Saved population \`${name}\`: ${rungs.map(r => formatNumber(r.ids.length)).join(' → ')} node id(s)** over ${rungs.length} rung(s) (${rungs.map(r => `\`${r.label}\``).join(' → ')}).` +
-      (missing.length > 0
-        ? ` Not saved on ${missing.join(', ')} (no node-id list, or the code failed there): the leak gate reads its Shape as \`unknown\`.`
+      (gaps.length > 0
+        ? ` Not saved on ${quote(gaps)} (no node-id list, or the code failed there): the leak gate reads its Shape as \`unknown\`.`
+        : '') +
+      (missingSettle.length > 0
+        ? ` Not saved on the settle rung ${quote(missingSettle)}: the leak gate reads the ladder as having no settle reading.`
         : ''),
     `Pass \`population: "${name}"\` to memlab_validate_finding to gate these per-rung counts, or with \`snapshot\` naming one rung to memlab_retainer_summary / memlab_trace_all / memlab_what_if / memlab_island_doors.`,
   ];

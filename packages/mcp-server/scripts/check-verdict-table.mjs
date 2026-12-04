@@ -479,6 +479,42 @@ test('a rung with no node-id list leaves a gap: the gate reads the Shape as unkn
   assert.match(t, /No node-id list on `rung_02_c20\.heapsnapshot`/);
 });
 
+test('a missing settle rung under a handle label is no settle reading, not a gap', async () => {
+  const {getPopulation, savePopulationAcross} = await import(
+    pathToFileURL(path.join(dist, 'result-handles.js')).href
+  );
+  const {savePopulationOf} = await import(
+    pathToFileURL(path.join(dist, 'tools', 'eval-across.js')).href
+  );
+  await saveAcross('handleSettle', 'LeakItemFixture');
+  const driven = getPopulation('handleSettle').rungs.slice(0, 4);
+  const targets = [...driven, null].map((r, i) => ({
+    label: `s${i} — ${path.basename(r?.file ?? settle)}`,
+    path: r?.file ?? settle,
+  }));
+  const reply = savePopulationOf('handleSettle2', targets, [...driven, null]);
+  assert.doesNotMatch(reply.join('\n'), /Shape as `unknown`/);
+  assert.match(reply.join('\n'), /Not saved on the settle rung `s4`/);
+  assert.deepEqual(getPopulation('handleSettle2').missingSettle, ['s4']);
+  const out = await validate(
+    z.object(vShape).parse({population: 'handleSettle2', families}),
+    {},
+  );
+  const t = out.content.map(c => c.text).join('\n');
+  const r = out.structuredContent.rows[0];
+  assert.deepEqual(r.series, [0, 40, 80, 120], t);
+  assert.notEqual(r.shape, 'unknown', t);
+  assert.doesNotMatch(t, /Shape is `unknown`/);
+  assert.match(t, /No node-id list on the settle rung `s4`/);
+  // Saved without the settle mark, the same label reads as a driven gap.
+  savePopulationAcross('handleSettle3', driven, ['s4']);
+  const gap = await validate(
+    z.object(vShape).parse({population: 'handleSettle3', families}),
+    {},
+  );
+  assert.equal(gap.structuredContent.rows[0].shape, 'unknown');
+});
+
 test('a saved population with two settle-named rungs gates the driven ones only', async () => {
   const early = path.join(dir, 'rung_98_settle.heapsnapshot');
   if (!fs.existsSync(early)) fs.copyFileSync(settle, early);

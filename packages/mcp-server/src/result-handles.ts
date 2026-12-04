@@ -99,6 +99,12 @@ export interface SavedPopulation {
   rungs: PopulationRung[];
   /** Rungs whose result was not a node-id list (or whose code failed). */
   missing?: string[];
+  /**
+   * The `missing` rungs that are settle captures by file name, though their
+   * label (a handle) does not say so: a gap there is no settle reading, not
+   * a gap in the driven series.
+   */
+  missingSettle?: string[];
 }
 
 // `memlab_eval_across({save_as})` sets: one id list per rung. A single
@@ -111,6 +117,7 @@ export function savePopulationAcross(
   name: string,
   rungs: PopulationRung[],
   missing: string[] = [],
+  missingSettle: string[] = [],
 ): SavedPopulation {
   deleteSavedResult(name);
   const pop: SavedPopulation = {
@@ -118,6 +125,7 @@ export function savePopulationAcross(
     source: 'memlab_eval_across',
     rungs,
     missing,
+    missingSettle,
   };
   acrossPopulations.set(name, pop);
   return pop;

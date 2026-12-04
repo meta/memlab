@@ -1007,6 +1007,21 @@ export interface PopulationLadder {
   }>;
   /** Rungs with no node-id list (the code failed, or returned no list). */
   missing?: readonly string[];
+  /** The `missing` rungs that are settle captures by file name. */
+  missingSettle?: readonly string[];
+}
+
+/**
+ * The missing rungs of a saved population that are driven rungs, a gap in
+ * its series. A missing settle rung (by label, or by file name for a handle
+ * label) is no settle reading instead.
+ */
+export function drivenGaps(pop: {
+  missing?: readonly string[];
+  missingSettle?: readonly string[];
+}): string[] {
+  const settle = new Set(pop.missingSettle ?? []);
+  return (pop.missing ?? []).filter(l => !isSettleLabel(l) && !settle.has(l));
 }
 
 /**
@@ -1070,7 +1085,7 @@ export async function computePopulationVerdict(
     cycles,
     annotator,
     renumbered: 0,
-    unread: (pop.missing ?? []).filter(l => !isSettleLabel(l)).length,
+    unread: drivenGaps(pop).length,
   });
   return {
     row,

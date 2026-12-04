@@ -50,6 +50,7 @@ import {
   computeIdsVerdict,
   computePopulationVerdict,
   computeVerdictTable,
+  drivenGaps,
   settleSkippedNote,
   type VerdictKind,
   type VerdictRow,
@@ -245,6 +246,29 @@ export interface GateParams {
   timeout_ms?: number;
 }
 
+/**
+ * What the rungs a saved population has no ids on do to its gate: a driven
+ * gap makes the Shape `unknown`; a missing settle rung only leaves the
+ * ladder without a settle reading.
+ */
+function missingRungNotes(pop: SavedPopulation): string[] {
+  const gaps = drivenGaps(pop);
+  const settle = (pop.missing ?? []).filter(l => !gaps.includes(l));
+  const list = (ls: string[]) => ls.map(l => `\`${l}\``).join(', ');
+  return [
+    ...(gaps.length > 0
+      ? [
+          `> ⚠️ No node-id list on ${list(gaps)} (the code failed there, or returned something else): the series has a gap, so its Shape is \`unknown\`. Fix the code for that rung and save it again.`,
+        ]
+      : []),
+    ...(settle.length > 0
+      ? [
+          `> ⚠️ No node-id list on the settle rung ${list(settle)}: the gate reads this ladder as having no settle reading. Fix the code for that rung and save it again to check survival at settle.`,
+        ]
+      : []),
+  ];
+}
+
 /** The gate of a per-rung saved population: its own rungs are the ladder. */
 async function savedPopulationGate(
   pop: SavedPopulation,
@@ -265,11 +289,7 @@ async function savedPopulationGate(
       `Ladder: the ${t.labels.length} rungs it was saved on (${t.labels[0]} → ${t.labels[t.labels.length - 1]})${hasSettle ? `, settle \`${t.settleLabel}\`` : `, no settle rung (${t.settleNote ?? 'none saved'})`}.`,
       `_${GATE_RULE}_`,
       '_Each rung counts the node ids the saved code returned there; class, owner and bound are read on the last driven rung._',
-      ...((pop.missing ?? []).length > 0
-        ? [
-            `> ⚠️ No node-id list on ${(pop.missing ?? []).map(l => `\`${l}\``).join(', ')} (the code failed there, or returned something else): the series has a gap, so its Shape is \`unknown\`. Fix the code for that rung and save it again.`,
-          ]
-        : []),
+      ...missingRungNotes(pop),
       ...(settleSkippedNote(t) != null ? [settleSkippedNote(t) as string] : []),
       ...(given
         ? [
