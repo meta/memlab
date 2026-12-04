@@ -39,7 +39,7 @@ import {
   lastDeltaCell,
   shapeCell,
 } from '../ladder-shape.js';
-import {resolveLadderInputs} from '../run-manifest.js';
+import {missingRungsNote, resolveLadderInputs} from '../run-manifest.js';
 import {
   armScanBudgetFor,
   resolveRungs,
@@ -764,6 +764,8 @@ export interface VerdictTableResult {
   cycles: Array<number | null> | null;
   /** Growing rows of each kind not shown (table mode). */
   cut?: CutCounts;
+  /** Rungs run.json lists that are gone from disk, or null. */
+  missingNote?: string | null;
 }
 
 /** The ladder's driven rungs, settle rung and cycle axis. */
@@ -773,6 +775,8 @@ export function ladderOf(input: VerdictTableInput): {
   settleNote: string | null;
   settleSkipped?: string[];
   cycles: Array<number | null> | null;
+  /** Rungs run.json lists that are gone from disk (a prune), or null. */
+  missingNote?: string | null;
 } {
   const given = [...(input.paths ?? []), ...(input.handles ?? [])];
   if (input.run_dir != null && input.run_dir !== '') {
@@ -786,11 +790,18 @@ export function ladderOf(input: VerdictTableInput): {
       inputs.cyclesPerRung.length === driven.length
         ? inputs.cyclesPerRung
         : null;
+    const missingNote = missingRungsNote(input.run_dir, inputs.missingRungs);
     if (!input.include_settle || inputs.manifest == null) {
-      return {driven, settlePath: null, settleNote: null, cycles};
+      return {driven, settlePath: null, settleNote: null, cycles, missingNote};
     }
     const st = settleFor(inputs.manifest, inputs.segment, inputs.segmentCount);
-    return {driven, settlePath: st.path, settleNote: st.note, cycles};
+    return {
+      driven,
+      settlePath: st.path,
+      settleNote: st.note,
+      cycles,
+      missingNote,
+    };
   }
   const {driven, settle, skipped} = splitSettle(given, p =>
     isSettleLabel(path.basename(p)),
@@ -813,7 +824,7 @@ export async function computeVerdictTable(
   input: VerdictTableInput,
   select: VerdictSelect | null = null,
 ): Promise<VerdictTableResult> {
-  const {driven, settlePath, settleNote, settleSkipped, cycles} =
+  const {driven, settlePath, settleNote, settleSkipped, cycles, missingNote} =
     ladderOf(input);
   if (driven.length < 2) {
     throw new Error(
@@ -911,6 +922,7 @@ export async function computeVerdictTable(
     settlePath: settleRung?.localPath ?? null,
     cycles,
     cut,
+    missingNote: missingNote ?? null,
   };
 }
 
@@ -1341,6 +1353,7 @@ export function registerVerdictTable(server: McpServer): void {
           ...(settleSkippedNote(t) != null
             ? ['', settleSkippedNote(t) as string]
             : []),
+          ...(t.missingNote != null ? ['', t.missingNote] : []),
           '',
           verdictTable(rows),
           ...(cutNote(t.cut) != null ? ['', cutNote(t.cut) as string] : []),

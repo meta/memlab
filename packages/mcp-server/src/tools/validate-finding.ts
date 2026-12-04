@@ -401,6 +401,7 @@ export async function evidenceGate(p: GateParams): Promise<{
     `Ladder: ${t.labels.length} rungs (${t.labels[0]} → ${t.labels[t.labels.length - 1]})${hasSettle ? `, settle \`${t.settleLabel}\`` : `, no settle rung${t.settleNote != null ? ` (${t.settleNote})` : ''}`}.`,
     `_${GATE_RULE}_`,
     ...(settleSkippedNote(t) != null ? [settleSkippedNote(t) as string] : []),
+    ...(t.missingNote != null ? [t.missingNote] : []),
     ...notes,
   ];
   if (t.rows.length > 1) {

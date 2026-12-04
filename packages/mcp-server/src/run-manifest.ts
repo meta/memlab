@@ -893,6 +893,11 @@ export function resolveLadderInputs(input: {
    * than the data can actually observe.
    */
   spanSeconds: number | null;
+  /**
+   * Rungs run.json lists whose file (plain or `.gz`) is gone, left out of
+   * `paths`: a sweep's `keep: settle,first,last` prune deletes the others.
+   */
+  missingRungs: string[];
 } {
   // segment-each.ts runs the tool once per segment before it gets here; a
   // call it did not split (no run_dir) reads the ladder as given.
@@ -920,18 +925,27 @@ export function resolveLadderInputs(input: {
           `no segment ${args.segment} in this run. Available: ${describeSegments(segments)}.`,
         );
       }
+      const kept = presentRungs(
+        args.run_dir,
+        chosen.paths,
+        chosen.cyclesPerRung,
+      );
       return {
-        paths: chosen.paths,
-        cyclesPerRung: chosen.cyclesPerRung,
+        paths: kept.paths,
+        cyclesPerRung: kept.cyclesPerRung,
         // The SPAN, not the absolute count at the last rung: `cycles` is
         // documented as "driven between the first and last snapshot" and is the
         // denominator of every per-cycle rate.
-        cycles: chosen.spanCycles,
+        cycles:
+          kept.missing.length > 0
+            ? spanOf(kept.cyclesPerRung)
+            : chosen.spanCycles,
         source: 'manifest',
         manifest,
         segment: chosen,
         segmentCount: segments.length,
         spanSeconds: chosen.spanSeconds,
+        missingRungs: kept.missing,
       };
     }
     // An out-of-range or copied-from-another-run `segment` reached here
@@ -949,15 +963,21 @@ export function resolveLadderInputs(input: {
           `is the whole thing. Drop \`segment\`, or pass 0.`,
       );
     }
+    const kept = presentRungs(
+      args.run_dir,
+      manifest.paths,
+      manifest.cyclesPerRung,
+    );
     return {
-      paths: manifest.paths,
-      cyclesPerRung: manifest.cyclesPerRung,
+      paths: kept.paths,
+      cyclesPerRung: kept.cyclesPerRung,
       cycles: manifest.cycles,
       source: 'manifest',
       manifest,
       segment: segments.length === 1 ? segments[0] : null,
       segmentCount: segments.length,
       spanSeconds: manifest.wallClockSeconds,
+      missingRungs: kept.missing,
     };
   }
   const paths = args.paths ?? [];
@@ -980,7 +1000,54 @@ export function resolveLadderInputs(input: {
     segment: null,
     segmentCount: 0,
     spanSeconds: null,
+    missingRungs: [],
   };
+}
+
+/**
+ * The rungs of `paths` still on disk (plain or `.gz`), with their cycles.
+ * Every ladder tool failed on a round its sweep had pruned to
+ * settle/first/last ("File not found: …/rung_01_c16.heapsnapshot"). With
+ * fewer than two left, the list is returned whole so the error names a file.
+ */
+function presentRungs(
+  runDir: string,
+  paths: string[],
+  cyclesPerRung: number[],
+): {paths: string[]; cyclesPerRung: number[]; missing: string[]} {
+  const base = runDir.endsWith('.json') ? path.dirname(runDir) : runDir;
+  const here = (p: string): boolean =>
+    snapshotExists(p) ||
+    (!path.isAbsolute(p) && snapshotExists(path.resolve(base, p)));
+  const keep = paths.map(here);
+  if (keep.every(Boolean) || keep.filter(Boolean).length < 2) {
+    return {paths, cyclesPerRung, missing: []};
+  }
+  return {
+    paths: paths.filter((_, i) => keep[i]),
+    cyclesPerRung: cyclesPerRung.filter((_, i) => keep[i]),
+    missing: paths.filter((_, i) => !keep[i]),
+  };
+}
+
+function spanOf(cycles: number[]): number | undefined {
+  return cycles.length >= 2 ? cycles[cycles.length - 1] - cycles[0] : undefined;
+}
+
+/** "rung_01_c16, rung_02_c28 are gone from disk (pruned.json: …)", or null. */
+export function missingRungsNote(
+  runDir: string | undefined,
+  missing: readonly string[],
+): string | null {
+  if (missing.length === 0) return null;
+  const names = missing.map(p =>
+    path.basename(p).replace(/\.heapsnapshot$/, ''),
+  );
+  const pruned =
+    runDir != null && fs.existsSync(path.join(runDir, 'pruned.json'))
+      ? ' (removed by a prune: pruned.json)'
+      : '';
+  return `_${names.length} rung(s) listed in run.json are gone from disk${pruned}: ${names.join(', ')}. Only the rungs left are read._`;
 }
 
 /** The header line a segmented run needs, so a partial ladder is never read as the whole run. */

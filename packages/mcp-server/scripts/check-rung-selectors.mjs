@@ -122,7 +122,7 @@ test('"settle" in an A/B round is the round\'s own settle rung; an arm picks its
   );
   assert.match(
     missingSnapshotMessage(path.join(dir, 'snapshots', 'rung_99_setle')),
-    /rungs: \["settle"\]/,
+    /run\.json, rung_99_settle is rung "settle"\./,
   );
 });
 
@@ -166,7 +166,7 @@ test('a cycle count two rungs share is refused with their indexes', () => {
   );
 });
 
-test('a missing rung path lists what exists, the closest, and the run_dir call', () => {
+test('a missing rung path lists what exists, the closest, and its rung', () => {
   const {dir} = makeRun();
   const wrong = path.join(dir, 'snapshots', 'rung_01_c100.heapsnapshot');
   const msg = missingSnapshotMessage(wrong);
@@ -176,7 +176,9 @@ test('a missing rung path lists what exists, the closest, and the run_dir call',
     /has 4 snapshot\(s\): rung_00_c0, rung_01_c50, rung_02_c100, rung_99_settle/,
   );
   assert.match(msg, /Closest: rung_01_c50\.heapsnapshot\./);
-  assert.match(msg, /`run_dir: ".*", rungs: \[1 \(or "c50"\)\]`/);
+  // Its rung, never a parameter the calling tool may not take.
+  assert.match(msg, /run\.json, rung_01_c50 is rung 1 \(or "c50"\)\.$/);
+  assert.doesNotMatch(msg, /rungs: \[/);
   assert.throws(() => resolveRungs([wrong]), /Closest: rung_01_c50/);
   assert.match(
     missingSnapshotMessage(path.join(dir, 'nope', 'x.heapsnapshot')),

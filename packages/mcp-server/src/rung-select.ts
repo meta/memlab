@@ -342,7 +342,7 @@ export function missingSnapshotMessage(p: string): string {
             ? `${e.index}${e.cycles != null ? ` (or "c${e.cycles}")` : ''}`
             : null;
       if (sel != null) {
-        hint = ` Or name it by rung: \`run_dir: "${run}", rungs: [${sel}]\`.`;
+        hint = ` In ${run}/run.json, ${stem(closest)} is rung ${sel}.`;
       }
     } catch {
       // No readable manifest: the file list is still the useful part.

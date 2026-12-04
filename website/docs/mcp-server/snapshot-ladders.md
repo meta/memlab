@@ -38,8 +38,14 @@ the end), a cycle count such as `"c50"`, `"first"`, `"last"`, `"settle"`
 no `rungs` of its own reads the picked rungs as `paths`; a tool that reads one
 snapshot takes one rung. A selector that names no rung, and a snapshot path
 that does not exist, are answered with the rungs that do exist and the closest
-one, for example `Closest: rung_01_c25.heapsnapshot. Or name it by rung:
-run_dir: "…", rungs: [1 (or "c25")]`.
+one, for example `Closest: rung_01_c25.heapsnapshot. In …/run.json,
+rung_01_c25 is rung 1 (or "c25").`
+
+A rung `run.json` lists whose file (plain or `.gz`) is gone, as after a prune
+that kept only the first, last and settle rungs, is left out of a `run_dir`
+ladder: the tools read the rungs left, and `memlab_verdict_table` /
+`memlab_validate_finding` say which rungs are gone (two driven rungs read
+Shape `unknown`).
 
 ## Find What Grows
 
