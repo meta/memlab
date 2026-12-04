@@ -160,6 +160,18 @@ test('parseReportClaims: negated leak and dev-artifact phrasings state no positi
   ]);
 });
 
+test('parseReportClaims: a negation that belongs to an earlier verb is not a not-leak claim', () => {
+  const of = line => parseReportClaims(line).map(c => c.claims);
+  assert.deepEqual(of('`Foo` is never removed and leaks.'), []);
+  assert.deepEqual(of('The cache `Foo` is not bounded and leaks.'), []);
+  assert.deepEqual(of('`Foo` is not freed, so it leaks.'), []);
+  assert.deepEqual(of('`Foo` is not cleared but leaks.'), []);
+  assert.deepEqual(of('`Foo` is never removed and is a production leak.'), [
+    ['leak'],
+  ]);
+  assert.deepEqual(of('`Foo` is not a memory leak.'), [['not-leak']]);
+});
+
 test('each claim is recomputed with the leak gate and contradictions are flagged', async () => {
   let shape;
   let handler;
