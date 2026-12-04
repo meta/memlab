@@ -165,6 +165,27 @@ test('drift on a large flat row keeps the whole settle noise floor', () => {
   );
 });
 
+test('a transient or barely growing driven row keeps the settle noise floor', () => {
+  const t = growthShape([1_000_000, 1_060_000, 1_000_000, 1_000_001], {
+    settle: 1_000_004,
+  });
+  assert.equal(t.driven, 'transient');
+  assert.equal(t.shape, 'transient');
+  // +1 per interval on a million is a rate, but +5 at settle is drift.
+  const slow = growthShape([1_000_000, 1_000_001, 1_000_002, 1_000_003], {
+    settle: 1_000_008,
+  });
+  assert.equal(slow.driven, 'linear');
+  assert.notEqual(slow.shape, 'late-step');
+  // A transient row whose settle rung rises past the whole floor still is.
+  assert.equal(
+    growthShape([1_000_000, 1_060_000, 1_000_000, 1_000_001], {
+      settle: 1_200_000,
+    }).shape,
+    'late-step',
+  );
+});
+
 test('steady growth on a large population is linear, not flat', () => {
   const r = growthShape([1_000_000, 1_000_300, 1_000_600, 1_000_900], {
     settle: 1_000_900,

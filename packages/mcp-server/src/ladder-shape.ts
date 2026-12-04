@@ -191,6 +191,8 @@ const LINEAR_RATE_SPAN = 4;
 // On a row the driven rungs did not grow, a rise at the settle rung under
 // this share of the series' scale is noise.
 const SETTLE_NOISE_SHARE = 0.05;
+// A driven series whose range is under this share of its scale is flat.
+const FLAT_RANGE_SHARE = 1e-3;
 
 /**
  * Per-cycle rates that read as one rate: within `LINEAR_RATE_SPAN` of each
@@ -222,7 +224,7 @@ function drivenShape(
   // grew at one rate: +300 per interval on a million is still a rate.
   const everyUp =
     deltas.length >= 2 && deltas.every(d => d > 0) && steadyOrRising(rates);
-  if (peak - low <= 1e-3 * scale && !everyUp) return 'flat';
+  if (peak - low <= FLAT_RANGE_SHARE * scale && !everyUp) return 'flat';
   const grew = last - first;
   // Rose and gave back at least half of it, or ended below the start.
   if (grew <= 0 || peak - last >= 0.5 * (peak - first)) return 'transient';
@@ -250,10 +252,13 @@ function drivenShape(
  * interval shows. Measured from the first rung, so a series that shrank or
  * stayed flat needs the settle rung to rise above where it started, and by
  * more than noise (a one-unit blip on an idle row is not growth). On a row
- * whose driven rungs grew (a driven shape other than `flat`), the noise floor
- * is at most that growth: +9,100 at settle after +900 driven is a settle step
- * on a million-object row too. A driven `flat` row keeps the whole floor, so
- * one unit of drift does not remove it.
+ * whose driven rungs grew and kept it (a driven shape other than `flat` or
+ * `transient`), the noise floor is at most that growth: +9,100 at settle after
+ * +900 driven is a settle step on a million-object row too. The floor never
+ * drops below the band a driven series reads as flat in (0.1% of the scale),
+ * so a few objects of drift are not a step on a large row. A driven `flat` or
+ * `transient` row keeps the whole floor: its net rise (one unit, or what was
+ * left after giving most of it back) says nothing about the row's noise.
  */
 function arrivesAtSettle(
   ys: readonly number[],
@@ -273,8 +278,10 @@ function arrivesAtSettle(
   const total = settle - first;
   const drivenRise = lastY - first;
   const floor = SETTLE_NOISE_SHARE * scale;
-  const noise =
-    driven !== 'flat' && drivenRise > 0 ? Math.min(floor, drivenRise) : floor;
+  const kept = driven !== 'flat' && driven !== 'transient' && drivenRise > 0;
+  const noise = kept
+    ? Math.min(floor, Math.max(drivenRise, FLAT_RANGE_SHARE * scale))
+    : floor;
   return settleRise > noise && total > noise && settleRise >= 0.5 * total;
 }
 
