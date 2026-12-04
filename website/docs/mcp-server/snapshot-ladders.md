@@ -491,6 +491,23 @@ Some leaks are invisible in every heap figure. These tools find them:
   baseline rung (the last rung before run.json's fault window, else the
   first) is flagged: a loop a fault left waiting, which a root count reads as
   one pending promise.
+- **`memlab_retry_loops`** lists the pending retry, poll and backoff loops
+  themselves, one row per loop: a pending promise root whose `.then` handler
+  is named like a loop (retry, poll, backoff, reconnect, loop) or keeps an
+  attempt counter (`attempts`, `retries`, `backoff`, …) in its own scope, and
+  a pending timer (Node.js `Timeout`, a scheduler task record, a browser
+  timer) whose captured callback source directly schedules itself
+  (`function tick() { …; setTimeout(tick, d); }`) or is named like a loop.
+  Scope capture alone is not enough: unnamed timers with missing or truncated
+  source, or indirect scheduling, are not classified as loops. Each row prints the
+  owner path, the attempt counter (its value when the snapshot has numbers,
+  else `numbers not captured`), the reaction-chain length of a promise loop
+  (or the pending timers of a timer loop) per rung, and **PENDING** or `gone`
+  at settle. A loop is one promise or one timer at any moment, so the
+  promise and timer counts read it as 1 while its backlog grows. Without a
+  ladder it reads one snapshot (`snapshot`, default the active one). Loops first
+  seen at settle are included, with missing driven values. Header totals count
+  every detected loop, even when `top` limits the rows shown.
 
 ## Who Holds the Growth
 

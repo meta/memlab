@@ -99,6 +99,7 @@ export const ANALYSIS_TOOLS = new Set([
   'memlab_island_doors',
   'memlab_detached_dom',
   'memlab_pending_promises',
+  'memlab_retry_loops',
   'memlab_collection_diff',
   'memlab_finding_index',
   'memlab_growth_check',

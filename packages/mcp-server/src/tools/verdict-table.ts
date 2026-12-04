@@ -652,7 +652,7 @@ export interface VerdictTableResult {
 }
 
 /** The ladder's driven rungs, settle rung and cycle axis. */
-function ladderOf(input: VerdictTableInput): {
+export function ladderOf(input: VerdictTableInput): {
   driven: string[];
   settlePath: string | null;
   settleNote: string | null;

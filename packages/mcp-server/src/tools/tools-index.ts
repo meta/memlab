@@ -72,6 +72,10 @@ const GROUPS: Group[] = [
         'Unsettled Promises ranked by reaction-chain length, tracked across a ladder by id or owner path — one never-settling promise gaining `.then`s per cycle — with the Blink task-attribution / soft-navigation memory each reaction keeps alive. With `run_dir`, the settle rung is a final column and each grower reads HELD or DRAINED. `group_by: "chain"` collapses linked pending promises into chains (root owner, head handler, depth per rung) and flags a chain that deepens and survives settle — the recursive retry-loop pattern. Every view prints the reaction-chain length of each root (`1 (chain 2,232)`: reactions reached through derived promises and promises a handler keeps in scope) and flags a root still pending at settle with a chain above the baseline rung (before the run.json fault window).',
       ],
       [
+        'memlab_retry_loops',
+        'Pending retry / poll / backoff loops that a promise or timer count reads as 1: a pending promise root whose handler is named like a loop or keeps an attempt counter (with the chain of parked attempts behind it), and a timer whose callback reschedules itself. Per loop: owner, attempt counter (numeric when captured), chain length per rung, and whether it is still pending at settle.',
+      ],
+      [
         'memlab_sweep',
         'Every first-pass lead in ONE call after loading: top retained with holder, dead collections, string families, flagged framework buffers, diagnostic buffers, finished state still holding buffers, React state holding dead UI, React list composition, largest class by holder, shape clusters by what cutting every instance frees, async/Node flags, ladder growth with 2+ snapshots, and a ready-to-paste memlab_residual call. `detail: "rows"` prints one verdict row per finding, without the prose.',
       ],

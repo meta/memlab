@@ -12,7 +12,7 @@ prints with `memlab_tools`.
 
 | Group | Answers | Tools |
 | --- | --- | --- |
-| [Heap composition](./tools/composition.md) | What is this heap actually made of? | 44 |
+| [Heap composition](./tools/composition.md) | What is this heap actually made of? | 45 |
 | [Growth and leaks](./tools/growth.md) | Is anything growing — and is it a leak? | 43 |
 | [Retention](./tools/retention.md) | Who owns the growth / why is X retained? | 36 |
 | [Measurement artifacts](./tools/artifacts.md) | Is it real, or a measurement artifact? | 6 |
@@ -55,11 +55,11 @@ objects, references and referrers, retainer traces, detached DOM, snapshot
 diffs and `memlab_eval`. The other group names are on each group's page.
 
 For a session that only reads snapshots (no browser, no harness), start the
-server with `MEMLAB_TOOLSET=analysis`. It exposes 27 tools: the verdict
+server with `MEMLAB_TOOLSET=analysis`. It exposes 28 tools: the verdict
 table, `memlab_validate_finding`, `memlab_counterevidence`,
 `memlab_report_lint` and `memlab_bound_evidence`, the sweep,
 `memlab_eval` and `memlab_eval_across`, the retainer, cut and island tools,
-detached DOM, pending promises, the collection diff, the finding index, the
+detached DOM, pending promises and retry loops, the collection diff, the finding index, the
 growth and coverage checks, and the session tools. That is about a quarter
 of the full tool list's schema size (about 140 KB instead of 590 KB).
 `memlab_tools` still lists every tool by question, and

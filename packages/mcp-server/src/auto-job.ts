@@ -43,6 +43,7 @@ export const AUTO_JOB_TOOLS = new Set([
   'memlab_validate_finding',
   'memlab_counterevidence',
   'memlab_report_lint',
+  'memlab_retry_loops',
 ]);
 
 /** Parse plus a first pass, per MB of snapshot file not already in memory. */
