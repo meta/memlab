@@ -54,6 +54,8 @@ import {missingSnapshotMessage} from '../rung-select.js';
 import {armScanBudgetFor, scaledTimeoutMs} from '../snapshot-borrow.js';
 import {ScanTimeoutError} from '../analysis-budget.js';
 import {classifyKeys, keyCell, sampleKeys} from '../key-shapes.js';
+import {currentProgress} from '../progress.js';
+import {registerScanCache} from '../auto-job.js';
 
 const {utils: memlabUtils} = memlabCore;
 const {getFullHeapFromFile} = memlabHeapAnalysis;
@@ -121,47 +123,102 @@ function edgeLabel(edge: IHeapEdge): string | null {
  */
 export function collectionOwner(
   node: IHeapNode,
+  climbs?: Map<number, OwnerClimb>,
 ): {sig: string; owner: IHeapNode | null} | null {
-  let binding: string | null = null;
-  let owner: IHeapNode | null = null;
-  // Prefer a `property` binding, then a closure `context` binding; both name the
-  // field the collection is stored in, which is what a reader needs.
-  for (const pass of ['property', 'context', 'any'] as const) {
-    for (const edge of node.referrers) {
-      if (pass !== 'any' && edge.type !== pass) continue;
-      if (edge.type === 'hidden' || edge.type === 'internal') continue;
-      const label = edgeLabel(edge);
-      if (label == null) continue;
-      const from = edge.fromNode;
-      if (from == null || from.id <= 3) continue;
-      binding = label;
-      owner = from;
+  // Prefer a `property` binding, then a closure `context` binding, then any
+  // labelled one; both of the first name the field the collection is stored
+  // in, which is what a reader needs. One pass over the referrers: a shared
+  // array has hundreds of thousands of them.
+  let byContext: {label: string; from: IHeapNode} | null = null;
+  let byAny: {label: string; from: IHeapNode} | null = null;
+  let byProperty: {label: string; from: IHeapNode} | null = null;
+  for (const edge of node.referrers) {
+    if (edge.type === 'hidden' || edge.type === 'internal') continue;
+    if (byAny != null && edge.type !== 'property' && edge.type !== 'context') {
+      continue;
+    }
+    if (byContext != null && edge.type !== 'property') continue;
+    const label = edgeLabel(edge);
+    if (label == null) continue;
+    const from = edge.fromNode;
+    if (from == null || from.id <= 3) continue;
+    const hit = {label, from};
+    if (edge.type === 'property') {
+      byProperty = hit;
       break;
     }
-    if (binding != null) break;
+    if (edge.type === 'context') byContext ??= hit;
+    byAny ??= hit;
   }
-  if (binding == null || owner == null) return null;
+  const bound = byProperty ?? byContext ?? byAny;
+  if (bound == null) return null;
+  const binding = bound.label;
+  const owner = bound.from;
+  // The climb depends on the owner only: memoised per census, since one
+  // owner holds many collections.
+  const memo = climbs?.get(owner.id);
+  const {
+    label: ownerLabel,
+    prefixParts,
+    cur,
+  } = memo ?? climbOwner(owner, climbs != null ? stepMemo(climbs) : null);
+  if (memo == null)
+    climbs?.set(owner.id, {label: ownerLabel, prefixParts, cur});
+  return {sig: [ownerLabel, ...prefixParts, binding].join('.'), owner: cur};
+}
 
-  // Climb until the owner has a name worth printing.
+type ClimbStep = {next: IHeapNode; label: string} | null;
+const stepMemos = new WeakMap<
+  Map<number, OwnerClimb>,
+  Map<number, ClimbStep>
+>();
+
+/** The per-census memo of climb steps that goes with `climbs`. */
+function stepMemo(climbs: Map<number, OwnerClimb>): Map<number, ClimbStep> {
+  let m = stepMemos.get(climbs);
+  if (m == null) stepMemos.set(climbs, (m = new Map()));
+  return m;
+}
+
+/** The first labelled referrer of a generic owner: one step of the climb. */
+function climbStep(cur: IHeapNode): ClimbStep {
+  for (const edge of cur.referrers) {
+    if (edge.type === 'hidden' || edge.type === 'internal') continue;
+    const label = edgeLabel(edge);
+    if (label == null) continue;
+    const from: IHeapNode | null = edge.fromNode ?? null;
+    if (from == null || from.id <= 3) continue;
+    return {next: from, label};
+  }
+  return null;
+}
+
+/** An owner's printable name, the edges climbed to reach it, and the node. */
+export interface OwnerClimb {
+  label: string;
+  prefixParts: string[];
+  cur: IHeapNode | null;
+}
+
+/** Climb from `owner` until it has a name worth printing. */
+function climbOwner(
+  owner: IHeapNode,
+  steps: Map<number, ClimbStep> | null,
+): OwnerClimb {
   let hops = 0;
   const prefixParts: string[] = [];
   let cur: IHeapNode | null = owner;
   while (cur != null && hops < MAX_OWNER_HOPS && isGenericOwner(cur.name)) {
-    let next: IHeapNode | null = null;
-    let nextLabel: string | null = null;
-    for (const edge of (cur as IHeapNode).referrers) {
-      if (edge.type === 'hidden' || edge.type === 'internal') continue;
-      const label = edgeLabel(edge);
-      if (label == null) continue;
-      const from: IHeapNode | null = edge.fromNode ?? null;
-      if (from == null || from.id <= 3) continue;
-      next = from;
-      nextLabel = label;
-      break;
+    // Many owners climb through the same generic holder (a shared array's
+    // backing store), whose referrer list is long: each is scanned once.
+    let step: ClimbStep | undefined = steps?.get(cur.id);
+    if (step === undefined) {
+      step = climbStep(cur);
+      steps?.set(cur.id, step);
     }
-    if (next == null) break;
-    if (nextLabel != null) prefixParts.unshift(nextLabel);
-    cur = next;
+    if (step == null) break;
+    prefixParts.unshift(step.label);
+    cur = step.next;
     hops++;
   }
   let ownerLabel: string;
@@ -174,7 +231,7 @@ export function collectionOwner(
   } else {
     ownerLabel = cur.name;
   }
-  return {sig: [ownerLabel, ...prefixParts, binding].join('.'), owner: cur};
+  return {label: ownerLabel, prefixParts, cur};
 }
 
 /**
@@ -196,8 +253,18 @@ const PAYLOAD_MAX_NODES = 64;
  * or two properties down. Code, closures, prototypes and hidden-class maps are
  * skipped — they are shared, not owned by the entry.
  */
-function payloadOf(node: IHeapNode | null): number {
+function payloadOf(node: IHeapNode | null, memo?: Map<number, number>): number {
   if (node == null || node.id <= 3) return 0;
+  // A pure function of the node: memoised per census, since one record is
+  // often an entry of several collections.
+  const known = memo?.get(node.id);
+  if (known != null) return known;
+  const bytes = walkPayload(node);
+  memo?.set(node.id, bytes);
+  return bytes;
+}
+
+function walkPayload(node: IHeapNode): number {
   const seen = new Set<number>([node.id]);
   let bytes = node.self_size;
   let frontier = [node];
@@ -229,6 +296,7 @@ function payloadOf(node: IHeapNode | null): number {
 export function estimateCollectionBytes(
   node: IHeapNode,
   entries: number,
+  payloads?: Map<number, number>,
 ): number {
   let own = node.self_size;
   const sampled: Array<IHeapNode | null> = [];
@@ -254,7 +322,7 @@ export function estimateCollectionBytes(
   }
   if (sampled.length === 0) return own;
   const perSampledEntry =
-    sampled.reduce((sum, n) => sum + payloadOf(n), 0) /
+    sampled.reduce((sum, n) => sum + payloadOf(n, payloads), 0) /
     (node.name === 'Map' || node.name === 'WeakMap'
       ? Math.max(1, sampled.length / 2)
       : sampled.length);
@@ -290,12 +358,14 @@ export function censusCollections(
   snapshot: IHeapSnapshot,
 ): Map<string, CollectionStat> {
   const out = new Map<string, CollectionStat>();
+  const climbs = new Map<number, OwnerClimb>();
+  const payloads = new Map<number, number>();
   snapshot.nodes.forEach((node: IHeapNode) => {
     if (node.id <= 3) return;
     if (!COLLECTION_CLASS_NAMES.has(node.name)) return;
     const n = countEntries(node);
     if (n == null || n === 0) return;
-    const named = collectionOwner(node);
+    const named = collectionOwner(node, climbs);
     if (named == null) return;
     const sig = named.sig;
     // A module-scope binding is keyed by its module too: `<context>.cache`
@@ -334,11 +404,144 @@ export function censusCollections(
     }
     s.instances++;
     s.entries += n;
-    s.bytes += estimateCollectionBytes(node, n);
+    s.bytes += estimateCollectionBytes(node, n, payloads);
     if (n > s.maxEntries) s.maxEntries = n;
     s.kinds.add(node.name);
   });
   return out;
+}
+
+/** A key profile (`profileRowKeys`) for one set of instances of a row. */
+interface KeyProfile {
+  keys?: string;
+  uniqueKeys: boolean;
+  appendLog: boolean;
+}
+
+/** One rung's collection census, and the key profiles read on it. */
+interface CensusEntry {
+  stats: Map<string, CollectionStat>;
+  /** By the instance ids profiled (`profileKey`). */
+  keyProfiles: Map<string, KeyProfile>;
+}
+
+/**
+ * The last few rungs' collection censuses, by file and its size and mtime.
+ * A census walks every collection of the rung (about 5 s on a 3M-node rung,
+ * as long as the light parse it needs); a repeat `memlab_collection_diff`, or
+ * one after `memlab_verdict_table` over the same rungs, reads it from here
+ * and parses no rung but, for the key profile, the last.
+ */
+const CENSUS_CACHE_MAX = 12;
+const censusCache = new Map<string, CensusEntry>();
+
+function censusKey(localPath: string): string | null {
+  try {
+    const st = fs.statSync(localPath);
+    return `${localPath}\0${st.size}\0${st.mtimeMs}`;
+  } catch {
+    return null;
+  }
+}
+
+/** The cached census of the rung at `localPath`, if any (read-only). */
+function peekCensus(localPath: string): CensusEntry | null {
+  const key = censusKey(localPath);
+  const hit = key != null ? censusCache.get(key) : undefined;
+  if (hit == null || key == null) return null;
+  censusCache.delete(key);
+  censusCache.set(key, hit);
+  return hit;
+}
+
+/** True when the collection census of `localPath` is cached. */
+export function hasCachedCollectionCensus(localPath: string): boolean {
+  const key = censusKey(localPath);
+  return key != null && censusCache.has(key);
+}
+
+/**
+ * `censusCollections` of the rung at `localPath` (parsed as `snapshot`),
+ * from the cache when that file was censused already. The map is the
+ * caller's own (`reconcileModuleKeys` rewrites it); its stats are shared and
+ * must not be mutated.
+ */
+export function collectionCensusFor(
+  localPath: string,
+  snapshot: IHeapSnapshot,
+): Map<string, CollectionStat> {
+  return new Map(censusEntryFor(localPath, snapshot).stats);
+}
+
+function censusEntryFor(
+  localPath: string,
+  snapshot: IHeapSnapshot,
+): CensusEntry {
+  const hit = peekCensus(localPath);
+  if (hit != null) return hit;
+  const entry: CensusEntry = {
+    stats: censusCollections(snapshot),
+    keyProfiles: new Map(),
+  };
+  const key = censusKey(localPath);
+  if (key != null) {
+    censusCache.set(key, entry);
+    while (censusCache.size > CENSUS_CACHE_MAX) {
+      censusCache.delete(censusCache.keys().next().value as string);
+    }
+  }
+  return entry;
+}
+
+registerScanCache('memlab_collection_diff', hasCachedCollectionCensus);
+
+/** What a key profile is a function of: the instances it samples. */
+function profileKey(stat: CollectionStat): string {
+  return stat.ids.map(i => i.id).join(',');
+}
+
+/**
+ * Fill each row's key cells from profiles read on this rung before. False
+ * (and nothing filled) when one is missing, so the caller profiles them all
+ * on the snapshot.
+ */
+function keysFromCache(
+  rows: Array<{sig: string} & Partial<KeyProfile>>,
+  last: Map<string, CollectionStat>,
+  entry: CensusEntry,
+): boolean {
+  const found: Array<KeyProfile | null> = [];
+  for (const r of rows) {
+    const stat = last.get(r.sig);
+    if (stat == null) {
+      found.push(null);
+      continue;
+    }
+    const k = entry.keyProfiles.get(profileKey(stat));
+    if (k == null) return false;
+    found.push(k);
+  }
+  rows.forEach((r, i) => {
+    const k = found[i];
+    if (k != null) Object.assign(r, k);
+  });
+  return true;
+}
+
+function storeKeyProfiles(
+  rows: Array<{sig: string} & Partial<KeyProfile>>,
+  last: Map<string, CollectionStat>,
+  entry: CensusEntry,
+): void {
+  for (const r of rows) {
+    const stat = last.get(r.sig);
+    if (stat == null || r.uniqueKeys == null) continue;
+    entry.keyProfiles.set(profileKey(stat), {
+      keys: r.keys,
+      uniqueKeys: r.uniqueKeys,
+      appendLog: r.appendLog === true,
+    });
+  }
 }
 
 interface Row {
@@ -564,6 +767,29 @@ function buildRows(
   return rows;
 }
 
+/**
+ * The key profile of the shown rows on the last rung: from the profiles read
+ * on that rung before, else on its graph (resident, or parsed light here
+ * when its census came from the cache), and stored for the next call.
+ */
+async function profileShownKeys(
+  shown: Row[],
+  last: Map<string, CollectionStat>,
+  localPath: string,
+  snapshot: IHeapSnapshot | null,
+): Promise<void> {
+  const entry = peekCensus(localPath);
+  if (entry != null && keysFromCache(shown, last, entry)) return;
+  const graph =
+    snapshot ??
+    (await memlabUtils.getSnapshotFromFile(localPath, {
+      buildNodeIdIndex: true,
+      verbose: false,
+    }));
+  profileRowKeys(shown, last, graph);
+  if (entry != null) storeKeyProfiles(shown, last, entry);
+}
+
 // `formatBytes` refuses negatives (it prints N/A), and an estimated delta can
 // be negative on a row that grew in entries.
 function signedBytes(v: number): string {
@@ -577,7 +803,7 @@ export function registerCollectionDiff(server: McpServer): void {
       'This is the discovery half of memlab_collection_trend, which is excellent but requires a locator you must already know — so every accumulating collection had to be found first by hand-tracing a retainer path, and the ones nobody thought to trace were never found at all. ' +
       'It is also the answer to the case the single-snapshot tools structurally cannot see: memlab_cache_analysis and memlab_growth_signals rank by SIZE on one rung, so they surface big-and-static collections and miss the small-but-unbounded one. This tool applies NO size floor — growth is the filter — because the store that matters most may hold 2 entries at the baseline. ' +
       'The signatures it emits are valid memlab_collection_trend locators: confirm a candidate, and later verify a fix, by pasting one straight in. ' +
-      'Loads each rung transiently in LIGHT mode (one graph resident at a time), so it is safe on ladders too large to hold in memory at once; a rung already parsed is read from memory. Each rung gets its own scan budget, and a call whose rungs predict more than 90 s (parse, or scan of cached rungs) runs as a background job. ' +
+      'Loads each rung transiently in LIGHT mode (one graph resident at a time), so it is safe on ladders too large to hold in memory at once; a rung already parsed is read from memory, and a rung censused before (by this tool or memlab_verdict_table, file unchanged) is not parsed at all. Each rung gets its own scan budget, and a call whose rungs predict more than 90 s (parse, or scan of cached rungs) runs as a background job. ' +
       'Pass include_objects:true to also list same-id objects of ANY class whose edge count or retained size grew at every rung (record buffers on plugin objects, linked-list holders with their chain length) — growth the Map/Set/Array view does not name.',
     {
       run_dir: z
@@ -708,8 +934,9 @@ export function registerCollectionDiff(server: McpServer): void {
         };
         let objectLines: string[] = [];
         let lastSnapshot: IHeapSnapshot | null = null;
+        let lastLocal: string | null = null;
         precheckFileSizes(resolved, max_file_size_mb);
-        for (const p of resolved) {
+        for (const [i, p] of resolved.entries()) {
           scanning = p.replace(/^.*\//, '');
           let local: string;
           let fetchedFrom: string | null = null;
@@ -745,6 +972,23 @@ export function registerCollectionDiff(server: McpServer): void {
               `Snapshot "${resident.handle}" was loaded in LIGHT mode; include_objects needs retained sizes. Reload for full analysis: memlab_load_snapshot({file_path: "${local}"}).`,
             );
           }
+          // A rung censused before needs no parse (include_objects reads
+          // the graph itself); the last rung's key profile may still.
+          const cached = tracker == null ? peekCensus(local) : null;
+          currentProgress().phase(
+            i + 1,
+            resolved.length,
+            `${scanning}: ${cached != null ? 'census cached' : residentSnapshot != null ? 'resident, census' : 'parsing, census'}`,
+          );
+          if (cached != null) {
+            labels.push(fetchedFrom ?? p.replace(/^.*\//, ''));
+            perRung.push(new Map(cached.stats));
+            if (i === resolved.length - 1) {
+              lastLocal = local;
+              lastSnapshot = residentSnapshot;
+            }
+            continue;
+          }
           const snapshot =
             residentSnapshot ??
             (tracker != null
@@ -754,8 +998,11 @@ export function registerCollectionDiff(server: McpServer): void {
                   verbose: false,
                 }));
           labels.push(fetchedFrom ?? p.replace(/^.*\//, ''));
-          perRung.push(censusCollections(snapshot));
-          if (perRung.length === resolved.length) lastSnapshot = snapshot;
+          perRung.push(collectionCensusFor(local, snapshot));
+          if (perRung.length === resolved.length) {
+            lastSnapshot = snapshot;
+            lastLocal = local;
+          }
           if (tracker != null) {
             tracker.addRung(snapshot);
             if (perRung.length === resolved.length) {
@@ -785,8 +1032,13 @@ export function registerCollectionDiff(server: McpServer): void {
         const hasSettle = settleAt.some(Boolean);
         if (monotonic_only) rows = rows.filter(r => r.monotonic);
         const shown = rows.slice(0, limit);
-        if (key_profile && lastSnapshot != null) {
-          profileRowKeys(shown, perRung[perRung.length - 1], lastSnapshot);
+        if (key_profile && lastLocal != null) {
+          await profileShownKeys(
+            shown,
+            perRung[perRung.length - 1],
+            lastLocal,
+            lastSnapshot,
+          );
           // Unique-key rows first among those that grew at every rung.
           shown.sort(
             (a, b) =>

@@ -47,6 +47,7 @@ const snapshot = {
   ],
 } as unknown as IHeapSnapshot;
 const loads: string[] = [];
+let mtimeBumps = 0;
 const originalLightLoad = memlabCore.utils.getSnapshotFromFile;
 const originalFullLoad = memlabHeapAnalysis.getFullHeapFromFile;
 memlabCore.utils.getSnapshotFromFile = async () => {
@@ -190,6 +191,10 @@ for (const call of calls) {
     assert.deepEqual(loads, []);
   });
   test(`${call.name}: preserves the light/full parse for nonresident files`, async () => {
+    // A new mtime: a collection census cached by an earlier call would
+    // otherwise answer without a parse.
+    const later = new Date(Date.now() + 1000 * ++mtimeBumps);
+    fs.utimesSync(file, later, later);
     await call.run(file, 3);
     assert.ok(loads.length > 0);
     assert.ok(loads.every(mode => mode === (call.full ? 'full' : 'light')));

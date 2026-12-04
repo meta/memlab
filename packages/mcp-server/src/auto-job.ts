@@ -166,6 +166,11 @@ export function estimateRungReads(
   let scanMs = 0;
   for (const f of new Set(files)) {
     const resident = findResidentByPath(f);
+    // A rung whose scan result is cached needs neither a parse nor a scan.
+    if (resident == null && isCached?.(f) === true) {
+      cached++;
+      continue;
+    }
     if (resident != null) {
       cached++;
       if (isCached == null || !isCached(resident.filePath)) {

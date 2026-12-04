@@ -61,7 +61,7 @@ import {
 } from './census-diff.js';
 import {
   type CollectionStat,
-  censusCollections,
+  collectionCensusFor,
   reconcileModuleKeys,
 } from './collection-diff.js';
 import {
@@ -542,7 +542,10 @@ export function verdictTable(rows: readonly VerdictRow[]): string {
   );
 }
 
-function scanCensus(snap: IHeapSnapshot): Omit<RungCensus, 'classes'> {
+function scanCensus(
+  snap: IHeapSnapshot,
+  localPath: string,
+): Omit<RungCensus, 'classes'> {
   const pending = new Map<
     string,
     {owner: string; creator: string; promises: number; root: number}
@@ -556,7 +559,7 @@ function scanCensus(snap: IHeapSnapshot): Omit<RungCensus, 'classes'> {
     });
   }
   return {
-    collections: censusCollections(snap),
+    collections: collectionCensusFor(localPath, snap),
     detached: censusDetached(snap),
     listeners: censusListeners(snap),
     pending,
@@ -605,7 +608,7 @@ async function rungCensus(
   const sidecar = await readSidecarAsync(localPath);
   const census = await withSnapshotAt(localPath, snap => ({
     classes: sidecar != null ? classMapOf(sidecar) : buildHistogram(snap).hist,
-    ...scanCensus(snap),
+    ...scanCensus(snap, localPath),
   }));
   if (key != null) {
     censusCache.set(key, census);

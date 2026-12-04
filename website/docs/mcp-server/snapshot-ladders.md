@@ -564,6 +564,15 @@ itself, and in `memlab_eval` the results of `helpers.owner` (at the default
 `maxHops`) and `helpers.pathLabel`. A rung that is parsed again, after it was
 evicted from memory, starts with empty caches.
 
+The collection census of a rung (every Map, Set and Array, keyed by owner) is
+kept for the last 12 rung files, until the file changes on disk:
+`memlab_collection_diff` and `memlab_verdict_table` share it, so a repeat
+`memlab_collection_diff`, or one after a verdict table over the same rungs,
+parses no rung except, when a row it shows has not been profiled yet, the
+last one for its `Keys` column. Each rung is reported as a progress step
+(`parsing, census`, `resident, census` or `census cached`), which is what a
+background job's `pct` reads.
+
 ## Long-Running Analyses
 
 Ladder analyses can take longer than the assistant waits for a tool call.
