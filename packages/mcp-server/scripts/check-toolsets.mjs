@@ -23,7 +23,7 @@ import fs from 'fs';
 import path from 'path';
 import readline from 'readline';
 import {test} from 'node:test';
-import {fileURLToPath} from 'url';
+import {fileURLToPath, pathToFileURL} from 'url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const entry = path.join(here, '..', 'dist', 'index.js');
@@ -122,4 +122,31 @@ test('no selection exposes every tool', async () => {
   await session({}, async ({list}) => {
     assert.ok((await list()).length > 150);
   });
+});
+
+test('`all` in either variable exposes every tool; otherwise both apply', async () => {
+  const {toolsetSelection} = await import(
+    pathToFileURL(path.join(here, '..', 'dist', 'toolsets.js')).href
+  );
+  assert.equal(
+    toolsetSelection({MEMLAB_TOOLSET: 'analysis', MEMLAB_TOOLSETS: 'all'}),
+    null,
+  );
+  assert.equal(toolsetSelection({MEMLAB_TOOLSETS: 'core, all'}), null);
+  assert.equal(toolsetSelection({}), null);
+  assert.deepEqual(
+    [
+      ...toolsetSelection({
+        MEMLAB_TOOLSET: 'analysis',
+        MEMLAB_TOOLSETS: 'core',
+      }),
+    ].sort(),
+    ['analysis', 'core'],
+  );
+  await session(
+    {MEMLAB_TOOLSET: 'analysis', MEMLAB_TOOLSETS: 'all'},
+    async ({list}) => {
+      assert.ok((await list()).length > 150);
+    },
+  );
 });

@@ -132,14 +132,25 @@ function parseSelection(raw: string | undefined): Set<string> | null {
   );
 }
 
-// `MEMLAB_TOOLSET` (one profile, e.g. `analysis`) and `MEMLAB_TOOLSETS` (a
-// comma list) select the same way; given both, both apply.
-let selected = parseSelection(
-  [process.env.MEMLAB_TOOLSETS, process.env.MEMLAB_TOOLSET]
-    .filter(v => v != null && v.trim() !== '' && v.trim() !== 'all')
-    .join(',') ||
-    (process.env.MEMLAB_TOOLSETS ?? process.env.MEMLAB_TOOLSET),
-);
+/**
+ * The selection from `MEMLAB_TOOLSET` (one profile, e.g. `analysis`) and
+ * `MEMLAB_TOOLSETS` (a comma list), which select the same way: given both,
+ * both apply, so `all` in either exposes every tool. Null = every tool.
+ */
+export function toolsetSelection(
+  env: Record<string, string | undefined>,
+): Set<string> | null {
+  const keys = [env.MEMLAB_TOOLSETS, env.MEMLAB_TOOLSET].flatMap(v =>
+    (v ?? '')
+      .split(',')
+      .map(s => s.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  if (keys.length === 0 || keys.includes('all')) return null;
+  return parseSelection(keys.join(','));
+}
+
+let selected = toolsetSelection(process.env);
 
 /**
  * `MEMLAB_DISABLE_CODE_TOOLS=1` turns off every tool that runs caller-supplied
