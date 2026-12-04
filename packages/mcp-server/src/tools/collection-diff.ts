@@ -11,6 +11,7 @@
 import type {IHeapEdge, IHeapNode, IHeapSnapshot} from '@memlab/core';
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import fs from 'fs';
+import path from 'path';
 import memlabCore from '@memlab/core';
 import {
   annotatorFor,
@@ -47,7 +48,10 @@ import {
   fileSizeRefusal,
   precheckFileSizes,
   resolveSnapshotPath,
+  rungFileNameOf,
 } from './load-snapshot.js';
+import {settleFor} from './pending-promises.js';
+import {resolveLadderInputs} from '../run-manifest.js';
 import {findResidentByPath, getSnapshotByHandle} from '../heap-state.js';
 import memlabHeapAnalysis from '@memlab/heap-analysis';
 import {ObjectGrowthTracker, formatObjectGrowth} from './object-growth.js';
@@ -715,6 +719,26 @@ function bytesPerEntryAtLast(
   return 0;
 }
 
+/** The settle rung a round's run.json names, or why none is read. */
+function settleOfRun(
+  runDir: string,
+  segment: number | 'all' | undefined,
+): {path: string | null; note: string | null} {
+  try {
+    const inputs = resolveLadderInputs({run_dir: runDir, segment});
+    if (inputs.manifest == null) return {path: null, note: null};
+    const st = settleFor(inputs.manifest, inputs.segment, inputs.segmentCount);
+    return {path: st.path, note: st.note};
+  } catch {
+    return {path: null, note: null};
+  }
+}
+
+/** A rung's column label: its file name (a decompressed temp's rung name). */
+function rungLabel(p: string, fetchedFrom: string | null): string {
+  return fetchedFrom ?? rungFileNameOf(p);
+}
+
 function buildRows(
   perRung: Map<string, CollectionStat>[],
   minGrowth: number,
@@ -734,10 +758,12 @@ function buildRows(
   for (const sig of sigs) {
     const series = perRung.map(m => m.get(sig)?.entries ?? 0);
     const instances = perRung.map(m => m.get(sig)?.instances ?? 0);
-    const delta = series[series.length - 1] - series[0];
+    // Over the driven rungs: the settle reading is survival, not growth.
+    const drivenSeries = driven.map(i => series[i]);
+    const delta = drivenSeries[drivenSeries.length - 1] - drivenSeries[0];
     let monotonic = true;
-    for (let i = 1; i < series.length; i++) {
-      if (series[i] <= series[i - 1]) monotonic = false;
+    for (let i = 1; i < drivenSeries.length; i++) {
+      if (drivenSeries[i] <= drivenSeries[i - 1]) monotonic = false;
     }
     const moduleLabel =
       perRung.map(m => m.get(sig)?.moduleLabel).find(l => l != null) ?? null;
@@ -841,7 +867,7 @@ function collectionRowsText(
   return [
     `## Collection diff across ${labels.length} rung(s): rows`,
     '',
-    `${formatNumber(candidates)} of ${formatNumber(shown.length)} shown are \`linear\` leak candidates${hasSettle ? '' : ' (no settle rung: survival unknown)'}. Gate one with \`memlab_validate_finding({population: "collection:<Key>", paths | run_dir})\`.`,
+    `${formatNumber(candidates)} of ${formatNumber(shown.length)} shown are \`linear\` leak candidates by Shape${hasSettle ? '' : ' (no settle rung: survival unknown)'}. Shape is not the leak gate: caps, timers, owners and known families are not read here, so gate one with \`memlab_validate_finding({population: "collection:<Key>", paths | run_dir})\` (or read them all in \`memlab_verdict_table\`) before calling it a leak.`,
     '',
     compactTable(
       shown.map((r, i) => ({
@@ -877,6 +903,12 @@ export function registerCollectionDiff(server: McpServer): void {
           "A leak-hunt round's output directory. Supplies the rungs and the cycle axis from run.json, instead of `paths` and `cycles`.",
         ),
       segment: segmentEachArg(),
+      include_settle: z
+        .boolean()
+        .default(true)
+        .describe(
+          "With `run_dir`: also read the round's settle rung named in run.json (default true), so a row's survival at settle is known.",
+        ),
       paths: z
         .array(z.string())
         .min(1)
@@ -959,6 +991,7 @@ export function registerCollectionDiff(server: McpServer): void {
     async ({
       run_dir,
       segment,
+      include_settle,
       paths,
       cycles: cyclesArg,
       min_growth,
@@ -976,15 +1009,33 @@ export function registerCollectionDiff(server: McpServer): void {
       // The rung being read, for a scan that runs out of budget.
       let scanning = '';
       try {
-        const {paths: resolved, cyclesPerRung} = resolveRunOrPaths({
+        const ladder = resolveRunOrPaths({
           run_dir,
           segment: segment === 'each' ? undefined : segment,
           paths,
         });
+        // A round's settle rung is in run.json, not in its rung list: read
+        // it as memlab_verdict_table does, or every growing row of a round
+        // that HAS one read "survival unknown".
+        const runSettle =
+          run_dir != null && run_dir !== '' && include_settle
+            ? settleOfRun(run_dir, segment === 'each' ? undefined : segment)
+            : null;
+        const resolved =
+          runSettle?.path != null &&
+          !ladder.paths.some(p => isSettleLabel(path.basename(p)))
+            ? [...ladder.paths, runSettle.path]
+            : ladder.paths;
+        const cyclesPerRung =
+          ladder.cyclesPerRung != null &&
+          resolved.length === ladder.paths.length + 1
+            ? [...ladder.cyclesPerRung, null]
+            : ladder.cyclesPerRung;
+        const drivenCycles = ladder.cyclesPerRung;
         const cycles =
           cyclesArg ??
-          (cyclesPerRung != null && cyclesPerRung.length >= 2
-            ? cyclesPerRung[cyclesPerRung.length - 1] - cyclesPerRung[0]
+          (drivenCycles != null && drivenCycles.length >= 2
+            ? drivenCycles[drivenCycles.length - 1] - drivenCycles[0]
             : undefined);
         if (resolved.length < 2) {
           return errorResult(
@@ -1048,7 +1099,7 @@ export function registerCollectionDiff(server: McpServer): void {
             `${scanning}: ${cached != null ? 'census cached' : residentSnapshot != null ? 'resident, census' : 'parsing, census'}`,
           );
           if (cached != null) {
-            labels.push(fetchedFrom ?? p.replace(/^.*\//, ''));
+            labels.push(rungLabel(p, fetchedFrom));
             perRung.push(new Map(cached.stats));
             if (i === resolved.length - 1) {
               lastLocal = local;
@@ -1064,7 +1115,7 @@ export function registerCollectionDiff(server: McpServer): void {
                   buildNodeIdIndex: true,
                   verbose: false,
                 }));
-          labels.push(fetchedFrom ?? p.replace(/^.*\//, ''));
+          labels.push(rungLabel(p, fetchedFrom));
           perRung.push(collectionCensusFor(local, snapshot));
           if (perRung.length === resolved.length) {
             lastSnapshot = snapshot;
@@ -1224,16 +1275,25 @@ export function registerCollectionDiff(server: McpServer): void {
         }
         lines.push(...keyAdviceLines(shown));
         const mono = shown.filter(r => r.shape.leakCandidate);
+        const gateNote =
+          mono.length > 0
+            ? ' Shape is not the leak gate (caps, timers, owners and known families are not read here): `memlab_validate_finding({population: "collection:<Key>"})` or `memlab_verdict_table` gates them.'
+            : '';
         const byShape = new Map<string, number>();
         for (const r of shown) {
           byShape.set(r.shape.shape, (byShape.get(r.shape.shape) ?? 0) + 1);
         }
         lines.push(
           '',
-          `**${formatNumber(mono.length)} of ${formatNumber(shown.length)} shown are \`linear\` leak candidates** (${[...byShape].map(([k, n]) => `${k} ${formatNumber(n)}`).join(', ')}) — growth at a steady rate per cycle that is still rising in the last interval is the signature of an unbounded collection; a step that then stays flat is a one-time fill.` +
+          `**${formatNumber(mono.length)} of ${formatNumber(shown.length)} shown are \`linear\` leak candidates by Shape** (${[...byShape].map(([k, n]) => `${k} ${formatNumber(n)}`).join(', ')}) — growth at a steady rate per cycle that is still rising in the last interval is the signature of an unbounded collection; a step that then stays flat is a one-time fill.` +
+            gateNote +
             (hasSettle
               ? ''
-              : ' No settle rung in this ladder, so survival is unknown: add the settle rung to `paths`.') +
+              : runSettle?.note != null
+                ? ` No settle rung read (${runSettle.note.replace(/\.$/, '')}), so survival is unknown.`
+                : run_dir != null && run_dir !== ''
+                  ? ' This round has no settle rung, so survival is unknown.'
+                  : ' No settle rung in this ladder, so survival is unknown: add the settle rung to `paths`, or pass `run_dir`.') +
             (rows.length > shown.length
               ? ` ${formatNumber(rows.length - shown.length)} more above the growth floor were not shown (raise \`limit\`).`
               : ''),

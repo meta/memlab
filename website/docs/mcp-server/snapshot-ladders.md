@@ -193,6 +193,12 @@ tally over each class's 200 newest instances (within a 15-second budget for
 the report), so a large static collection no longer wins it over the one that
 grew.
 
+`memlab_collection_diff({run_dir})` also reads the settle rung run.json
+names (`include_settle: false` leaves it out), so each row's Shape says
+whether its growth survived settle. Its `linear` rows are candidates by
+Shape only: caps, timers, owners and known families are read by the leak
+gate (`memlab_validate_finding`, or `memlab_verdict_table` for every row).
+
 `memlab_collection_diff` adds a **Keys** column from the last rung: the
 newest keys of each growing collection, flagged `UNIQUE KEYS` when they look
 new per request (URLs with a query string, ids, timestamps, or keys that

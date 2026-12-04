@@ -41,6 +41,8 @@ const {settleVerdict, shapeWithSettle} = await load('ladder-shape.js');
 const {registerDetachedDom} = await load('tools/detached-dom.js');
 const {registerPendingPromises} = await load('tools/pending-promises.js');
 const {settleDrainHeadlines} = await load('tools/analysis-battery.js');
+const {registerCollectionDiff} = await load('tools/collection-diff.js');
+const {z} = await import('zod');
 
 const core = (await import('@memlab/core')).default;
 core.config.errorHandling = core.ErrorHandling.Throw;
@@ -240,4 +242,41 @@ test('without a settle rung, the battery headline has nothing to lift', () => {
     ),
     [],
   );
+});
+
+test('collection_diff reads the settle rung run.json names', async () => {
+  let schema;
+  let handler;
+  registerCollectionDiff({
+    tool: (_name, _description, s, cb) => {
+      schema = s;
+      handler = cb;
+    },
+  });
+  const call = async args =>
+    textOf(
+      await handler(
+        z.object(schema).parse({
+          run_dir: dir,
+          min_growth: 5,
+          key_profile: false,
+          ...args,
+        }),
+        {},
+      ),
+    );
+  const rows = await call({detail: 'rows'});
+  assert.doesNotMatch(rows, /no settle rung/i, rows);
+  assert.match(rows, /rung_99_settle/);
+  assert.match(rows, /leak candidates by Shape/);
+  assert.match(rows, /Shape is not the leak gate/);
+  // Spans grow every rung and are kept at settle; divs step and drain.
+  const spans = rows.split('\n').find(l => /spans/.test(l)) ?? '';
+  assert.match(spans, /linear/, rows);
+  const divs = rows.split('\n').find(l => /divs/.test(l)) ?? '';
+  assert.match(divs, /drains-at-settle/, rows);
+  const full = await call({detail: 'full'});
+  assert.doesNotMatch(full, /No settle rung in this ladder/);
+  const off = await call({detail: 'rows', include_settle: false});
+  assert.match(off, /no settle rung: survival unknown/);
 });
