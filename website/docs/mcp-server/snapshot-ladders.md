@@ -471,6 +471,16 @@ of any shape (keyed by rung file name, a failed rung as `{error: true}`, a
 rung that left `result` unset as null; a name seen before, such as the same
 rung of two rounds, is keyed `<name> (2)`).
 
+A path that names a snapshot already in memory (the same file by its path, a
+symlink, a hard link, or its `.gz` spelling) is read from memory instead of
+being parsed again; a file rewritten since it was parsed is parsed again.
+The header maps each path to the handle it read, for example
+``Paths → handles: rung_00_c0.heapsnapshot → `rung_00_c0` (resident) ·
+rung_03_c100.heapsnapshot → `rung_03_c100` (parsed in 13 s, kept in the rung
+cache)``, so the next call can pass `handles` instead. Rungs that need a
+parse are parsed one at a time, and each one is reported as a progress step
+when the client sent a progress token.
+
 Inside the program, `helpers.rung` is `{label, index, of, cycles, isSettle}`
 for the rung it is running on, and `helpers.isSettle` is true on the settle
 rung, so one program can treat the settle rung apart (in `memlab_eval` they

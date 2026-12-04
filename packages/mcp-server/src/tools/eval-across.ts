@@ -13,11 +13,14 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {z} from 'zod';
 import {resolveMetricRef} from '../probe-sets.js';
 import {
+  findResidentByPath,
+  getCurrentHandle,
   getMetadataByHandle,
   getSnapshot,
   listSnapshots,
   runWithBorrowedHandle,
 } from '../heap-state.js';
+import {currentProgress} from '../progress.js';
 import {
   annotatorFor,
   type FamilyAnnotator,
@@ -69,6 +72,8 @@ interface Target {
   label: string;
   /** The rung's file, for a target loaded from a path. */
   path?: string;
+  /** For a path: the resident handle it resolved to, and what the run did. */
+  via?: PathVia;
   /** Runs `fn` with this snapshot active; false when it cannot be. */
   run: <T>(fn: () => Promise<T>) => Promise<{ok: true; value: T} | {ok: false}>;
 }
@@ -84,6 +89,50 @@ export function rungPaths(
   opts: {includeSettle?: boolean} = {},
 ): string[] {
   return resolveRungSelectors(runDir, rungs, opts);
+}
+
+/** How one `paths` entry was served: by a resident handle, or parsed. */
+export interface PathVia {
+  /** The resident handle the path resolved to before the run, if any. */
+  resident: string | null;
+  /** The handle the run read (the resident one, or the one it parsed). */
+  handle?: string;
+  parsedMs?: number;
+}
+
+/**
+ * The `path → handle` line of the report header: which paths were served by
+ * a resident snapshot and which were parsed, so the next call can pass
+ * `handles` (or knows the paths are cheap).
+ */
+export function pathHandleLine(
+  targets: ReadonlyArray<{label: string; via?: PathVia}>,
+  stillResident: (handle: string) => boolean,
+): string | null {
+  const rows = targets.filter(t => t.via != null);
+  if (rows.length === 0) return null;
+  const name = (t: {label: string}) => t.label.replace(/ — .*$/, '');
+  const cells = rows.map(t => {
+    const v = t.via as PathVia;
+    if (v.resident != null) return `${name(t)} → \`${v.resident}\` (resident)`;
+    if (v.handle == null) return `${name(t)} → not loaded`;
+    const secs =
+      v.parsedMs != null
+        ? ` in ${Math.max(1, Math.round(v.parsedMs / 1000))} s`
+        : '';
+    return stillResident(v.handle)
+      ? `${name(t)} → \`${v.handle}\` (parsed${secs}, kept in the rung cache)`
+      : `${name(t)} → parsed${secs}, released`;
+  });
+  const parsed = rows.filter(t => t.via?.resident == null).length;
+  const handles = rows.map(t => t.via?.resident ?? t.via?.handle);
+  const hint =
+    parsed === 0
+      ? ' Every path was already resident: nothing was parsed.'
+      : handles.every(h => h != null && stillResident(h))
+        ? ` Every rung is resident now: \`handles: ${JSON.stringify(handles)}\` reads them without a path lookup.`
+        : '';
+  return `Paths → handles: ${cells.join(' · ')}.${hint}`;
 }
 
 // The tool result shape the MCP SDK expects; runEval returns exactly this.
@@ -379,7 +428,7 @@ export function registerEvalAcross(server: McpServer): void {
         .array(z.string())
         .optional()
         .describe(
-          'Snapshot files to run against instead of resident handles, in report order. Each is loaded for its run and released after, so two 500 MB rungs need not be resident together.',
+          'Snapshot files to run against instead of resident handles, in report order. A path naming a resident snapshot (the same file by path, symlink, hard link or its `.gz` spelling) reads that graph without a parse; the others are loaded one at a time for their run and released after (or kept in the rung cache), so two 500 MB rungs need not be resident together. The header prints each path → the handle it read.',
         ),
       run_dir: z
         .string()
@@ -551,17 +600,33 @@ async function runEvalAcross({
         : (paths ?? []);
     if (files.length > 0) {
       const {rungs: resolved} = resolveRungs(files);
-      targets = resolved.map(rung => ({
-        label: rung.label,
-        path: rung.localPath,
-        run: async fn => {
-          armScanBudgetFor(scaledTimeoutMs(rung.sizeMB, timeout_ms));
-          return {
-            ok: true as const,
-            value: await withSnapshotAt(rung.localPath, () => fn()),
-          };
-        },
-      }));
+      targets = resolved.map(rung => {
+        // A path names a resident snapshot when it is the same file (path,
+        // symlink, hard link or the `.gz` spelling): that graph is borrowed,
+        // not parsed again.
+        const via: PathVia = {
+          resident: findResidentByPath(rung.localPath)?.handle ?? null,
+        };
+        return {
+          label: rung.label,
+          path: rung.localPath,
+          via,
+          run: async fn => {
+            armScanBudgetFor(scaledTimeoutMs(rung.sizeMB, timeout_ms));
+            const started = Date.now();
+            let ranAt: number | null = null;
+            const value = await withSnapshotAt(rung.localPath, () => {
+              ranAt = Date.now();
+              via.handle = getCurrentHandle() ?? undefined;
+              return fn();
+            });
+            if (via.resident == null && ranAt != null) {
+              via.parsedMs = (ranAt as number) - started;
+            }
+            return {ok: true as const, value};
+          },
+        };
+      });
     } else {
       const resident = listSnapshots().map(m => m.handle);
       if (resident.length === 0) {
@@ -632,8 +697,13 @@ async function runEvalAcross({
       !stop_on_error && targets.every(t => t.path != null)
         ? residentFirst(targets.map(t => t.path as string))
         : targets.map((_, i) => i);
-    for (const ti of order) {
+    for (const [step, ti] of order.entries()) {
       const target = targets[ti];
+      currentProgress().phase(
+        step + 1,
+        order.length,
+        `${target.label.replace(/ — .*$/, '')}: ${target.via == null || target.via.resident != null ? 'resident' : 'parsing'}`,
+      );
       const sections = sectionsAt[ti];
       const notes = notesAt[ti];
       const header = `### ${target.label}`;
@@ -731,9 +801,14 @@ async function runEvalAcross({
     const values = valuesAt.filter(
       (v): v is {label: string; value: unknown; ok: boolean} => v != null,
     );
+    const mapping = pathHandleLine(
+      targets,
+      h => getMetadataByHandle(h) != null,
+    );
     if (compare === 'growth') {
       return toolResult(
         growthReport(targets, valuesAt, growthAt, notesAt.flat(), {
+          mapping,
           files,
           runDir: run_dir,
           limit,
@@ -753,6 +828,7 @@ async function runEvalAcross({
       '',
       `Order: ${targets.map(t => t.label.replace(/ — .*$/, '')).join(' → ')}${failures > 0 ? ` · ${failures} rung(s) reported an error` : ''}`,
       '',
+      ...(mapping != null ? [mapping, ''] : []),
       ...(targets.length < 2
         ? [
             '_Only one snapshot targeted — this tool exists for the comparison; pass a second path or rung, or load one with `keep_previous: true`._',
@@ -859,6 +935,7 @@ function growthReport(
     limit: number;
     failures: number;
     annotator?: FamilyAnnotator | null;
+    mapping?: string | null;
   },
 ): string {
   const labelOf = (t: Target) => t.label.replace(/ — .*$/, '');
@@ -881,6 +958,7 @@ function growthReport(
     '',
     `Order: ${targets.map(labelOf).join(' → ')}${opts.failures > 0 ? ` · ${opts.failures} rung(s) reported an error` : ''}`,
     '',
+    ...(opts.mapping != null ? [opts.mapping, ''] : []),
   ];
   const tail = [
     ...(notes.length > 0 || problems.length > 0

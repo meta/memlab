@@ -711,6 +711,13 @@ function gunzipToFile(src: string, dest: string): void {
   }
 }
 
+/** The rung a `<rung>.heapsnapshot.gz` path names, or null for any other path. */
+function gzSpellingOf(asLocal: string): string | null {
+  if (!/\.gz$/i.test(asLocal)) return null;
+  const plain = asLocal.slice(0, -3);
+  return SNAPSHOT_SUFFIX.test(plain) && fs.existsSync(asLocal) ? plain : null;
+}
+
 export function resolveSnapshotPath(filePath: string): {
   localPath: string;
   fetchedFrom: string | null;
@@ -727,8 +734,13 @@ export function resolveSnapshotPath(filePath: string): {
   if (isCheckpointRef(filePath)) {
     filePath = resolveCheckpointRef(filePath).path;
   }
+  // `<rung>.heapsnapshot.gz` names the rung `<rung>.heapsnapshot`: served
+  // below from the plain file, else decompressed, so both spellings resolve
+  // to one local file (and one resident graph). The archive itself is not a
+  // heap snapshot the parser can read.
+  const asLocal =
+    gzSpellingOf(path.resolve(filePath)) ?? path.resolve(filePath);
   // Already a local file? Use it directly.
-  const asLocal = path.resolve(filePath);
   if (!filePath.startsWith('manifold://') && fs.existsSync(asLocal)) {
     return {localPath: asLocal, fetchedFrom: null, sidecarBase: asLocal};
   }

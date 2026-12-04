@@ -76,8 +76,19 @@ export interface SnapshotMetadata {
    * {@link getSnapshot}.
    */
   light: boolean;
-  /** The file's size and mtime when it was parsed, to spot a rewritten rung. */
-  fileStat?: {size: number; mtimeMs: number} | null;
+  /**
+   * The file's size and mtime when it was parsed, to spot a rewritten rung,
+   * and its device and inode, to know the file under another name.
+   */
+  fileStat?: FileStat | null;
+}
+
+/** What identifies a parsed file on disk (`statOrNull`). */
+export interface FileStat {
+  size: number;
+  mtimeMs: number;
+  dev?: number;
+  ino?: number;
 }
 
 interface LoadedSnapshot {
@@ -651,28 +662,48 @@ function isUnchangedOnDisk(m: SnapshotMetadata): boolean {
 }
 
 function* residentsByPath(filePath: string): Generator<SnapshotMetadata> {
+  const seen = new Set<string>();
   for (const {metadata} of loaded.values()) {
-    if (metadata.filePath === filePath) yield metadata;
+    if (metadata.filePath === filePath) {
+      seen.add(metadata.handle);
+      yield metadata;
+    }
   }
   // The same file through a relative path or a symlink.
   const real = realPathOrNull(filePath);
   if (real == null) return;
   for (const {metadata} of loaded.values()) {
     if (
-      metadata.filePath !== filePath &&
+      !seen.has(metadata.handle) &&
       realPathOrNull(metadata.filePath) === real
+    ) {
+      seen.add(metadata.handle);
+      yield metadata;
+    }
+  }
+  // The same file under another name: a hard link, or a round directory
+  // moved or mounted elsewhere since the rung was parsed. Only while its
+  // size and mtime are still the parsed ones.
+  const now = statOrNull(filePath);
+  if (now?.ino == null || now.ino === 0) return;
+  for (const {metadata} of loaded.values()) {
+    const was = metadata.fileStat;
+    if (
+      !seen.has(metadata.handle) &&
+      was?.ino === now.ino &&
+      was.dev === now.dev &&
+      was.size === now.size &&
+      was.mtimeMs === now.mtimeMs
     ) {
       yield metadata;
     }
   }
 }
 
-export function statOrNull(
-  filePath: string,
-): {size: number; mtimeMs: number} | null {
+export function statOrNull(filePath: string): FileStat | null {
   try {
     const st = fs.statSync(filePath);
-    return {size: st.size, mtimeMs: st.mtimeMs};
+    return {size: st.size, mtimeMs: st.mtimeMs, dev: st.dev, ino: st.ino};
   } catch {
     return null;
   }
