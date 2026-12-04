@@ -207,6 +207,12 @@ export function registerCounterevidence(server: McpServer): void {
           '',
           '_Reasons a leak claim on this population would be wrong, strongest first. A strong reason overturns the claim unless the report names evidence against it._',
         ];
+        // The exact match did not grow: the growing rows that contain the
+        // key are listed too, so a flat class does not read as the answer.
+        const widened = gate.lines.find(l =>
+          l.includes('The exact match for the key did not grow'),
+        );
+        if (widened != null) lines.push('', widened);
         for (const r of gate.rows) lines.push('', ...rowSection(r));
         // A key that matched a class exactly may not be the population meant.
         const also = gate.lines.find(l => l.startsWith('_Also containing'));

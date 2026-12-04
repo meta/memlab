@@ -403,6 +403,11 @@ export async function evidenceGate(p: GateParams): Promise<{
     ...(settleSkippedNote(t) != null ? [settleSkippedNote(t) as string] : []),
     ...(t.missingNote != null ? [t.missingNote] : []),
     ...notes,
+    ...((t.widened ?? []).length > 0
+      ? [
+          `> ⚠️ The exact match for the key did not grow; the growing population(s) that contain it are gated beside it: ${(t.widened ?? []).map(w => `\`${clampLabel(w, 90)}\``).join(', ')}. Pass \`population: "<kind>:<key>"\` to gate one.`,
+        ]
+      : []),
   ];
   if (t.rows.length > 1) {
     lines.push(
@@ -450,7 +455,7 @@ export function gateParamsShape() {
       .string()
       .optional()
       .describe(
-        'Leak gate: the population to gate, as memlab_verdict_table prints its Key (exact match first, else a case-blind substring). Any growth, not only the top rows.',
+        'Leak gate: the population to gate, as memlab_verdict_table prints its Key (exact match first, else a case-blind substring; an exact match that did not grow is gated beside the growing populations that contain the key). Any growth, not only the top rows.',
       ),
     kind: z
       .enum(KINDS)

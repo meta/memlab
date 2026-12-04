@@ -57,6 +57,14 @@ class LeakItemFixture {}
 class StepItemFixture {}
 class TracedItemFixture {}
 class TransientItemFixture {}
+// One instance at every rung, holding a Map that grows: a key naming the
+// class exactly also names the growing collection.
+class FlatHolderFixture {
+  constructor() {
+    this.items = new Map();
+  }
+}
+const flatHolder = new FlatHolderFixture();
 
 const leaks = [];
 const steps = [];
@@ -76,6 +84,7 @@ globalThis.__verdictFixture = {
   leakMap,
   listeners,
   chainRoot,
+  flatHolder,
 };
 globalThis.__verdictChain = () => chain;
 
@@ -83,6 +92,7 @@ function grow(i) {
   for (let k = 0; k < 40; k++) leaks.push(new LeakItemFixture());
   for (let k = 0; k < 25; k++) traced.push(new TracedItemFixture());
   for (let k = 0; k < 30; k++) leakMap.set(`key-${i}-${k}`, {i, k});
+  for (let k = 0; k < 12; k++) flatHolder.items.set(`flat-${i}-${k}`, {i, k});
   for (let k = 0; k < 15; k++) {
     listeners.push({callback: onFixtureEvent, context: {i, k}});
   }
@@ -337,6 +347,27 @@ test('validate_finding names rows that only contain an exact key', async () => {
   assert.doesNotMatch(t, /Also containing the key/);
   const loose = await gate({key: 'ItemFixture'});
   assert.ok(loose.out.structuredContent.rows.length >= 4, loose.text);
+});
+
+test('a flat exact match also gates the growing rows containing the key', async () => {
+  const {out, text: t} = await gate({key: 'FlatHolderFixture'});
+  assert.match(t, /The exact match for the key did not grow/, t);
+  const rows = out.structuredContent.rows;
+  assert.ok(
+    rows.some(r => r.kind === 'class' && r.shape === 'flat'),
+    t,
+  );
+  assert.ok(
+    rows.some(
+      r => r.kind === 'collection' && /FlatHolderFixture\.items/.test(r.key),
+    ),
+    t,
+  );
+  // Never the flat class's FAIL alone.
+  assert.notEqual(out.structuredContent.verdict, 'FAIL');
+  // A growing exact match is gated alone, as before.
+  const grow = await gate({key: 'LeakItemFixture'});
+  assert.doesNotMatch(grow.text, /did not grow/);
 });
 
 test('a substring key that matches several populations is AMBIGUOUS, not a PASS', async () => {

@@ -93,7 +93,11 @@ a population saved with `save_as` (see
 check with its reading and either PASS or the class to report the population
 as. A key that matches several populations (as a substring, or one name in
 two kinds) is not a PASS: when any of them passes, the verdict is AMBIGUOUS
-until `population: "<kind>:<key>"` names one. One class split by node type
+until `population: "<kind>:<key>"` names one. When the exact match did not
+grow (a class with one instance) and populations containing the key did,
+those growing ones (up to 5) are gated beside it, so the answer is AMBIGUOUS
+or FAIL with every row shown, never the flat match's FAIL alone;
+`memlab_counterevidence` lists them the same way. One class split by node type
 is one population and PASSes when any of its rows does. Write "production leak" or "unbounded" only for a PASS; in a draft,
 `not_problem: FAIL <class>: <reason>` closes the lead for
 `memlab_coverage_check`.

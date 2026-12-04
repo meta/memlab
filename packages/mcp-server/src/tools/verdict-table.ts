@@ -148,6 +148,9 @@ export interface Candidate {
   exampleId: number | null;
 }
 
+/** Growing rows containing a key gated beside its flat exact match. */
+const MAX_WIDENED = 5;
+
 /** Rows per kind added beyond the top `top` when their Shape could pass. */
 export function wideExtra(top: number): number {
   return Math.max(5, Math.ceil(top / 2));
@@ -750,6 +753,11 @@ export interface VerdictTableResult {
   alsoMatching: string[];
   /** With a key: the rows match it exactly (not as a substring). */
   exactMatch?: boolean;
+  /**
+   * With a key whose exact match did not grow: the growing rows containing
+   * it, gated beside it (`kind:label`).
+   */
+  widened?: string[];
   /** Driven rung file names, oldest first. */
   labels: string[];
   settleLabel: string | null;
@@ -866,7 +874,8 @@ export async function computeVerdictTable(
   // With an exact match, the rows that only contain the key are named, not
   // gated: `FontLoader` the class is not the pending chain its module owns.
   let alsoMatching: string[] = [];
-  const exactMatch = select != null && cands.length > 0;
+  let exactMatch = select != null && cands.length > 0;
+  let widened: string[] = [];
   if (select != null) {
     const loose = candidatesOf(
       censuses,
@@ -880,6 +889,22 @@ export async function computeVerdictTable(
       // Growing rows first, then a named population before a class.
       const grew = (c: Candidate) =>
         c.driven[c.driven.length - 1] - c.driven[0];
+      // An exact match that did not grow is rarely what a key that also
+      // names a growing population meant: `FontLoader` the flat class
+      // FAILed "flat" while the growing chain its module owns passed. Gate
+      // the growing ones too, so the answer is AMBIGUOUS, not a FAIL.
+      if (cands.every(c => grew(c) <= 0)) {
+        const growing = loose
+          .filter(c => !exact.has(`${c.kind}\0${c.key}`) && grew(c) > 0)
+          .sort((a, b) => grew(b) - grew(a))
+          .slice(0, MAX_WIDENED);
+        if (growing.length > 0) {
+          widened = growing.map(c => `${c.kind}:${c.label}`);
+          for (const c of growing) exact.add(`${c.kind}\0${c.key}`);
+          cands = [...cands, ...growing];
+          exactMatch = false;
+        }
+      }
       alsoMatching = loose
         .filter(c => !exact.has(`${c.kind}\0${c.key}`))
         .sort(
@@ -913,6 +938,7 @@ export async function computeVerdictTable(
     rows,
     alsoMatching,
     exactMatch,
+    widened,
     labels: drivenRungs.map(r => r.label.replace(/^.*\//, '')),
     settleLabel: settleRung?.label.replace(/^.*\//, '') ?? null,
     settleNote,
