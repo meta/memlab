@@ -21,7 +21,7 @@
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {IHeapSnapshot} from '@memlab/core';
 import {z} from 'zod';
-import {cachedDevReach} from './dev-artifacts.js';
+import {cachedDevCutGraph} from './dev-artifacts.js';
 import {normalizeClassName} from '../snapshot-index.js';
 import {isEngineClass} from '../artifact-classes.js';
 import {
@@ -38,16 +38,17 @@ import {
   toolResult,
 } from '../utils.js';
 
-interface ClassTotals {
+export interface ClassTotals {
   all: Map<string, [number, number]>;
   prod: Map<string, [number, number]>;
   allBytes: number;
   prodBytes: number;
 }
 
-function census(snap: IHeapSnapshot): ClassTotals {
-  // The shared cut graph, so this table and `isArtifact` agree per node.
-  const {reached} = cachedDevReach(snap);
+export function census(snap: IHeapSnapshot): ClassTotals {
+  // The shared cut graph, so this table, `isArtifact` and every printed
+  // DEV-ONLY label agree per node.
+  const {reached} = cachedDevCutGraph(snap);
   const all = new Map<string, [number, number]>();
   const prod = new Map<string, [number, number]>();
   let allBytes = 0;
@@ -66,7 +67,7 @@ function census(snap: IHeapSnapshot): ClassTotals {
     const key = `${node.type}::${normalizeClassName(node.name)}`;
     allBytes += node.self_size;
     bump(all, key, node.self_size);
-    if (reached == null || reached[node.nodeIndex]) {
+    if (reached[node.nodeIndex]) {
       prodBytes += node.self_size;
       bump(prod, key, node.self_size);
     }

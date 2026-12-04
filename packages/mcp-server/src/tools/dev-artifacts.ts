@@ -588,13 +588,22 @@ export function cachedDevReach(
   return out;
 }
 
-// Production paths printed by any tool come from the same graph as the
-// dev-only labels.
-setDevCutGraphProvider(snapshot => {
+/**
+ * The cut graph of `snapshot`, built on first use even without a dev signal:
+ * a `_debugOwner` or hook-guard edge is cut whether or not the snapshot has a
+ * dev root, so a per-node production count must read this, not
+ * `cachedDevReach().reached` (null there means "no dev root", not "nothing
+ * is dev-only").
+ */
+export function cachedDevCutGraph(snapshot: IHeapSnapshot): DevCutGraph {
   const reach = cachedDevReach(snapshot);
   reach.graph ??= buildDevCutGraph(snapshot, reach.devRoots);
   return reach.graph;
-});
+}
+
+// Production paths printed by any tool come from the same graph as the
+// dev-only labels.
+setDevCutGraphProvider(cachedDevCutGraph);
 
 /**
  * Reachability from GC roots on the dev-CUT graph (`buildDevCutGraph`).

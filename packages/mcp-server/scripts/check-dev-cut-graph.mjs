@@ -49,6 +49,8 @@ const {
   shortestPathAvoidingDevEdges,
 } = await load('dev-edges.js');
 const {artifactFamilyOf} = await load('heap-budget.js');
+const {census} = await load('tools/dev-subtracted-delta.js');
+const {devOnlyEvidence} = await load('tools/detached-dom.js');
 const {withSnapshotAt} = await load('snapshot-borrow.js');
 const {helperHelp, runEval} = await load('tools/eval.js');
 
@@ -344,4 +346,70 @@ test('a WeakMap value is reached only once its key is', () => {
   assert.equal(reached[value.nodeIndex], 1);
   assert.equal(reached[deadValue.nodeIndex], 1, 'weak-only is not dev-only');
   assert.equal(flags[deadValue.nodeIndex] & 1, 1, 'flagged as weak-reached');
+});
+
+test('a detached-DOM group is not a root: a member held only via a dev edge is dev-only', () => {
+  const g = graph();
+  const root = g.node(1, '', 'synthetic');
+  const group = g.node(7, 'Detached DOM tree / 1 entries', 'synthetic');
+  const win = g.node(5, 'Window / https://example.test');
+  const el = g.node(9, 'Object');
+  const div = g.node(11, 'Detached HTMLDivElement', 'native');
+  g.edge(root, group, '1', 'element');
+  g.edge(root, win, '2', 'element');
+  g.edge(group, div, '1', 'element');
+  g.edge(win, el, 'el');
+  g.edge(el, div, '_debugOwner');
+  g.finish();
+  const {reached} = buildDevCutGraph(g.snapshot, {byId: new Map()});
+  assert.equal(reached[group.nodeIndex], 0, 'the group is not a seed');
+  assert.equal(reached[div.nodeIndex], 0, 'held only via _debugOwner');
+  assert.equal(reached[el.nodeIndex], 1);
+});
+
+test('dev_subtracted_delta cuts dev edges on a snapshot with no dev root', () => {
+  const g = graph();
+  const root = g.node(1, '', 'synthetic');
+  const win = g.node(5, 'Window / https://example.test');
+  const app = g.node(7, 'AppHolderFixture');
+  const held = g.node(9, 'HeldByDebugOwnerFixture');
+  g.edge(root, win, '1', 'element');
+  g.edge(win, app, 'app');
+  g.edge(app, held, '_debugOwner');
+  g.finish();
+  assert.equal(cachedDevReach(g.snapshot).reached, null, 'no dev signal');
+  const t = census(g.snapshot);
+  assert.ok(t.all.has('object::HeldByDebugOwnerFixture'));
+  assert.ok(!t.prod.has('object::HeldByDebugOwnerFixture'), 'not production');
+  assert.ok(t.prod.has('object::AppHolderFixture'));
+  assert.equal(devRouteOf(g.snapshot, held).kind, 'dev-only');
+});
+
+test('detached-DOM evidence counts only the pinned production members', () => {
+  const g = graph();
+  const root = g.node(1, '', 'synthetic');
+  const win = g.node(5, 'Window / https://example.test');
+  const prodDiv = g.node(7, 'Detached HTMLDivElement', 'native');
+  const devDiv = g.node(9, 'Detached HTMLDivElement', 'native');
+  const el = g.node(11, 'Object');
+  g.edge(root, win, '1', 'element');
+  g.edge(win, prodDiv, 'kept');
+  g.edge(win, el, 'el');
+  g.edge(el, devDiv, '_debugOwner');
+  g.finish();
+  // 2 dev-only, 1 pinned production and 7 unpinned members.
+  const lines = devOnlyEvidence(g.snapshot, [
+    [
+      'Detached HTMLDivElement',
+      {
+        count: 10,
+        devOnlyCount: 2,
+        prodPinnedCount: 1,
+        devExampleId: devDiv.id,
+        prodExampleId: prodDiv.id,
+      },
+    ],
+  ]).join('\n');
+  assert.match(lines, /\(2\/10 dev-only\)/, lines);
+  assert.match(lines, /The row also holds 1 production-reachable node\(s\)/);
 });

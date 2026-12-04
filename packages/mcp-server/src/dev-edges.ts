@@ -469,6 +469,15 @@ function ephemeronKeyId(edge: IHeapEdge): number | null {
 }
 
 /**
+ * A synthetic detached-DOM group: the browser's listing of detached nodes,
+ * not a root. It holds its members whether or not anything else does, so it
+ * neither seeds the walk nor is walked through.
+ */
+function isDetachedGroup(node: IHeapNode): boolean {
+  return node.type === 'synthetic' && node.name.includes('Detached');
+}
+
+/**
  * Reachability from the GC roots with every dev edge CUT: the question a
  * dev-only label has to answer ("does this exist without the dev build?"),
  * rather than "is the shortest path a dev one?", which on a dev build is true
@@ -479,10 +488,11 @@ function ephemeronKeyId(edge: IHeapEdge): number | null {
  * every `devStepReason` edge (React `_owner`/`_debug*`, Fast Refresh, devtools
  * globals and modules, console handles, and their property-store shadows);
  * the outgoing edges of dev-created sinks (`isDevCutSink`); WeakMap values
- * until their key is reached. Seeded from the synthetic roots, harness
- * pass-throughs and production module scopes. Weak edges are followed last
- * and flagged, so an object only a weak reference reaches is not called
- * dev-only (it is GC-eligible in either build).
+ * until their key is reached; detached-DOM groups. Seeded from the synthetic
+ * roots, harness pass-throughs and production module scopes.
+ * Weak edges are followed last and flagged, so an object only a weak
+ * reference reaches is not called dev-only (it is GC-eligible in either
+ * build).
  */
 export function buildDevCutGraph(
   snapshot: IHeapSnapshot,
@@ -504,6 +514,7 @@ export function buildDevCutGraph(
   };
   snapshot.nodes.forEach(node => {
     if (node.type !== 'synthetic' && node.id > 3) return;
+    if (isDetachedGroup(node)) return;
     if (reached[node.nodeIndex] === 0) {
       reach(node.nodeIndex, node.nodeIndex, 0, node.id);
     }
@@ -525,6 +536,7 @@ export function buildDevCutGraph(
   const visit = (from: IHeapNode, edge: IHeapEdge): void => {
     const to = edge.toNode;
     if (reached[to.nodeIndex] !== 0) return;
+    if (isDetachedGroup(to)) return;
     if (devStepReason(edge, from, devModules) != null) return;
     if (edge.type === 'weak') {
       weak.push(from.nodeIndex, to.nodeIndex);

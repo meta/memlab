@@ -868,13 +868,15 @@ async function doorsInto(seedId: number): Promise<string[]> {
   }
 }
 
-interface GroupStats {
+export interface GroupStats {
   count: number;
   totalRetained: number;
   exampleId: number;
   maxRetainedSize: number;
   // How many nodes in this group are retained ONLY via dev/automation roots.
   devOnlyCount: number;
+  // Pinned members that are not dev-only: the production population.
+  prodPinnedCount: number;
   // One dev-only and one pinned production member, for the evidence lines.
   devExampleId: number | null;
   prodExampleId: number | null;
@@ -908,7 +910,7 @@ const DEV_EVIDENCE_ROWS = 3;
  * fraction in the column means the row is a production population with some
  * dev-held copies; the fraction alone read as "dev-only" and hid real leaks.
  */
-function devOnlyEvidence(
+export function devOnlyEvidence(
   snapshot: IHeapSnapshot,
   sorted: Array<[string, GroupStats]>,
 ): string[] {
@@ -929,7 +931,7 @@ function devOnlyEvidence(
       `- \`${row}\` (${formatNumber(st.devOnlyCount)}/${formatNumber(st.count)} dev-only): ` +
         (devLine ?? `@${st.devExampleId} is dev-only`) +
         (prod?.kind === 'found' && prodNode != null
-          ? ` **The row also holds ${formatNumber(st.count - st.devOnlyCount)} production-reachable node(s)**, so it is a production population: @${prodNode.id} keeps ${formatProductionPath(prod.steps, 10)}`
+          ? ` **The row also holds ${formatNumber(st.prodPinnedCount)} production-reachable node(s)**, so it is a production population: @${prodNode.id} keeps ${formatProductionPath(prod.steps, 10)}`
           : ''),
     );
   }
@@ -1123,9 +1125,11 @@ export function registerDetachedDom(server: McpServer): void {
             totalDetached++;
             totalRetainedAll += node.retainedSize;
             const pinned = isPinned(node);
-            const nodeIsDevOnly = devRoots
-              ? classifyDevOnly(node, devRoots, reached).devOnly
-              : false;
+            // No retainer path at all is GC-eligible, not dev-only.
+            const nodeIsDevOnly =
+              devRoots != null && pinned
+                ? classifyDevOnly(node, devRoots, reached).devOnly
+                : false;
             if (pinned) {
               split.pinnedCount++;
               split.pinnedRetained += node.retainedSize;
@@ -1162,6 +1166,7 @@ export function registerDetachedDom(server: McpServer): void {
                 existing.devOnlyCount++;
                 existing.devExampleId ??= node.id;
               } else if (pinned) {
+                existing.prodPinnedCount++;
                 existing.prodExampleId ??= node.id;
               }
               if (owner) {
@@ -1187,6 +1192,7 @@ export function registerDetachedDom(server: McpServer): void {
                 exampleId: node.id,
                 maxRetainedSize: node.retainedSize,
                 devOnlyCount: nodeIsDevOnly ? 1 : 0,
+                prodPinnedCount: !nodeIsDevOnly && pinned ? 1 : 0,
                 devExampleId: nodeIsDevOnly ? node.id : null,
                 prodExampleId: !nodeIsDevOnly && pinned ? node.id : null,
                 ownerIds: new Set(owner ? [owner.id] : []),
