@@ -14,6 +14,8 @@ import fs from 'fs';
 import path from 'path';
 import {recordLead} from '../lead-registry.js';
 import {shapeCounts, shapeText} from './shape-clusters.js';
+import {type CompactRow, compactTable, rowsFooter} from '../compact-rows.js';
+import {annotatorFor} from '../app-families.js';
 import {z} from 'zod';
 import memlabHeapAnalysis from '@memlab/heap-analysis';
 const {getFullHeapFromFile} = memlabHeapAnalysis;
@@ -313,6 +315,64 @@ export function shapeGrowth(
   return out.sort((x, y) => y.after - y.before - (x.after - x.before));
 }
 
+/** `detail: "rows"`: one row per class and shape that grew. */
+async function diffRowsText(o: {
+  grew: ReadonlyArray<{
+    key: string;
+    name: string;
+    type: string;
+    before_count: number;
+    after_count: number;
+    size_delta: number;
+  }>;
+  shapes: ReadonlyArray<{
+    cls: string;
+    props: string[];
+    before: number;
+    after: number;
+    selfDelta: number;
+  }>;
+  churn: readonly ClassChurn[] | null;
+  after: IHeapSnapshot;
+  head: string[];
+  total: number;
+}): Promise<string> {
+  const annotator = await annotatorFor({snapshot: o.after});
+  const churnOf = new Map((o.churn ?? []).map(c => [c.key, c]));
+  const signed = (n: number) =>
+    `${n >= 0 ? '+' : '−'}${formatBytes(Math.abs(n))}`;
+  const rows: CompactRow[] = [
+    ...o.grew.map(d => {
+      const c = churnOf.get(d.key);
+      return {
+        kind: 'class',
+        key: d.name,
+        perRung:
+          `${formatNumber(d.before_count)} → ${formatNumber(d.after_count)}` +
+          (c != null
+            ? ` (+${formatNumber(c.added)} new, −${formatNumber(c.deleted)} deleted)`
+            : ''),
+        bytes: signed(d.size_delta),
+        family: annotator?.note(d.name) ?? null,
+      };
+    }),
+    ...o.shapes.map(r => ({
+      kind: 'shape',
+      key: shapeText(r.cls, r.props, 70),
+      perRung: `${formatNumber(r.before)} → ${formatNumber(r.after)}`,
+      bytes: signed(r.selfDelta),
+      family: annotator?.note(r.cls) ?? null,
+    })),
+  ];
+  return [
+    ...o.head,
+    '',
+    rows.length > 0 ? compactTable(rows) : 'No class or shape grew.',
+    '',
+    rowsFooter('memlab_diff_snapshots', rows.length, o.total),
+  ].join('\n');
+}
+
 export function registerDiffSnapshots(server: McpServer): void {
   server.tool(
     'memlab_diff_snapshots',
@@ -382,10 +442,10 @@ export function registerDiffSnapshots(server: McpServer): void {
           'With `detail`: the class to drill into, as shown in the churn table (name, or `type::name` when a name has several types).',
         ),
       detail: z
-        .enum(['added', 'deleted'])
+        .enum(['rows', 'full', 'added', 'deleted'])
         .optional()
         .describe(
-          'With `class_name`: list that class\'s NEW objects (ids in the "after" snapshot) or DELETED objects (ids in the "before" snapshot), largest self size first. Needs id matching.',
+          'With `class_name`: "added" / "deleted" lists that class\'s NEW objects (ids in the "after" snapshot) or DELETED objects (ids in the "before" snapshot), largest self size first (needs id matching). Without it: "rows" prints one row per class and shape that grew (before → after, new / deleted, Δ bytes, known family), the explanations left out; "full" (default) the full report.',
         ),
       offset: z
         .number()
@@ -658,7 +718,10 @@ export function registerDiffSnapshots(server: McpServer): void {
         let churnRows: ClassChurn[] | null = null;
         if (byId) {
           const churn = classChurn(beforeSnapshot, afterSnapshot);
-          if (class_name != null && detail != null) {
+          if (
+            class_name != null &&
+            (detail === 'added' || detail === 'deleted')
+          ) {
             const section = detailSection(
               beforeSnapshot,
               afterSnapshot,
@@ -688,7 +751,7 @@ export function registerDiffSnapshots(server: McpServer): void {
           // The table and the JSON list the same rows.
           churnRows = ranked.slice(0, limit);
           lines.push(...churnSection(ranked, churnRows), '');
-        } else if (detail != null) {
+        } else if (detail === 'added' || detail === 'deleted') {
           lines.push(
             '_`detail` needs id matching, and these captures are not from one isolate (or `identity: "histogram"` was set). Showing the histogram diff only._',
             '',
@@ -771,6 +834,22 @@ export function registerDiffSnapshots(server: McpServer): void {
             '',
           );
         }
+
+        const rowsText =
+          detail === 'rows'
+            ? await diffRowsText({
+                grew: grew.slice(0, limit),
+                shapes: shapeRows.slice(0, limit),
+                churn: churnRows,
+                after: afterSnapshot,
+                head: [
+                  `## Diff: ${beforeResolved.label} → ${afterResolved.label}: rows`,
+                  '',
+                  `Nodes ${formatNumber(totalBeforeNodes)} → ${formatNumber(totalAfterNodes)} · self size ${formatBytes(totalBeforeSize)} → ${formatBytes(totalAfterSize)}${iso != null ? ` · ${iso.sameIsolate ? 'one isolate (ids matched)' : 'not one isolate (ids not matched)'}` : ''}. Two snapshots: no Shape; a ladder tool (memlab_verdict_table) reads the rate.`,
+                ],
+                total: grew.length + shapeRows.length,
+              })
+            : null;
 
         // Shrunk section
         if (shrunk.length > 0) {
@@ -861,7 +940,7 @@ export function registerDiffSnapshots(server: McpServer): void {
           size_delta: d.size_delta,
         });
         return structuredResult(
-          lines.join('\n'),
+          rowsText ?? lines.join('\n'),
           {
             before: beforeResolved.label,
             after: afterResolved.label,

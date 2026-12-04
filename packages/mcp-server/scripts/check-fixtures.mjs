@@ -1620,6 +1620,58 @@ await shapeCheck(
 );
 
 await shapeCheck(
+  'detail rows: one verdict row per finding, smaller than the full report',
+  async () => {
+    const both = async (tool, args) => {
+      const full = await call(tool, args);
+      const rows = await call(tool, {...args, detail: 'rows'});
+      assert(
+        rows.text.length < full.text.length,
+        `${tool}: rows ${rows.text.length} >= full ${full.text.length}`,
+      );
+      assert(
+        new RegExp(
+          `\`detail: "rows"\` leaves out[\\s\\S]*${tool}\\(\\{\\.\\.\\., detail: "full"\\}\\)`,
+        ).test(rows.text),
+        `${tool} footer: ${rows.text.slice(-400)}`,
+      );
+      assert(
+        /^\|Kind\|Key\|/m.test(rows.text),
+        `${tool} table: ${rows.text.slice(0, 600)}`,
+      );
+      return rows.text;
+    };
+    const diff = await both('memlab_diff_snapshots', {
+      before: nodeSnapshot,
+      after: nodeSnapshotLater,
+      set_active: false,
+    });
+    assert(
+      /^\|class\|FixtureMsg\|4 → 10 \(\+6 new/m.test(diff),
+      diff.slice(0, 800),
+    );
+    const coll = await both('memlab_collection_diff', {
+      paths: [nodeSnapshot, nodeSnapshotLater],
+      min_growth: 1,
+    });
+    assert(/leak candidates/.test(coll), coll.slice(0, 600));
+    const quick = await both('memlab_quick_diagnosis', {});
+    assert(/^\|object\|@\d+ /m.test(quick), quick.slice(0, 600));
+    const sweep = await both('memlab_sweep', {});
+    assert(/^\|§1 top retained\|@\d+ /m.test(sweep), sweep.slice(0, 800));
+    // The added drill values still work.
+    const drill = await call('memlab_diff_snapshots', {
+      before: nodeSnapshot,
+      after: nodeSnapshotLater,
+      set_active: false,
+      class_name: 'FixtureMsg',
+      detail: 'added',
+    });
+    assert(!/^\|Kind\|Key\|/m.test(drill.text), drill.text.slice(0, 400));
+  },
+);
+
+await shapeCheck(
   'name width: the session width replaces defaults, a per-call width wins',
   async () => {
     const longName =

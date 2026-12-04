@@ -12,6 +12,7 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {IHeapEdge, IHeapNode, IHeapSnapshot} from '@memlab/core';
 import fs from 'fs';
 import {annotatorFor} from '../app-families.js';
+import {type CompactRow, compactTable, rowsFooter} from '../compact-rows.js';
 import {z} from 'zod';
 import {growthShape, lastDeltaCell} from '../ladder-shape.js';
 import {ScanTimeoutError} from '../analysis-budget.js';
@@ -114,6 +115,10 @@ const capsFor = (detail: 'leads' | 'full'): Caps =>
 export interface Lead {
   label: string;
   bytes: number;
+  /** For `detail: "rows"`: growth readings, as printed. */
+  perRung?: string;
+  shape?: string;
+  lastDelta?: string;
   /** The section that found it. */
   section: number;
   ids?: number[];
@@ -619,13 +624,16 @@ async function ladder(
   for (const r of rows.slice(0, caps.growth)) {
     const last = r.retained.length - 1;
     const delta = r.retained[last] - r.retained[0];
+    const shape = growthShape(r.edges);
     leads.push({
       label: r.holder,
       bytes: delta,
       ids: [r.id],
       section: SEC.growth,
+      perRung: `edges ${r.edges.map(formatNumber).join(' → ')}`,
+      shape: shape.shape,
+      lastDelta: lastDeltaCell(shape),
     });
-    const shape = growthShape(r.edges);
     growth.push(
       `- @${r.id} ${clip(r.name, 30)} ${tick(r.holder)} edges ${r.edges.map(formatNumber).join('→')} (shape \`${shape.shape}\`, last-interval Δ ${lastDeltaCell(shape)}), ` +
         `retained ${r.retained.map(formatBytes).join('→')} (+${formatBytes(delta)})` +
@@ -762,6 +770,47 @@ function fileMB(filePath: string | undefined): number {
   }
 }
 
+const SECTION_NAMES: Record<number, string> = {
+  [SEC.top]: 'top retained',
+  [SEC.dead]: 'dead collection',
+  [SEC.strings]: 'string family',
+  [SEC.buffers]: 'framework buffer',
+  [SEC.diag]: 'diagnostic buffer',
+  [SEC.finished]: 'finished state',
+  [SEC.stale]: 'React state',
+  [SEC.lists]: 'React list',
+  [SEC.classes]: 'class',
+  [SEC.async]: 'async',
+  [SEC.growth]: 'growth',
+};
+
+/** `detail: "rows"`: one row per lead, in section order. */
+async function sweepRowsText(
+  s: IHeapSnapshot,
+  leads: readonly Lead[],
+): Promise<string> {
+  const annotator = await annotatorFor({snapshot: s});
+  const ordered = [...leads].sort(
+    (a, b) => a.section - b.section || b.bytes - a.bytes,
+  );
+  const rows: CompactRow[] = ordered.map(l => ({
+    kind: `§${l.section} ${SECTION_NAMES[l.section] ?? ''}`.trim(),
+    key: `${l.ids != null && l.ids.length > 0 ? `@${l.ids[0]} ` : ''}${l.label}`,
+    perRung: l.perRung,
+    shape: l.shape,
+    lastDelta: l.lastDelta,
+    bytes: l.bytes !== 0 ? formatBytes(Math.abs(l.bytes)) : undefined,
+    family: annotator?.note(l.label) ?? null,
+  }));
+  return [
+    '_Leads, not verdicts: one snapshot shows sizes, not rates; only a `linear` growth row with a non-zero last-interval Δ that survives settle is a leak candidate._',
+    '',
+    rows.length > 0 ? compactTable(rows) : 'No leads.',
+    '',
+    rowsFooter('memlab_sweep', rows.length),
+  ].join('\n');
+}
+
 export function registerSweep(server: McpServer): void {
   server.tool(
     'memlab_sweep',
@@ -775,11 +824,11 @@ export function registerSweep(server: McpServer): void {
           'Snapshot paths, OLDEST FIRST. Sections 1-10 run on the LAST one, which becomes the active snapshot (so its @ids can be drilled); with 2 or more, section 11 compares them. Without it, the active snapshot is swept, and section 11 uses the other resident snapshots, in load order.',
         ),
       detail: z
-        .enum(['leads', 'full'])
+        .enum(['rows', 'leads', 'full'])
         .optional()
         .default('leads')
         .describe(
-          '"leads" (default, about 15 KB) or "full" (larger caps, about 34 KB).',
+          '"leads" (default, about 15 KB), "full" (larger caps, about 34 KB), or "rows": the same sections run, and the reply is one row per lead (section, key, @id, bytes, Shape and last-interval Δ for growth, known family) plus the residual call, without the section prose and tables (the class and shape tables of section 9 are in "leads" only).',
         ),
       timeout_ms: z
         .number()
@@ -790,7 +839,7 @@ export function registerSweep(server: McpServer): void {
     },
     async ({paths, detail, timeout_ms}) => {
       try {
-        const caps = capsFor(detail);
+        const caps = capsFor(detail === 'full' ? 'full' : 'leads');
         const t0 = Date.now();
         const times: string[] = [];
         let rungs: Rung[] = [];
@@ -917,6 +966,21 @@ export function registerSweep(server: McpServer): void {
             '```',
             'Drop the labels that turn out to be expected, add what you explain, and call again.',
             '',
+          );
+        }
+        if (detail === 'rows') {
+          times.push(`total ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+          return toolResult(
+            [
+              lines[0],
+              '',
+              ...notes,
+              await sweepRowsText(s, leads),
+              '',
+              ...tail,
+              `**Timings:** ${times.join(' · ')}`,
+            ].join('\n'),
+            header,
           );
         }
         // The budget cuts the sections, never the residual call.

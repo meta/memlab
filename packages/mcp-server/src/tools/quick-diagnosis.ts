@@ -12,6 +12,13 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {IHeapNode, HeapNodeIdSet} from '@memlab/core';
 import memlabCore from '@memlab/core';
 const {utils, NumericSet} = memlabCore;
+import {
+  type CompactRow,
+  compactTable,
+  detailParam,
+  rowsFooter,
+} from '../compact-rows.js';
+import {annotatorFor} from '../app-families.js';
 import {z} from 'zod';
 import {
   getSnapshot,
@@ -61,6 +68,7 @@ export function registerQuickDiagnosis(server: McpServer): void {
         .optional()
         .default(5)
         .describe('Number of top duplicated strings (default 5)'),
+      detail: detailParam(),
       exact_retained_size: z
         .boolean()
         .optional()
@@ -69,7 +77,13 @@ export function registerQuickDiagnosis(server: McpServer): void {
           'Compute EXACT dominator-deduped retained size for the class histogram via aggregateDominatorMetrics. DEFAULT false: the class histogram shows a retained-size range (lower = self size, upper = Σ raw retained) computed in the O(N) pass. Set true ONLY on explicit user request — the exact walk can be very slow or time out on huge heaps.',
         ),
     },
-    async ({top_objects, top_classes, top_strings, exact_retained_size}) => {
+    async ({
+      top_objects,
+      top_classes,
+      top_strings,
+      exact_retained_size,
+      detail,
+    }) => {
       try {
         const snapshot = getSnapshot();
         const meta = getSnapshotMetadata();
@@ -356,6 +370,48 @@ export function registerQuickDiagnosis(server: McpServer): void {
           );
         }
 
+        if (detail === 'rows') {
+          const annotator = await annotatorFor({snapshot});
+          const compact: CompactRow[] = [
+            ...largest.map(n => ({
+              kind: 'object',
+              key: `@${n.id} ${truncateNodeName(n.name, n.type, n.self_size, 50)}`,
+              bytes: formatBytes(n.retainedSize),
+              owner: heldByLabel(n, 60),
+              family: annotator?.note(n.name) ?? null,
+            })),
+            ...classSorted.map(v => ({
+              kind: 'class',
+              key: splitClassKey(v.key).name,
+              perRung: `${formatNumber(v.count)} instances`,
+              bytes: exact_retained_size
+                ? formatBytes(v.exact ?? 0)
+                : `≤ ${formatBytes(v.raw_retained)}`,
+              family: annotator?.note(splitClassKey(v.key).name) ?? null,
+            })),
+            ...duplicated.map(([value, stats]) => ({
+              kind: 'string',
+              key: value.length > 50 ? value.slice(0, 50) + '…' : value,
+              perRung: `${formatNumber(stats.count)} copies`,
+              bytes: formatBytes(stats.total_size),
+            })),
+          ];
+          return toolResult(
+            withAnonymizedBanner(
+              snapshot,
+              [
+                lines[0],
+                lines[2],
+                '',
+                '_One snapshot: sizes now, not rates. Retained of a class is an upper bound._',
+                '',
+                compactTable(compact),
+                '',
+                rowsFooter('memlab_quick_diagnosis', compact.length),
+              ].join('\n'),
+            ),
+          );
+        }
         lines.push(...nodeServerFlagLines(snapshot, env));
         if (!suggestionsSuppressed('memlab_quick_diagnosis')) {
           lines.push(

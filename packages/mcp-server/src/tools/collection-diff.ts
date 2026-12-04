@@ -17,6 +17,7 @@ import {
   knownFamiliesLine,
   withKnownColumn,
 } from '../app-families.js';
+import {compactTable, detailParam, rowsFooter} from '../compact-rows.js';
 import {z} from 'zod';
 import {
   enumerateMapEntries,
@@ -796,6 +797,45 @@ function signedBytes(v: number): string {
   return `${v < 0 ? '-' : '+'}${formatBytes(Math.abs(v))}`;
 }
 
+/** `detail: "rows"`: one verdict row per collection that grew. */
+function collectionRowsText(
+  shown: ReadonlyArray<{
+    locator: string;
+    moduleLabel?: string | null;
+    sig: string;
+    kind: string;
+    series: number[];
+    bytesDelta: number;
+    shape: GrowthShapeResult;
+  }>,
+  labels: readonly string[],
+  hasSettle: boolean,
+  notes: ReadonlyArray<string | null>,
+  total: number,
+): string {
+  const candidates = shown.filter(r => r.shape.leakCandidate).length;
+  return [
+    `## Collection diff across ${labels.length} rung(s): rows`,
+    '',
+    `${formatNumber(candidates)} of ${formatNumber(shown.length)} shown are \`linear\` leak candidates${hasSettle ? '' : ' (no settle rung: survival unknown)'}. Gate one with \`memlab_validate_finding({population: "collection:<Key>", paths | run_dir})\`.`,
+    '',
+    compactTable(
+      shown.map((r, i) => ({
+        kind: r.kind,
+        key: r.locator,
+        perRung: r.series.map(v => formatNumber(v)).join(' → '),
+        shape: shapeCell(r.shape, hasSettle),
+        lastDelta: lastDeltaCell(r.shape),
+        bytes: signedBytes(r.bytesDelta),
+        family: notes[i],
+        owner: r.moduleLabel ?? undefined,
+      })),
+    ),
+    '',
+    rowsFooter('memlab_collection_diff', shown.length, total),
+  ].join('\n');
+}
+
 export function registerCollectionDiff(server: McpServer): void {
   server.tool(
     'memlab_collection_diff',
@@ -877,6 +917,7 @@ export function registerCollectionDiff(server: McpServer): void {
         .describe(
           'include_objects: retained growth in KB that qualifies (default 50).',
         ),
+      detail: detailParam(),
       timeout_ms: z
         .number()
         .optional()
@@ -905,6 +946,7 @@ export function registerCollectionDiff(server: McpServer): void {
       object_min_edge_growth,
       object_min_retained_kb,
       timeout_ms,
+      detail,
       key_profile,
     }) => {
       // The rung being read, for a scan that runs out of budget.
@@ -1101,6 +1143,12 @@ export function registerCollectionDiff(server: McpServer): void {
         const notes = shown.map(
           r => annotator?.note(r.locator, r.moduleLabel, r.sig) ?? null,
         );
+        if (detail === 'rows') {
+          return toolResult(
+            collectionRowsText(shown, labels, hasSettle, notes, rows.length),
+            pathsHeader(labels),
+          );
+        }
         const baseTable = shown.map(r => [
           r.moduleLabel != null
             ? `${clip(r.moduleLabel)} (\`${clip(r.locator)}\`)`

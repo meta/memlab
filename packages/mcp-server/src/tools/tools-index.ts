@@ -73,7 +73,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_sweep',
-        'Every first-pass lead in ONE call after loading: top retained with holder, dead collections, string families, flagged framework buffers, diagnostic buffers, finished state still holding buffers, React state holding dead UI, React list composition, largest class by holder, shape clusters by what cutting every instance frees, async/Node flags, ladder growth with 2+ snapshots, and a ready-to-paste memlab_residual call.',
+        'Every first-pass lead in ONE call after loading: top retained with holder, dead collections, string families, flagged framework buffers, diagnostic buffers, finished state still holding buffers, React state holding dead UI, React list composition, largest class by holder, shape clusters by what cutting every instance frees, async/Node flags, ladder growth with 2+ snapshots, and a ready-to-paste memlab_residual call. `detail: "rows"` prints one verdict row per finding, without the prose.',
       ],
       [
         'memlab_app_heap',
@@ -133,7 +133,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_quick_diagnosis',
-        'One call for summary + biggest objects + class histogram + duplicated strings + string families (≥1 MB).',
+        'One call for summary + biggest objects + class histogram + duplicated strings + string families (≥1 MB). `detail: "rows"` prints one verdict row per finding, without the prose.',
       ],
       [
         'memlab_snapshot_summary',
@@ -384,7 +384,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_diff_snapshots',
-        'Per-class deltas between two snapshots, plus the shapes (constructor + property set) that grew most by count. For two captures of one tab session (same V8 isolate, detected automatically) it also matches objects by id: per class, how many are new and still alive, how many were freed, and their bytes, so churn no longer reads as zero. `class_name` + `detail` ("added" or "deleted") lists those objects, paged.',
+        'Per-class deltas between two snapshots, plus the shapes (constructor + property set) that grew most by count. For two captures of one tab session (same V8 isolate, detected automatically) it also matches objects by id: per class, how many are new and still alive, how many were freed, and their bytes, so churn no longer reads as zero. `class_name` + `detail` ("added" or "deleted") lists those objects, paged. `detail: "rows"` prints one verdict row per finding, without the prose.',
       ],
       [
         'memlab_hypothesis',
@@ -612,7 +612,7 @@ const GROUPS: Group[] = [
     tools: [
       [
         'memlab_collection_diff',
-        'WHICH collections grew across a ladder, without being told their names — censuses every Map/Set/Array and keys each by a stable `<Owner>.<property>` signature. Flags rows keyed by per-request values (URLs with a query, ids, timestamps, counters) and append logs of timestamped records.',
+        'WHICH collections grew across a ladder, without being told their names — censuses every Map/Set/Array and keys each by a stable `<Owner>.<property>` signature. Flags rows keyed by per-request values (URLs with a query, ids, timestamps, counters) and append logs of timestamped records. `detail: "rows"` prints one verdict row per finding, without the prose.',
       ],
       [
         'memlab_weakref_census',

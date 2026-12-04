@@ -86,6 +86,14 @@ These conventions hold across the tools:
   suggested next steps and the orientation menu, and prints tables without
   alignment padding. On one round this cut the leak report, detached DOM and
   listener reports together from about 15.5 KB to 6.6 KB.
+- **Verdict rows.** `detail: "rows"` on `memlab_sweep`,
+  `memlab_quick_diagnosis`, `memlab_collection_diff` and
+  `memlab_diff_snapshots` prints one row per finding (kind, key, per-rung
+  count, Shape and last-interval Δ on a ladder, bytes, known family, owner) in
+  one unpadded table, without the explanations and next-step calls; the sweep
+  keeps its residual call. The default is still the full report. On a
+  3-million-node ladder this cut the four replies to between 29% and 44% of
+  their full size.
 - **JSON reports.** `memlab_leak_report`, `memlab_detached_dom`,
   `memlab_event_listener_leaks` and `memlab_react_update_queues` take
   `format: "json"`: the report as sections of tables (numeric cells parsed),
