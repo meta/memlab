@@ -81,7 +81,9 @@ rung (each rung then counts how many of those ids it holds), or the name of
 a population saved with `save_as` (see
 [Save a Population Once](#save-a-population-once-use-it-everywhere)). It prints every
 check with its reading and either PASS or the class to report the population
-as. Write "production leak" or "unbounded" only for a PASS; in a draft,
+as. A key that matches several populations (as a substring, or one name in
+two kinds) is not a PASS: when any of them passes, the verdict is AMBIGUOUS
+until `population: "<kind>:<key>"` names one. Write "production leak" or "unbounded" only for a PASS; in a draft,
 `not_problem: FAIL <class>: <reason>` closes the lead for
 `memlab_coverage_check`.
 

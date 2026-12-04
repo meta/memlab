@@ -278,10 +278,16 @@ async function savedPopulationGate(
   };
 }
 
+/**
+ * The leak gate of one population. `pass` only when exactly one population
+ * matched and it passes: a key that matches several (a substring, or one name
+ * in two kinds) cannot PASS, and is `ambiguous` when any of them passes.
+ */
 export async function evidenceGate(p: GateParams): Promise<{
   lines: string[];
   rows: VerdictRow[];
   pass: boolean;
+  ambiguous?: boolean;
 }> {
   const savedName =
     p.population != null ? savedPopulationRef(p.population) : null;
@@ -367,7 +373,10 @@ export async function evidenceGate(p: GateParams): Promise<{
   if (t.rows.length > 1) {
     lines.push(
       '',
-      `${formatNumber(t.rows.length)} populations match${t.rows.length > MAX_GATE_ROWS ? ` (the ${MAX_GATE_ROWS} that grew most shown)` : ''}; each is gated on its own.`,
+      `${formatNumber(t.rows.length)} populations match${t.rows.length > MAX_GATE_ROWS ? ` (the ${MAX_GATE_ROWS} that grew most shown)` : ''}; each is gated on its own.` +
+        (gateOutcome(t.rows, t.exactMatch === true).ambiguous
+          ? ` **Overall: AMBIGUOUS, not a PASS** — ${formatNumber(t.rows.filter(r => r.gate.pass).length)} of them pass, and the key does not say which population is meant. Gate one with \`population: "<kind>:<key>"\` and its full key.`
+          : ''),
     );
   }
   for (const r of rows) lines.push('', ...gateSection(r, hasSettle));
@@ -380,7 +389,23 @@ export async function evidenceGate(p: GateParams): Promise<{
       `_Also containing the key, not gated: ${shown.join(', ')}${t.alsoMatching.length > 5 ? `, … (${formatNumber(t.alsoMatching.length - 5)} more)` : ''}. Pass \`population: "<kind>:<key>"\` with the full key to gate one._`,
     );
   }
-  return {lines, rows, pass: rows.some(r => r.gate.pass)};
+  return {lines, rows, ...gateOutcome(t.rows, t.exactMatch === true)};
+}
+
+/**
+ * The overall verdict of the rows a key matched. One population: its gate.
+ * Several: PASS only when they are one name in one kind (a class split by
+ * node type) and exactly one of them passes; otherwise the key does not say
+ * which population is meant, and any pass makes it `ambiguous`.
+ */
+export function gateOutcome(
+  rows: ReadonlyArray<{kind: string; gate: {pass: boolean}}>,
+  exact: boolean,
+): {pass: boolean; ambiguous: boolean} {
+  const passing = rows.filter(r => r.gate.pass).length;
+  const oneName = exact && new Set(rows.map(r => r.kind)).size === 1;
+  const pass = passing === 1 && (rows.length === 1 || oneName);
+  return {pass, ambiguous: !pass && passing > 0};
 }
 
 /** The leak-gate parameters (population and ladder), shared with memlab_counterevidence. */
@@ -458,7 +483,7 @@ export function gateParamsShape() {
 export function registerValidateFinding(server: McpServer): void {
   server.tool(
     'memlab_validate_finding',
-    'Two checks before a finding is filed. (1) The LEAK GATE on the ladder: pass a population (`key` — a Key from memlab_verdict_table, a class name, a collection label, a pending-chain owner or creator; or `population: "<kind>:<key>"`; or `node_ids` from one rung; or `population: "<saved name>"`, a set saved by `save_as`: a memlab_eval_across one needs no ladder) with its ladder (`run_dir`, or `paths` / `handles` oldest first with the settle rung). It returns PASS only when the last-interval Δ > 0, the population survives settle, its Shape is `linear`, it is production-reachable after the dev cut, no known family says bounded / transient / dev-only, it has no artifact class, (for a class row) it is not an aggregate engine class, and memlab_bound_evidence finds no cleanup timer, cap or LRU shape on its example node (`numbers not captured` does not fail it, but says the capture cannot show a cap). A FAIL lists every failed check and the class to report the population as (one-time, transient, bounded, dev, flat, aggregate, artifact, unknown). Only a PASS may be written up as a "production leak" or "unbounded"; memlab_verdict_table\'s Validate column is the same gate. ' +
+    'Two checks before a finding is filed. (1) The LEAK GATE on the ladder: pass a population (`key` — a Key from memlab_verdict_table, a class name, a collection label, a pending-chain owner or creator; or `population: "<kind>:<key>"`; or `node_ids` from one rung; or `population: "<saved name>"`, a set saved by `save_as`: a memlab_eval_across one needs no ladder) with its ladder (`run_dir`, or `paths` / `handles` oldest first with the settle rung). It returns PASS only when the key names one population (a key that matches several, as a substring or in two kinds, returns AMBIGUOUS when any of them passes, not PASS) and the last-interval Δ > 0, the population survives settle, its Shape is `linear`, it is production-reachable after the dev cut, no known family says bounded / transient / dev-only, it has no artifact class, (for a class row) it is not an aggregate engine class, and memlab_bound_evidence finds no cleanup timer, cap or LRU shape on its example node (`numbers not captured` does not fail it, but says the capture cannot show a cap). A FAIL lists every failed check and the class to report the population as (one-time, transient, bounded, dev, flat, aggregate, artifact, unknown). Only a PASS may be written up as a "production leak" or "unbounded"; memlab_verdict_table\'s Validate column is the same gate. ' +
       '(2) The WRITE-UP check: pass the finding JSON (`finding` or `path`): `claim` ("leak", "fixed" or "not_a_leak") and `checks`, one entry per check with `status` ("measured", "unavailable", "not_applicable" or "blocked"); a measured check gives `evidence` (the tool call, run directory or snapshot) and `result`, any other status gives a `reason`. ' +
       `Every finding declares: ${Object.entries(FINDING_CHECKS)
         .map(([id, what]) => `\`${id}\` (${what})`)
@@ -528,7 +553,7 @@ export function registerValidateFinding(server: McpServer): void {
         }
         if (gate == null) return toolResult(out.join('\n'));
         return structuredResult(out.join('\n'), {
-          verdict: gate.pass ? 'PASS' : 'FAIL',
+          verdict: gate.pass ? 'PASS' : gate.ambiguous ? 'AMBIGUOUS' : 'FAIL',
           rows: gate.rows.map(verdictRowJson),
           ...(problems != null
             ? {finding: problems.length === 0 ? 'VALID' : 'INVALID', problems}

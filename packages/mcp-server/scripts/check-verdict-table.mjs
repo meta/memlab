@@ -315,6 +315,41 @@ test('validate_finding names rows that only contain an exact key', async () => {
   assert.ok(loose.out.structuredContent.rows.length >= 4, loose.text);
 });
 
+test('a substring key that matches several populations is AMBIGUOUS, not a PASS', async () => {
+  const {out, text: t} = await gate({key: 'ItemFixture'});
+  assert.ok(out.structuredContent.rows.length > 1, t);
+  assert.ok(
+    out.structuredContent.rows.some(r => r.validate.verdict === 'PASS'),
+    t,
+  );
+  assert.equal(out.structuredContent.verdict, 'AMBIGUOUS', t);
+  assert.match(t, /\*\*Overall: AMBIGUOUS, not a PASS\*\*/);
+  const one = await gate({population: 'class:LeakItemFixture'});
+  assert.equal(one.out.structuredContent.verdict, 'PASS', one.text);
+  const {gateOutcome} = await import(
+    pathToFileURL(path.join(dist, 'tools', 'validate-finding.js')).href
+  );
+  const row = (kind, pass) => ({kind, gate: {pass}});
+  // One name in two kinds (a class and a collection) is ambiguous.
+  assert.deepEqual(
+    gateOutcome([row('class', false), row('collection', true)], true),
+    {pass: false, ambiguous: true},
+  );
+  // One class split by node type, one of them growing, is that class.
+  assert.deepEqual(
+    gateOutcome([row('class', true), row('class', false)], true),
+    {pass: true, ambiguous: false},
+  );
+  assert.deepEqual(
+    gateOutcome([row('class', true), row('class', false)], false),
+    {pass: false, ambiguous: true},
+  );
+  assert.deepEqual(gateOutcome([row('class', false)], false), {
+    pass: false,
+    ambiguous: false,
+  });
+});
+
 test('validate_finding gates a population that did not grow', async () => {
   const {out, text: t} = await gate({key: 'StepItemFixture'});
   assert.equal(out.structuredContent.rows[0].kind, 'class');

@@ -640,6 +640,8 @@ export interface VerdictTableResult {
   rows: VerdictRow[];
   /** With a key: rows that only contain it (`kind:label`), not gated. */
   alsoMatching: string[];
+  /** With a key: the rows match it exactly (not as a substring). */
+  exactMatch?: boolean;
   /** Driven rung file names, oldest first. */
   labels: string[];
   settleLabel: string | null;
@@ -742,6 +744,7 @@ export async function computeVerdictTable(
   // With an exact match, the rows that only contain the key are named, not
   // gated: `FontLoader` the class is not the pending chain its module owns.
   let alsoMatching: string[] = [];
+  const exactMatch = select != null && cands.length > 0;
   if (select != null) {
     const loose = candidatesOf(
       censuses,
@@ -787,6 +790,7 @@ export async function computeVerdictTable(
   return {
     rows,
     alsoMatching,
+    exactMatch,
     labels: drivenRungs.map(r => r.label.replace(/^.*\//, '')),
     settleLabel: settleRung?.label.replace(/^.*\//, '') ?? null,
     settleNote,
