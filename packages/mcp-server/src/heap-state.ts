@@ -465,6 +465,8 @@ export function resetEmittedNotes(): void {
 interface SavedResult {
   value: unknown;
   handle: string;
+  /** The file the handle was parsed from, when it was resident. */
+  file?: string;
 }
 
 const savedResults = new Map<string, SavedResult>();
@@ -474,7 +476,15 @@ export function setSavedResult(
   value: unknown,
   handle: string,
 ): void {
-  savedResults.set(name, {value, handle});
+  savedResults.set(name, {
+    value,
+    handle,
+    file: loaded.get(handle)?.metadata.filePath,
+  });
+}
+
+export function deleteSavedResult(name: string): boolean {
+  return savedResults.delete(name);
 }
 
 export function getSavedResult(name: string): SavedResult | undefined {

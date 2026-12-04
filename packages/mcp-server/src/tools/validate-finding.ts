@@ -41,7 +41,14 @@ import {
   toolResult,
 } from '../utils.js';
 import {
+  getPopulation,
+  resolveSavedNodeIds,
+  type SavedPopulation,
+  savedPopulationRef,
+} from '../result-handles.js';
+import {
   computeIdsVerdict,
+  computePopulationVerdict,
   computeVerdictTable,
   type VerdictKind,
   type VerdictRow,
@@ -237,11 +244,54 @@ interface GateParams {
   timeout_ms?: number;
 }
 
+/** The gate of a per-rung saved population: its own rungs are the ladder. */
+async function savedPopulationGate(
+  pop: SavedPopulation,
+  p: GateParams,
+): Promise<{lines: string[]; rows: VerdictRow[]; pass: boolean}> {
+  const {row, t} = await computePopulationVerdict(pop, {
+    families: p.families,
+    timeout_ms: p.timeout_ms,
+  });
+  const hasSettle = t.settleLabel != null;
+  const given =
+    (p.run_dir != null && p.run_dir !== '') ||
+    (p.paths ?? []).length + (p.handles ?? []).length > 0;
+  return {
+    lines: [
+      `## Leak gate: saved population \`${pop.name}\``,
+      '',
+      `Ladder: the ${t.labels.length} rungs it was saved on (${t.labels[0]} → ${t.labels[t.labels.length - 1]})${hasSettle ? `, settle \`${t.settleLabel}\`` : `, no settle rung (${t.settleNote ?? 'none saved'})`}.`,
+      `_${GATE_RULE}_`,
+      '_Each rung counts the node ids the saved code returned there; class, owner and bound are read on the last driven rung._',
+      ...(given
+        ? [
+            '_The ladder passed with this call was not read: a per-rung population is gated on the rungs it was saved on._',
+          ]
+        : []),
+      '',
+      ...gateSection(row, hasSettle),
+    ],
+    rows: [row],
+    pass: row.gate.pass,
+  };
+}
+
 async function evidenceGate(p: GateParams): Promise<{
   lines: string[];
   rows: VerdictRow[];
   pass: boolean;
 }> {
+  const savedName =
+    p.population != null ? savedPopulationRef(p.population) : null;
+  const saved = savedName != null ? getPopulation(savedName) : null;
+  if (savedName != null && saved == null) {
+    // `saved:<name>` that is not saved: say what is.
+    resolveSavedNodeIds(savedName, null);
+  }
+  if (saved != null && saved.rungs.length > 1) {
+    return savedPopulationGate(saved, p);
+  }
   if (
     (p.run_dir == null || p.run_dir === '') &&
     (p.paths ?? []).length + (p.handles ?? []).length === 0
@@ -263,10 +313,19 @@ async function evidenceGate(p: GateParams): Promise<{
   let t: VerdictTableResult;
   const notes: string[] = [];
   let title: string;
-  if (p.node_ids != null && p.node_ids.length > 0) {
-    const res = await computeIdsVerdict(input, p.node_ids, p.snapshot ?? null);
+  const one = saved?.rungs[0];
+  const ids = one != null ? one.ids : p.node_ids;
+  if (ids != null && ids.length > 0) {
+    const res = await computeIdsVerdict(
+      input,
+      ids,
+      one != null ? (one.file ?? one.handle) : (p.snapshot ?? null),
+    );
     t = res.t;
-    title = `${formatNumber(p.node_ids.length)} node id(s)`;
+    title =
+      one != null
+        ? `saved population \`${savedName}\` (${formatNumber(ids.length)} node id(s) from \`${one.label}\`)`
+        : `${formatNumber(ids.length)} node id(s)`;
     notes.push(
       '_For node ids, each rung counts how many of these ids exist there with the same class; ids taken from the last rung count up as they were allocated, and settle is how many survived._',
     );
@@ -325,7 +384,7 @@ async function evidenceGate(p: GateParams): Promise<{
 export function registerValidateFinding(server: McpServer): void {
   server.tool(
     'memlab_validate_finding',
-    'Two checks before a finding is filed. (1) The LEAK GATE on the ladder: pass a population (`key` — a Key from memlab_verdict_table, a class name, a collection label, a pending-chain owner or creator; or `population: "<kind>:<key>"`; or `node_ids` from one rung) with its ladder (`run_dir`, or `paths` / `handles` oldest first with the settle rung). It returns PASS only when the last-interval Δ > 0, the population survives settle, its Shape is `linear`, it is production-reachable after the dev cut, no known family says bounded / transient / dev-only, it has no artifact class, (for a class row) it is not an aggregate engine class, and memlab_bound_evidence finds no cleanup timer, cap or LRU shape on its example node (`numbers not captured` does not fail it, but says the capture cannot show a cap). A FAIL lists every failed check and the class to report the population as (one-time, transient, bounded, dev, flat, aggregate, artifact, unknown). Only a PASS may be written up as a "production leak" or "unbounded"; memlab_verdict_table\'s Validate column is the same gate. ' +
+    'Two checks before a finding is filed. (1) The LEAK GATE on the ladder: pass a population (`key` — a Key from memlab_verdict_table, a class name, a collection label, a pending-chain owner or creator; or `population: "<kind>:<key>"`; or `node_ids` from one rung; or `population: "<saved name>"`, a set saved by `save_as`: a memlab_eval_across one needs no ladder) with its ladder (`run_dir`, or `paths` / `handles` oldest first with the settle rung). It returns PASS only when the last-interval Δ > 0, the population survives settle, its Shape is `linear`, it is production-reachable after the dev cut, no known family says bounded / transient / dev-only, it has no artifact class, (for a class row) it is not an aggregate engine class, and memlab_bound_evidence finds no cleanup timer, cap or LRU shape on its example node (`numbers not captured` does not fail it, but says the capture cannot show a cap). A FAIL lists every failed check and the class to report the population as (one-time, transient, bounded, dev, flat, aggregate, artifact, unknown). Only a PASS may be written up as a "production leak" or "unbounded"; memlab_verdict_table\'s Validate column is the same gate. ' +
       '(2) The WRITE-UP check: pass the finding JSON (`finding` or `path`): `claim` ("leak", "fixed" or "not_a_leak") and `checks`, one entry per check with `status` ("measured", "unavailable", "not_applicable" or "blocked"); a measured check gives `evidence` (the tool call, run directory or snapshot) and `result`, any other status gives a `reason`. ' +
       `Every finding declares: ${Object.entries(FINDING_CHECKS)
         .map(([id, what]) => `\`${id}\` (${what})`)
@@ -357,7 +416,7 @@ export function registerValidateFinding(server: McpServer): void {
         .string()
         .optional()
         .describe(
-          'Leak gate: `<kind>:<key>` (e.g. `collection:Logger.logs`), the same as `kind` + `key`.',
+          'Leak gate: `<kind>:<key>` (e.g. `collection:Logger.logs`), the same as `kind` + `key`; or a saved node-id population (`save_as` on memlab_eval / memlab_eval_across) by its name or `saved:<name>`. A per-rung population (memlab_eval_across) is gated on the rungs it was saved on with no ladder; a one-snapshot one counts its ids on the ladder passed, like `node_ids`. A `<kind>:` prefix (class, collection, detached, pending, listener) always reads as a kind.',
         ),
       node_ids: z
         .array(z.number().int())

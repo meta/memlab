@@ -76,8 +76,10 @@ check under `validate`, and the bound evidence under `bound`.
 To gate one population that is not in the table (any growth), pass it to
 `memlab_validate_finding` with the same ladder: `key` (a Key the table
 prints, a class name or collection label; an exact match first, else a
-case-blind substring), `population: "<kind>:<key>"`, or `node_ids` from one
-rung (each rung then counts how many of those ids it holds). It prints every
+case-blind substring), `population: "<kind>:<key>"`, `node_ids` from one
+rung (each rung then counts how many of those ids it holds), or the name of
+a population saved with `save_as` (see
+[Save a Population Once](#save-a-population-once-use-it-everywhere)). It prints every
 check with its reading and either PASS or the class to report the population
 as. Write "production leak" or "unbounded" only for a PASS; in a draft,
 `not_problem: FAIL <class>: <reason>` closes the lead for
@@ -517,6 +519,28 @@ than as another interval, so growth it gives back reads `drains-at-settle`.
 Only `linear` with a non-zero last-interval Δ that survives settle is a leak
 candidate. A key that is missing from a rung counts as 0 there. Keyed by `helpers.stableKey(node)`, it shows which objects
 grew, in one call.
+
+### Save a Population Once, Use It Everywhere
+
+`save_as: "name"` on `memlab_eval_across` saves each rung's `result` as one
+named population when it is a list of node ids (an array or Set of ids or of
+nodes, or `{ids: [...]}`): one id list per rung, with the rung it came from.
+The reply prints the count at each rung, for example
+``**Saved population `drafts`: 40 → 80 → 120 → 120 node id(s)** over 4
+rung(s)``. A rung whose result holds no ids is left out and named.
+
+`memlab_validate_finding({population: "drafts"})` gates the per-rung counts
+on those rungs, with no ladder to pass: a rung named like a settle capture is
+the settle reading, and the class, owner and bound are read on the last
+driven rung. Other tools read one rung of it: pass `population: "drafts"` with
+`snapshot` naming the rung to `memlab_retainer_summary`, `memlab_trace_all`,
+`memlab_what_if` or `memlab_island_doors`. `memlab_eval`'s `save_as` saves a
+one-snapshot population the same way. `saved:<name>` is the same as
+`<name>`; in `memlab_validate_finding`, a `<kind>:` prefix (`class:`,
+`collection:`, `detached:`, `pending:`, `listener:`) always reads as a kind,
+and a bare name that is saved reads as the saved population. Saved
+populations last for the session (until the server restarts), and
+`memlab_server_status` lists them with their counts.
 
 Both eval tools also take:
 

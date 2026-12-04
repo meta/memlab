@@ -12,7 +12,11 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {IHeapEdge, IHeapNode, IHeapSnapshot} from '@memlab/core';
 import memlabCore from '@memlab/core';
 import {z} from 'zod';
-import {fromResultParam, resolveSavedNodeIds} from '../result-handles.js';
+import {
+  fromResultParam,
+  populationParam,
+  resolveSavedNodeIds,
+} from '../result-handles.js';
 import {isContext} from '../context-analysis.js';
 import {getSnapshot, getSnapshotMetadata} from '../heap-state.js';
 import {
@@ -340,6 +344,7 @@ export function registerWhatIf(server: McpServer): void {
           'Explicit node ids to free (from any tool that reports ids).',
         ),
       from_result: fromResultParam(),
+      population: populationParam(),
       typename: z
         .string()
         .optional()
@@ -384,7 +389,8 @@ export function registerWhatIf(server: McpServer): void {
     },
     async ({
       node_ids: listedIds,
-      from_result,
+      from_result: fromResult,
+      population: savedPopulation,
       class_name,
       typename,
       shape,
@@ -395,9 +401,13 @@ export function registerWhatIf(server: McpServer): void {
     }) => {
       try {
         const snapshot = getSnapshot();
-        if (from_result != null && listedIds != null && listedIds.length > 0) {
+        const from_result = fromResult ?? savedPopulation;
+        if (
+          (fromResult != null && savedPopulation != null) ||
+          (from_result != null && listedIds != null && listedIds.length > 0)
+        ) {
           return errorResult(
-            new Error('Pass node_ids or from_result, not both.'),
+            new Error('Pass one of node_ids, from_result or population.'),
           );
         }
         const node_ids =

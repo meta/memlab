@@ -742,11 +742,11 @@ const GROUPS: Group[] = [
     tools: [
       [
         'memlab_eval',
-        'Arbitrary JS over the snapshot, with indexed helpers (`byClass`, `iterByType`, `classCounts`, `entries`, `dominates`, `pathBetween`). `result = helpers.help()` lists every helper with its signature (`helpers.help("name")` for one in full), `helpers.global("name")` reads a page global, `helpers.isArtifact(id)` names the dev/harness/artifact family a node belongs to (null = app), and `mode:"describe_env"` gives the calling convention. This is the escape hatch when no fixed-shape tool matches the question.',
+        'Arbitrary JS over the snapshot, with indexed helpers (`byClass`, `iterByType`, `classCounts`, `entries`, `dominates`, `pathBetween`). `result = helpers.help()` lists every helper with its signature (`helpers.help("name")` for one in full), `helpers.global("name")` reads a page global, `helpers.isArtifact(id)` names the dev/harness/artifact family a node belongs to (null = app), and `mode:"describe_env"` gives the calling convention. `save_as` on a node-id result makes a named population other tools take as `population: "<name>"`. This is the escape hatch when no fixed-shape tool matches the question.',
       ],
       [
         'memlab_eval_across',
-        'The same eval program run against several snapshots at once — resident ones, or files and round rungs it loads one at a time — comparative questions without the switch-and-diff. `format: "table"` prints scalar results as one key × rung table with a Δ column; `compare: "growth"` ranks every key of a `{key: number}` result by its growth across the rungs (Δ, Δ/cycle, last-interval Δ, rate per interval and a Shape: only `linear` that survives settle is a leak candidate), e.g. per object with `helpers.stableKey`. `format: "json"` returns one `{rung: result}` object for results of any shape; `helpers.rung` / `helpers.isSettle` tell the code which rung it is on (`run_dir` + `include_settle` adds the settle rung).',
+        'The same eval program run against several snapshots at once — resident ones, or files and round rungs it loads one at a time — comparative questions without the switch-and-diff. `format: "table"` prints scalar results as one key × rung table with a Δ column; `compare: "growth"` ranks every key of a `{key: number}` result by its growth across the rungs (Δ, Δ/cycle, last-interval Δ, rate per interval and a Shape: only `linear` that survives settle is a leak candidate), e.g. per object with `helpers.stableKey`. `format: "json"` returns one `{rung: result}` object for results of any shape; `helpers.rung` / `helpers.isSettle` tell the code which rung it is on (`run_dir` + `include_settle` adds the settle rung). `save_as` keeps each rung\'s node-id result as one named population for `memlab_validate_finding({population})` and the single-snapshot tools.',
       ],
       [
         'memlab_auto_investigate',
@@ -818,7 +818,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_validate_finding',
-        'Before calling anything a leak: the LEAK GATE on one population (`key`, `population: "<kind>:<key>"` or `node_ids`) of a ladder — PASS only for linear growth with a non-zero last-interval Δ, kept at settle, production-reachable after the dev cut, and no bounded / transient / dev-only family; a FAIL names what to report it as (one-time, transient, bounded, dev, flat, aggregate, artifact, unknown). Also checks a write-up declares every check (reproduced, at rest, production-like, retainer path, per-cycle rate, not a known artifact, the fix verdict for a fix) with evidence or a reason: VALID or INVALID.',
+        'Before calling anything a leak: the LEAK GATE on one population (`key`, `population: "<kind>:<key>"`, `node_ids`, or a population saved by `save_as`) of a ladder — PASS only for linear growth with a non-zero last-interval Δ, kept at settle, production-reachable after the dev cut, and no bounded / transient / dev-only family; a FAIL names what to report it as (one-time, transient, bounded, dev, flat, aggregate, artifact, unknown). Also checks a write-up declares every check (reproduced, at rest, production-like, retainer path, per-cycle rate, not a known artifact, the fix verdict for a fix) with evidence or a reason: VALID or INVALID.',
       ],
       ['memlab_reports', 'Render the findings.'],
       ['memlab_hunt_report', 'Render a leak-hunt run.'],

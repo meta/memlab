@@ -12,7 +12,7 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {IHeapNode, IHeapSnapshot, IHeapEdge} from '@memlab/core';
 import {z} from 'zod';
 import {getSnapshot} from '../heap-state.js';
-import {resolveSavedNodeIds} from '../result-handles.js';
+import {populationParam, resolveSavedNodeIds} from '../result-handles.js';
 import {
   abbreviateBlinkTypeName,
   collapseRepeatedLabels,
@@ -467,6 +467,7 @@ export function registerRetainerSummary(server: McpServer): void {
         .describe(
           'Read the node ids from a result saved by memlab_eval ({save_as} / helpers.save) instead of listing them.',
         ),
+      population: populationParam(),
       node_ids: z
         .array(z.number())
         .optional()
@@ -537,7 +538,8 @@ export function registerRetainerSummary(server: McpServer): void {
       raw,
       framework_filter,
       include_properties,
-      from_result,
+      from_result: fromResult,
+      population: savedPopulation,
       exclude_dev,
     }) => {
       // One switch so every selection path below honours the strategy; three
@@ -563,6 +565,7 @@ export function registerRetainerSummary(server: McpServer): void {
 
         // A saved result stands in for an explicit id list (see
         // result-handles.ts): same code path, ids never printed.
+        const from_result = fromResult ?? savedPopulation;
         const effectiveNodeIds =
           node_ids && node_ids.length > 0
             ? node_ids
@@ -623,7 +626,7 @@ export function registerRetainerSummary(server: McpServer): void {
         } else {
           return errorResult(
             new Error(
-              'Either class_name, name_prefix, shape, node_ids, or from_result must be provided.',
+              'Either class_name, name_prefix, shape, node_ids, from_result or population must be provided.',
             ),
           );
         }

@@ -337,3 +337,84 @@ test('validate_finding still checks a write-up, alone or with the gate', async (
   assert.match(both.text, /## Leak gate[\s\S]*## Finding check/);
   assert.equal(both.out.structuredContent.finding, 'INVALID');
 });
+
+const {registerEvalAcross} = await import(
+  pathToFileURL(path.join(dist, 'tools', 'eval-across.js')).href
+);
+let eShape;
+let evalAcross;
+registerEvalAcross({
+  tool: (...a) => {
+    eShape = a[2];
+    evalAcross = a.at(-1);
+  },
+});
+const idsOf = cls =>
+  `const ids = []; snapshot.nodes.forEach(n => { if (n.type === 'object' && n.name === '${cls}') ids.push(n.id); }); result = {ids, count: ids.length};`;
+const saveAcross = async (name, cls) => {
+  const out = await evalAcross(
+    z
+      .object(eShape)
+      .parse({paths: [...rungs, settle], code: idsOf(cls), save_as: name}),
+    {},
+  );
+  return out.content.map(c => c.text).join('\n');
+};
+
+test('eval_across save_as saves one id list per rung and prints the counts', async () => {
+  const t = await saveAcross('leakItems', 'LeakItemFixture');
+  assert.match(
+    t,
+    /\*\*Saved population `leakItems`: 40 → 80 → 120 → 120 node id\(s\)\*\* over 4 rung\(s\)/,
+    t.slice(-1500),
+  );
+  assert.match(t, /Not saved on `rung_00_c0\.heapsnapshot`/);
+  assert.match(t, /Pass `population: "leakItems"` to memlab_validate_finding/);
+});
+
+test('validate_finding gates a per-rung saved population on its own rungs', async () => {
+  await saveAcross('leakItems2', 'LeakItemFixture');
+  const out = await validate(
+    z.object(vShape).parse({population: 'leakItems2', families}),
+    {},
+  );
+  const t = out.content.map(c => c.text).join('\n');
+  assert.equal(out.isError, undefined, t);
+  assert.match(t, /## Leak gate: saved population `leakItems2`/);
+  const r = out.structuredContent.rows[0];
+  // The rung where the code found no instance has no id list, so it is
+  // not a rung of the population.
+  assert.deepEqual(r.series, [40, 80, 120], t);
+  assert.equal(r.settle, 120);
+  assert.equal(out.structuredContent.verdict, 'PASS', t);
+  const step = await saveAcross('stepItems', 'StepItemFixture');
+  assert.match(step, /200 → 200 → 200 → 200/);
+  const s = await validate(
+    z.object(vShape).parse({population: 'saved:stepItems', families}),
+    {},
+  );
+  assert.equal(s.structuredContent.verdict, 'FAIL');
+  assert.match(s.content[0].text, /report it as (one-time|flat)/);
+});
+
+test('a saved name that is not a node-id list is refused with what is saved', async () => {
+  const out = await evalAcross(
+    z
+      .object(eShape)
+      .parse({paths: rungs.slice(0, 2), code: 'result = 1', save_as: 'notIds'}),
+    {},
+  );
+  assert.match(
+    out.content[0].text,
+    /Not saved as "notIds": no rung's `result` was a list of node ids/,
+  );
+  const v = await validate(
+    z.object(vShape).parse({population: 'saved:notIds'}),
+    {},
+  );
+  assert.equal(v.isError, true);
+  assert.match(
+    v.content[0].text,
+    /No saved result named "notIds"\. Saved: .*leakItems/,
+  );
+});

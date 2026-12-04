@@ -766,6 +766,59 @@ await shapeCheck(
 );
 
 await shapeCheck(
+  'eval save_as is a named population other tools take as population',
+  async () => {
+    const saved = await call('memlab_eval', {
+      code: "result = helpers.byClass('FixtureWidget')",
+      save_as: 'widgetPop',
+    });
+    assert(
+      /\*\*Population `widgetPop`: 3 node id\(s\) on `[^`]+`\*\*/.test(
+        saved.text,
+      ),
+      `save_as reply: ${saved.text.slice(-600)}`,
+    );
+    const summary = await call('memlab_retainer_summary', {
+      population: 'widgetPop',
+    });
+    assert(/FixtureWidget/.test(summary.text), summary.text.slice(0, 400));
+    const traced = await call('memlab_trace_all', {
+      population: 'saved:widgetPop',
+    });
+    assert(
+      /\*\*3 of 3 traced\*\*/.test(traced.text),
+      traced.text.slice(0, 400),
+    );
+    const freed = await call('memlab_what_if', {population: 'widgetPop'});
+    assert(/3/.test(freed.text), freed.text.slice(0, 400));
+    const doors = await call('memlab_island_doors', {
+      population: 'widgetPop',
+      island_mode: 'dominated',
+    });
+    assert(!/No seed nodes found/.test(doors.text), doors.text.slice(0, 400));
+    const status = await call('memlab_server_status');
+    assert(
+      /Saved populations \(`population: "<name>"`\): \d+[\s\S]*`widgetPop` \(memlab_eval\): 3 on/.test(
+        status.text,
+      ),
+      status.text,
+    );
+    let refused = null;
+    try {
+      await call('memlab_trace_all', {population: 'noSuchPop'});
+    } catch (e) {
+      refused = e.message;
+    }
+    assert(
+      /No saved result named "noSuchPop"\. Saved: .*widgetPop/.test(
+        refused ?? '',
+      ),
+      `unknown population: ${refused}`,
+    );
+  },
+);
+
+await shapeCheck(
   'eval byClass: every id resolves through getNodeById, natives included',
   async () => {
     const {text} = await call('memlab_eval', {

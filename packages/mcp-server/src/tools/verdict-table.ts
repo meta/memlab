@@ -805,6 +805,90 @@ function ownerOfAny(
     : (first ?? {owner: '—', kind: 'unknown'});
 }
 
+/** The class, owner and bound of a set of node ids on one snapshot. */
+function seedOf(snap: IHeapSnapshot, ids: readonly number[]) {
+  const classOf = new Map<number, string>();
+  const votes = new Map<string, number>();
+  for (const id of ids) {
+    const n = snap.getNodeById(id);
+    if (n == null) continue;
+    const k = `${n.type}::${normalizeClassName(n.name)}`;
+    classOf.set(id, k);
+    votes.set(k, (votes.get(k) ?? 0) + 1);
+  }
+  const top = [...votes].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  const first = [...classOf.keys()][0];
+  const firstNode = first != null ? snap.getNodeById(first) : null;
+  return {
+    classOf,
+    top,
+    owner: ownerOfAny(snap, [...classOf.keys()]),
+    bound: firstNode != null ? boundEvidence(snap, firstNode) : null,
+  };
+}
+
+type IdsSeed = ReturnType<typeof seedOf> & {top: string};
+
+/** The gated `nodes` row of a node-id series. */
+function idsRow(o: {
+  seed: IdsSeed;
+  key: string;
+  series: number[];
+  settle: number | null;
+  cycles: Array<number | null> | null;
+  annotator: FamilyAnnotator | null;
+  renumbered: number;
+}): VerdictRow {
+  const {seed, series, settle, annotator} = o;
+  const {type, name} = splitClassKey(seed.top);
+  const shape = growthShape(series, {cycles: o.cycles, settle});
+  const k = classifyArtifact(name);
+  const artifact = k != null ? artifactLabel(k) : null;
+  const family = annotator?.match(name) ?? null;
+  // Ids from two id spaces say nothing about growth.
+  const ownShape =
+    o.renumbered > 0
+      ? {...shape, shape: 'unknown' as const, leakCandidate: false}
+      : shape;
+  const gate = leakGate({
+    kind: 'nodes',
+    type,
+    name,
+    shape: ownShape,
+    settle,
+    ownerKind: seed.owner.kind,
+    artifact,
+    family,
+    bound:
+      seed.bound != null
+        ? {verdict: seed.bound.verdict, detail: seed.bound.summary}
+        : null,
+  });
+  return {
+    kind: 'nodes',
+    key: o.key,
+    series,
+    settle,
+    shape: ownShape,
+    settleResidual: settle != null ? settle - series[0] : null,
+    owner: seed.owner.owner,
+    ownerKind: seed.owner.kind,
+    artifact,
+    family,
+    knownFamily: family != null ? (annotator?.note(name) ?? null) : null,
+    gate,
+    bound: seed.bound,
+    classKey: seed.top,
+    candidate: gate.pass,
+    exampleId: [...seed.classOf.keys()][0] ?? null,
+  };
+}
+
+function mostlyName(seed: IdsSeed): string {
+  const {type, name} = splitClassKey(seed.top);
+  return name || `(${type})`;
+}
+
 /**
  * One verdict row for a set of node ids, read at every rung: how many of them
  * exist there (same id, same class). Heap ids hold for one object across the
@@ -833,26 +917,9 @@ export async function computeIdsVerdict(
       ? resolveRungs([snapshotRef]).rungs[0]
       : drivenRungs[drivenRungs.length - 1];
   armScanBudgetFor(scaledTimeoutMs(source.sizeMB, input.timeout_ms));
-  const seed = await withSnapshotAt(source.localPath, snap => {
-    const classOf = new Map<number, string>();
-    const votes = new Map<string, number>();
-    for (const id of ids) {
-      const n = snap.getNodeById(id);
-      if (n == null) continue;
-      const k = `${n.type}::${normalizeClassName(n.name)}`;
-      classOf.set(id, k);
-      votes.set(k, (votes.get(k) ?? 0) + 1);
-    }
-    const top = [...votes].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
-    const first = [...classOf.keys()][0];
-    const firstNode = first != null ? snap.getNodeById(first) : null;
-    return {
-      classOf,
-      top,
-      owner: ownerOfAny(snap, [...classOf.keys()]),
-      bound: firstNode != null ? boundEvidence(snap, firstNode) : null,
-    };
-  });
+  const seed = await withSnapshotAt(source.localPath, snap =>
+    seedOf(snap, ids),
+  );
   if (seed.top == null) {
     throw new Error(
       `none of the ${ids.length} node id(s) is in ${source.label.replace(/^.*\//, '')}; pass \`snapshot\` (the rung they come from) or a \`key\`.`,
@@ -876,53 +943,21 @@ export async function computeIdsVerdict(
   for (const r of drivenRungs) series.push(await countAt(r.localPath));
   const settle =
     settleRung != null ? await countAt(settleRung.localPath) : null;
-  const {type, name} = splitClassKey(seed.top);
   const annotator = await annotatorFor({
     file: input.families,
     runDir: input.run_dir,
     paths: drivenRungs.map(r => r.localPath),
   });
-  const shape = growthShape(series, {cycles, settle});
-  const k = classifyArtifact(name);
-  const artifact = k != null ? artifactLabel(k) : null;
-  const family = annotator?.match(name) ?? null;
-  // Ids from two id spaces say nothing about growth.
-  const ownShape =
-    renumbered > 0
-      ? {...shape, shape: 'unknown' as const, leakCandidate: false}
-      : shape;
-  const gate = leakGate({
-    kind: 'nodes',
-    type,
-    name,
-    shape: ownShape,
-    settle,
-    ownerKind: seed.owner.kind,
-    artifact,
-    family,
-    bound:
-      seed.bound != null
-        ? {verdict: seed.bound.verdict, detail: seed.bound.summary}
-        : null,
-  });
-  const row: VerdictRow = {
-    kind: 'nodes',
-    key: `${formatNumber(seed.classOf.size)} node(s), mostly ${name || `(${type})`}`,
+  const s = seed as IdsSeed;
+  const row = idsRow({
+    seed: s,
+    key: `${formatNumber(seed.classOf.size)} node(s), mostly ${mostlyName(s)}`,
     series,
     settle,
-    shape: ownShape,
-    settleResidual: settle != null ? settle - series[0] : null,
-    owner: seed.owner.owner,
-    ownerKind: seed.owner.kind,
-    artifact,
-    family,
-    knownFamily: family != null ? (annotator?.note(name) ?? null) : null,
-    gate,
-    bound: seed.bound,
-    classKey: seed.top,
-    candidate: gate.pass,
-    exampleId: [...seed.classOf.keys()][0] ?? null,
-  };
+    cycles,
+    annotator,
+    renumbered,
+  });
   return {
     row,
     renumbered,
@@ -933,6 +968,89 @@ export async function computeIdsVerdict(
       settleLabel: settleRung?.label.replace(/^.*\//, '') ?? null,
       settleNote,
       lastPath: drivenRungs[drivenRungs.length - 1].localPath,
+      rungPaths: rungs.map(r => r.localPath),
+      settlePath: settleRung?.localPath ?? null,
+      cycles,
+    },
+  };
+}
+
+/** A saved population's rungs, for {@link computePopulationVerdict}. */
+export interface PopulationLadder {
+  name: string;
+  rungs: ReadonlyArray<{
+    label: string;
+    handle: string | null;
+    file: string | null;
+    ids: readonly number[];
+  }>;
+}
+
+/**
+ * The gated row of a per-rung saved population (`memlab_eval_across` with
+ * `save_as`): its series is the id count each rung's code returned, a rung
+ * named like a settle capture is the settle reading, and owner, class and
+ * bound are read on the last driven rung.
+ */
+export async function computePopulationVerdict(
+  pop: PopulationLadder,
+  opts: {families?: string; timeout_ms?: number} = {},
+): Promise<{row: VerdictRow; t: VerdictTableResult}> {
+  const refOf = (r: PopulationLadder['rungs'][number]) =>
+    r.file ?? r.handle ?? r.label;
+  const isSettle = (r: PopulationLadder['rungs'][number]) =>
+    isSettleLabel(r.label) || isSettleLabel(path.basename(refOf(r)));
+  const settleIdx = pop.rungs.map(isSettle).lastIndexOf(true);
+  const drivenPop = pop.rungs.filter((_, i) => i !== settleIdx);
+  if (drivenPop.length < 2) {
+    throw new Error(
+      `saved population "${pop.name}" has ${drivenPop.length} driven rung(s); the gate needs two or more (save it with memlab_eval_across over the ladder).`,
+    );
+  }
+  const settlePop = settleIdx >= 0 ? pop.rungs[settleIdx] : null;
+  const files = [...drivenPop, ...(settlePop != null ? [settlePop] : [])].map(
+    refOf,
+  );
+  const {rungs} = resolveRungs(files);
+  const drivenRungs = rungs.slice(0, drivenPop.length);
+  const settleRung = settlePop != null ? rungs[drivenPop.length] : null;
+  const last = drivenRungs[drivenRungs.length - 1];
+  const lastIds = drivenPop[drivenPop.length - 1].ids;
+  armScanBudgetFor(scaledTimeoutMs(last.sizeMB, opts.timeout_ms));
+  const seed = await withSnapshotAt(last.localPath, snap =>
+    seedOf(snap, lastIds),
+  );
+  if (seed.top == null) {
+    throw new Error(
+      `none of the ${lastIds.length} saved id(s) of "${pop.name}" is in ${last.label.replace(/^.*\//, '')}: that file is no longer the capture the ids were read on.`,
+    );
+  }
+  const named = rungCycles(drivenPop.map(r => path.basename(refOf(r))));
+  const cycles = named.every(c => c != null) ? named : null;
+  const annotator = await annotatorFor({
+    file: opts.families,
+    paths: drivenRungs.map(r => r.localPath),
+  });
+  const s = seed as IdsSeed;
+  const row = idsRow({
+    seed: s,
+    key: `saved:${pop.name} (mostly ${mostlyName(s)})`,
+    series: drivenPop.map(r => r.ids.length),
+    settle: settlePop != null ? settlePop.ids.length : null,
+    cycles,
+    annotator,
+    renumbered: 0,
+  });
+  return {
+    row,
+    t: {
+      rows: [row],
+      alsoMatching: [],
+      labels: drivenRungs.map(r => r.label.replace(/^.*\//, '')),
+      settleLabel: settleRung?.label.replace(/^.*\//, '') ?? null,
+      settleNote:
+        settleRung == null ? 'no saved rung is a settle capture' : null,
+      lastPath: last.localPath,
       rungPaths: rungs.map(r => r.localPath),
       settlePath: settleRung?.localPath ?? null,
       cycles,

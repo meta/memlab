@@ -89,6 +89,7 @@ import {
   noteAlreadyEmitted,
   shouldEmitNote,
 } from '../heap-state.js';
+import {dropPopulationAcross, idsOfValue} from '../result-handles.js';
 import {beginAnalysisBudget, scriptTimeoutOption} from '../analysis-budget.js';
 import {currentProgress} from '../progress.js';
 import {startJob} from './jobs.js';
@@ -2487,7 +2488,7 @@ export function registerEval(server: McpServer): void {
         .regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
         .optional()
         .describe(
-          'Save this call\'s `result` under a name, reusable in later calls via `helpers.load("<name>")`. Lets a multi-step investigation keep intermediate sets (candidate ids, per-id measurements) SERVER-SIDE instead of round-tripping them through the transcript. Save plain data (ids, counts, strings) — not node objects. Kept for the session, with the snapshot it was saved against: `helpers.load` refuses it on another snapshot unless `{allowCrossSnapshot: true}`, and `restrict_to_ids` / `helpers.byIds` take the name on the same snapshot.',
+          'Save this call\'s `result` under a name, reusable in later calls via `helpers.load("<name>")`. Lets a multi-step investigation keep intermediate sets (candidate ids, per-id measurements) SERVER-SIDE instead of round-tripping them through the transcript. Save plain data (ids, counts, strings) — not node objects. Kept for the session, with the snapshot it was saved against: `helpers.load` refuses it on another snapshot unless `{allowCrossSnapshot: true}`, and `restrict_to_ids` / `helpers.byIds` take the name on the same snapshot. A result that is a list of node ids (an array or Set of ids or nodes, or `{ids: [...]}`) is also a named POPULATION: pass `population: "<name>"` to memlab_retainer_summary, memlab_trace_all, memlab_what_if, memlab_island_doors or memlab_validate_finding instead of copying the ids.',
         ),
       dry_run: z
         .boolean()
@@ -6463,6 +6464,7 @@ export async function runEval({
     // whole class of guard exists to prevent.
     const save = <T>(name: string, value: T): T => {
       setSavedResult(name, value, currentHandle);
+      dropPopulationAcross(name);
       return value;
     };
     const load = (name: string, opts?: {allowCrossSnapshot?: boolean}) => {
@@ -7112,6 +7114,7 @@ export async function runEval({
       !nothingToSave
     ) {
       setSavedResult(save_as, sandbox.result, currentHandle);
+      dropPopulationAcross(save_as);
     }
 
     onResult?.(sandbox.result);
@@ -7315,7 +7318,8 @@ export async function runEval({
       footer.push(
         nothingToSave
           ? `Not saved as "${save_as}" — \`result\` was undefined, and a saved \`undefined\` is indistinguishable from a name that was never saved. Assign the value you want to keep to \`result\` (do NOT \`return\` at the top level) and re-run.`
-          : `Saved as "${save_as}" — read it back in a later call with \`helpers.load("${save_as}")\`.`,
+          : `Saved as "${save_as}" — read it back in a later call with \`helpers.load("${save_as}")\`.` +
+              savedPopulationNote(save_as, sandbox.result, currentHandle),
       );
     }
     // ONCE per session: the helper surface, in signature form. A session that
@@ -7437,6 +7441,25 @@ const VALIDATE_WITHOUT_LOADING =
   'names WITHOUT loading a snapshot, and `dry_run: true` reports the walk it ' +
   'would do before doing it. `mode: "describe_env"` lists every helper and its ' +
   'signature.';
+
+/**
+ * What a `save_as` reply says about the saved value as a population: its id
+ * count and where to pass it, or that it is not a node-id list.
+ */
+export function savedPopulationNote(
+  name: string,
+  value: unknown,
+  handle: string,
+): string {
+  const ids = idsOfValue(value);
+  if (ids == null) {
+    return ' Not a node-id list, so it is not a population other tools can read.';
+  }
+  return (
+    ` **Population \`${name}\`: ${formatNumber(ids.length)} node id(s) on \`${handle}\`** — ` +
+    `pass \`population: "${name}"\` to memlab_retainer_summary, memlab_trace_all, memlab_what_if, memlab_island_doors or memlab_validate_finding (with a ladder).`
+  );
+}
 
 /**
  * The node ids in a saved result (`save_as` / `helpers.save`): an array of
@@ -8084,7 +8107,7 @@ function describeEnvLines(): string[] {
     '',
     '## Named result sets (multi-step exploration)',
     'Keep intermediate sets SERVER-SIDE instead of round-tripping them through the transcript — the ids never have to be printed, so a long investigation costs a fraction of the tokens.',
-    '- `save_as: "<name>"` (tool parameter) — saves this call\'s `result` under that name after it completes. An `undefined` `result` is NOT saved (it would be indistinguishable from an unsaved name); the response says so.',
+    '- `save_as: "<name>"` (tool parameter) — saves this call\'s `result` under that name after it completes. An `undefined` `result` is NOT saved (it would be indistinguishable from an unsaved name); the response says so. A list of node ids (array or Set of ids or nodes, or `{ids}`) is also a named population: `population: "<name>"` on memlab_retainer_summary / trace_all / what_if / island_doors / validate_finding.',
     '- `helpers.save(name, value) -> value` — save mid-script (returns the value, so it composes inline).',
     '- `helpers.load(name) -> value` — read a saved set back in a later call. Throws with the list of known names if it does not exist.',
     '- `helpers.listSaved() -> names[]`, or call the tool with `mode:"list_saved"` for names + shapes.',

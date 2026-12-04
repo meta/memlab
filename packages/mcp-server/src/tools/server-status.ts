@@ -26,6 +26,7 @@ import {
   markdownTable,
   textResult,
 } from '../utils.js';
+import {populationLines} from '../result-handles.js';
 
 /**
  * The plugin's stable scripts path, when the launcher exported one. The plugin
@@ -148,6 +149,13 @@ export function registerServerStatus(server: McpServer): void {
         }
         if (all.length === 0) {
           lines.push('  (none loaded — use memlab_load_snapshot)');
+        }
+        const pops = populationLines();
+        if (pops.length > 0) {
+          lines.push(
+            `- Saved populations (\`population: "<name>"\`): ${pops.length}`,
+            ...pops.map(l => `  - ${l}`),
+          );
         }
         const reaper = reaperSettings();
         const reaped = reaperEvents();

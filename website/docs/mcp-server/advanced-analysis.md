@@ -173,7 +173,12 @@ it.
   `helpers.load("name")` reads it back; for a saved list of node ids,
   `restrict_to_ids: "name"` runs the next program's node walk over those
   nodes only, and `helpers.byIds("name")` returns the nodes. Ids are per
-  snapshot, so a list saved against another snapshot is refused.
+  snapshot, so a list saved against another snapshot is refused. A saved
+  list of node ids is also a named population: `population: "name"` on
+  `memlab_retainer_summary`, `memlab_trace_all`, `memlab_what_if`,
+  `memlab_island_doors` and `memlab_validate_finding` reads it without the
+  ids passing through the conversation, and the reply to `save_as` prints
+  its count.
 - To ask several things at once, pass `queries: [{name, code}, ...]` instead
   of `code`. The answers come back keyed by name, and one query failing does
   not stop the others.

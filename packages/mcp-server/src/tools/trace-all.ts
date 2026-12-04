@@ -12,7 +12,11 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {IHeapNode, IHeapSnapshot} from '@memlab/core';
 import memlabCore from '@memlab/core';
 import {z} from 'zod';
-import {fromResultParam, resolveSavedNodeIds} from '../result-handles.js';
+import {
+  fromResultParam,
+  populationParam,
+  resolveSavedNodeIds,
+} from '../result-handles.js';
 import {getSnapshot, getSnapshotMetadata} from '../heap-state.js';
 import {
   devRouteNote,
@@ -233,6 +237,7 @@ export function registerTraceAll(server: McpServer): void {
         .optional()
         .describe('Trace exactly these node ids.'),
       from_result: fromResultParam(),
+      population: populationParam(),
       framework_filter: z
         .boolean()
         .optional()
@@ -292,7 +297,8 @@ export function registerTraceAll(server: McpServer): void {
       class_name,
       shape,
       node_ids: listedIds,
-      from_result,
+      from_result: fromResult,
+      population: savedPopulation,
       framework_filter,
       limit,
       exact_bytes,
@@ -304,9 +310,13 @@ export function registerTraceAll(server: McpServer): void {
     }) => {
       try {
         const snapshot = getSnapshot();
-        if (from_result != null && listedIds != null && listedIds.length > 0) {
+        const from_result = fromResult ?? savedPopulation;
+        if (
+          (fromResult != null && savedPopulation != null) ||
+          (from_result != null && listedIds != null && listedIds.length > 0)
+        ) {
           return errorResult(
-            new Error('Pass node_ids or from_result, not both.'),
+            new Error('Pass one of node_ids, from_result or population.'),
           );
         }
         const node_ids =

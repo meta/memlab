@@ -12,7 +12,12 @@ import type {IHeapEdge, IHeapNode, IHeapSnapshot} from '@memlab/core';
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {z} from 'zod';
 import {tickAnalysis} from '../analysis-budget.js';
-import {getSnapshot, getSnapshotByHandle} from '../heap-state.js';
+import {
+  getCurrentHandle,
+  getSnapshot,
+  getSnapshotByHandle,
+} from '../heap-state.js';
+import {populationParam, resolveSavedNodeIds} from '../result-handles.js';
 import {
   errorResult,
   formatBytes,
@@ -502,6 +507,7 @@ export function registerIslandDoors(server: McpServer): void {
         .describe(
           'Explicit seed node ids, when the island is not identified by a class. LIVE nodes are allowed with `island_mode: "reachable"` or `"dominated"`.',
         ),
+      population: populationParam(),
       island_mode: z
         .enum(['detached', 'reachable', 'dominated', 'owners'])
         .optional()
@@ -547,6 +553,7 @@ export function registerIslandDoors(server: McpServer): void {
     async ({
       seed_class,
       seed_node_ids,
+      population,
       island_mode,
       max_island_nodes,
       max_owners,
@@ -569,8 +576,17 @@ export function registerIslandDoors(server: McpServer): void {
         const maxRows = limit ?? 25;
 
         const seeds: IHeapNode[] = [];
-        if (seed_node_ids != null) {
-          for (const id of seed_node_ids) {
+        const seedIds = [
+          ...(seed_node_ids ?? []),
+          ...(population != null
+            ? resolveSavedNodeIds(
+                population,
+                handle != null ? handle : getCurrentHandle(),
+              )
+            : []),
+        ];
+        if (seedIds.length > 0) {
+          for (const id of seedIds) {
             const node = snapshot.getNodeById(id);
             if (node != null) seeds.push(node);
           }
@@ -584,7 +600,7 @@ export function registerIslandDoors(server: McpServer): void {
         if (seeds.length === 0) {
           return errorResult(
             new Error(
-              'No seed nodes found. Pass `seed_class` (e.g. "Detached HTMLDocument") or `seed_node_ids`. Use memlab_detached_dom to find a starting point.',
+              'No seed nodes found. Pass `seed_class` (e.g. "Detached HTMLDocument"), `seed_node_ids` or a saved `population`. Use memlab_detached_dom to find a starting point.',
             ),
           );
         }

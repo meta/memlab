@@ -22,6 +22,11 @@ import {
 } from '../heap-state.js';
 import {currentProgress} from '../progress.js';
 import {
+  idsOfValue,
+  type PopulationRung,
+  savePopulationAcross,
+} from '../result-handles.js';
+import {
   annotatorFor,
   type FamilyAnnotator,
   knownFamiliesLine,
@@ -494,6 +499,13 @@ export function registerEvalAcross(server: McpServer): void {
         .describe(
           'Run as a background job and return a job id at once; collect the result with `memlab_job_status({job_id, wait_s})`. A full-heap walk over four multi-million-node rungs takes longer than the client tool timeout (~120 s), and a call that runs past it is backgrounded with no handle.',
         ),
+      save_as: z
+        .string()
+        .regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
+        .optional()
+        .describe(
+          'Save each rung\'s `result` as one named POPULATION when it is a list of node ids (an array or Set of ids or nodes, or `{ids: [...]}`): one id list per rung, kept for the session with the rung it came from. Pass `population: "<name>"` to memlab_validate_finding (it gates the per-rung counts, no ladder needed) or, with `snapshot` naming one rung, to memlab_retainer_summary, memlab_trace_all, memlab_what_if or memlab_island_doors. The reply prints the count per rung.',
+        ),
       compare: z
         .enum(['growth'])
         .optional()
@@ -611,7 +623,9 @@ async function runEvalAcross({
   compare,
   limit = 30,
   format = 'sections',
+  save_as,
 }: {
+  save_as?: string;
   format?: 'sections' | 'table' | 'json';
   max_result_bytes?: number;
   compare?: 'growth';
@@ -749,6 +763,8 @@ async function runEvalAcross({
     const jsonAt: Array<{label: string; value: unknown} | null> = targets.map(
       () => null,
     );
+    // `save_as`: each rung's node ids, with the snapshot they were read on.
+    const savedAt: Array<PopulationRung | null> = targets.map(() => null);
     const order =
       !stop_on_error && targets.every(t => t.path != null)
         ? residentFirst(targets.map(t => t.path as string))
@@ -783,6 +799,7 @@ async function runEvalAcross({
             ),
             onResult: v => {
               value = tableCells(v);
+              if (save_as != null) savedAt[ti] = populationRungOf(target, v);
               if (compare != null) growth = growthInput(v);
               if (format === 'json') {
                 jsonAt[ti] = {
@@ -861,6 +878,8 @@ async function runEvalAcross({
       targets,
       h => getMetadataByHandle(h) != null,
     );
+    const savedLines =
+      save_as != null ? savePopulationOf(save_as, targets, savedAt) : [];
     if (compare === 'growth') {
       return toolResult(
         growthReport(targets, valuesAt, growthAt, notesAt.flat(), {
@@ -870,7 +889,7 @@ async function runEvalAcross({
           limit,
           failures,
           annotator: await targetsAnnotator(targets, run_dir),
-        }),
+        }) + (savedLines.length > 0 ? `\n\n${savedLines.join('\n')}` : ''),
       );
     }
     const table =
@@ -907,6 +926,7 @@ async function runEvalAcross({
                 : []),
             sections.join('\n\n'),
           ]),
+      ...(savedLines.length > 0 ? ['', ...savedLines] : []),
       '',
       '_Values are comparable across rungs. Node ids are only comparable between captures of ONE isolate (same tab, no reload) — memlab_diff_snapshots detects that and matches objects by id; otherwise compare counts, sizes, shapes and string values._',
     ];
@@ -914,6 +934,49 @@ async function runEvalAcross({
   } catch (err) {
     return errorResult(err);
   }
+}
+
+/** One rung's result as a population rung, or null when it holds no node ids. */
+function populationRungOf(target: Target, v: unknown): PopulationRung | null {
+  const ids = idsOfValue(v);
+  if (ids == null) return null;
+  const handle = getCurrentHandle();
+  return {
+    label: target.label.replace(/ — .*$/, ''),
+    handle,
+    file:
+      target.path ??
+      (handle != null ? (getMetadataByHandle(handle)?.filePath ?? null) : null),
+    ids,
+  };
+}
+
+/**
+ * `save_as`: save the rungs that returned node ids as one population, and
+ * the reply lines that say what was saved (or why nothing was).
+ */
+export function savePopulationOf(
+  name: string,
+  targets: ReadonlyArray<{label: string}>,
+  savedAt: ReadonlyArray<PopulationRung | null>,
+): string[] {
+  const rungs = savedAt.filter((r): r is PopulationRung => r != null);
+  const missing = targets
+    .filter((_, i) => savedAt[i] == null)
+    .map(t => `\`${t.label.replace(/ — .*$/, '')}\``);
+  if (rungs.length === 0) {
+    return [
+      `_Not saved as "${name}": no rung's \`result\` was a list of node ids (an array or Set of ids or nodes, or \`{ids: [...]}\`)._`,
+    ];
+  }
+  savePopulationAcross(name, rungs);
+  return [
+    `**Saved population \`${name}\`: ${rungs.map(r => formatNumber(r.ids.length)).join(' → ')} node id(s)** over ${rungs.length} rung(s) (${rungs.map(r => `\`${r.label}\``).join(' → ')}).` +
+      (missing.length > 0
+        ? ` Not saved on ${missing.join(', ')} (no node-id list).`
+        : ''),
+    `Pass \`population: "${name}"\` to memlab_validate_finding to gate these per-rung counts, or with \`snapshot\` naming one rung to memlab_retainer_summary / memlab_trace_all / memlab_what_if / memlab_island_doors.`,
+  ];
 }
 
 /**
