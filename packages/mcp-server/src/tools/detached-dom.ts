@@ -53,7 +53,11 @@ import {
   segmentEachArg,
   settleRungForSegment,
 } from '../run-manifest.js';
-import {formatProductionPath} from '../dev-edges.js';
+import {
+  formatDevRoute,
+  formatProductionPath,
+  shortestPathAvoidingDevEdges,
+} from '../dev-edges.js';
 import {getRegisteredTool} from '../tool-registry.js';
 import {fixPatternPointer, pathFixPattern} from '../fix-knowledge.js';
 import {sourceOfNode} from './module-attribution.js';
@@ -851,6 +855,9 @@ interface GroupStats {
   maxRetainedSize: number;
   // How many nodes in this group are retained ONLY via dev/automation roots.
   devOnlyCount: number;
+  // One dev-only and one pinned production member, for the evidence lines.
+  devExampleId: number | null;
+  prodExampleId: number | null;
   // Distinct accountable dominators across the group's nodes, capped at
   // MAX_TRACKED_OWNERS. A group with more than one is NOT freed by fixing a
   // single owner — the headline "fixing this frees X" only holds at 1.
@@ -870,6 +877,49 @@ interface GroupStats {
   // check the gate by hand. This table is where a 116.4 MB "production leak"
   // was read off a Redblock Map whose gate passes 0.0000% of production.
   provenance: ModuleProvenance | null;
+}
+
+const DEV_EVIDENCE_ROWS = 3;
+
+/**
+ * The evidence behind the Dev-only column, for its first rows: a dev-only
+ * member's dev hop (no production path survives the cut), and for a row that
+ * also has production members, the production path one of them keeps. A
+ * fraction in the column means the row is a production population with some
+ * dev-held copies; the fraction alone read as "dev-only" and hid real leaks.
+ */
+function devOnlyEvidence(
+  snapshot: IHeapSnapshot,
+  sorted: Array<[string, GroupStats]>,
+): string[] {
+  const out: string[] = [];
+  for (const [key, st] of sorted) {
+    if (out.length >= DEV_EVIDENCE_ROWS) break;
+    if (st.devOnlyCount === 0 || st.devExampleId == null) continue;
+    const row = clampLabel(key, 60);
+    const devNode = snapshot.getNodeById(st.devExampleId);
+    const devLine = devNode != null ? formatDevRoute(snapshot, devNode) : null;
+    const prodNode =
+      st.prodExampleId != null ? snapshot.getNodeById(st.prodExampleId) : null;
+    const prod =
+      prodNode != null
+        ? shortestPathAvoidingDevEdges(snapshot, prodNode)
+        : null;
+    out.push(
+      `- \`${row}\` (${formatNumber(st.devOnlyCount)}/${formatNumber(st.count)} dev-only): ` +
+        (devLine ?? `@${st.devExampleId} is dev-only`) +
+        (prod?.kind === 'found' && prodNode != null
+          ? ` **The row also holds ${formatNumber(st.count - st.devOnlyCount)} production-reachable node(s)**, so it is a production population: @${prodNode.id} keeps ${formatProductionPath(prod.steps, 10)}`
+          : ''),
+    );
+  }
+  return out.length === 0
+    ? []
+    : [
+        '',
+        '**Dev-only evidence** (dev-only = no path from a GC root or a module scope once every dev edge is cut; a shortest path through Fast Refresh or `_debugStack` alone proves nothing):',
+        ...out,
+      ];
 }
 
 export function registerDetachedDom(server: McpServer): void {
@@ -1088,7 +1138,12 @@ export function registerDetachedDom(server: McpServer): void {
             if (existing) {
               existing.count++;
               existing.totalRetained += node.retainedSize;
-              if (nodeIsDevOnly) existing.devOnlyCount++;
+              if (nodeIsDevOnly) {
+                existing.devOnlyCount++;
+                existing.devExampleId ??= node.id;
+              } else if (pinned) {
+                existing.prodExampleId ??= node.id;
+              }
               if (owner) {
                 if (!existing.ownerIds.has(owner.id)) {
                   if (existing.ownerIds.size < MAX_TRACKED_OWNERS) {
@@ -1112,6 +1167,8 @@ export function registerDetachedDom(server: McpServer): void {
                 exampleId: node.id,
                 maxRetainedSize: node.retainedSize,
                 devOnlyCount: nodeIsDevOnly ? 1 : 0,
+                devExampleId: nodeIsDevOnly ? node.id : null,
+                prodExampleId: !nodeIsDevOnly && pinned ? node.id : null,
                 ownerIds: new Set(owner ? [owner.id] : []),
                 ownersTruncated: false,
                 ownerlessCount: owner ? 0 : 1,
@@ -1398,6 +1455,11 @@ export function registerDetachedDom(server: McpServer): void {
                   '',
                   `**Top row's largest owner, shortest path:** ${shown}`,
                 );
+                const route =
+                  ownerNode != null
+                    ? formatDevRoute(snapshot, ownerNode)
+                    : null;
+                if (route != null) lines.push('', route);
                 const family = pathFixPattern(shown);
                 if (family != null) lines.push('', fixPatternPointer(family));
               }
@@ -1430,6 +1492,8 @@ export function registerDetachedDom(server: McpServer): void {
               `_**Owners** = distinct accountable dominators the group spans (\`none\` = dominated by the GC root, i.e. reachable via ≥2 independent paths). This grouping keys on ${group_by === 'retainer' ? 'the first non-framework retainer along the SHORTEST retainer path, which need not dominate the nodes' : `the node's ${group_by}`}, so only a group with **Owners = 1** is freed by fixing one object.${notSingleOwner > 0 ? ` ${formatNumber(notSingleOwner)} of the ${formatNumber(sorted.length)} groups below are not single-owner — for those, "fixing this frees X" is wrong; re-run with \`group_by: "dominator"\` to see what actually frees them.` : ''}_`,
             );
           }
+
+          lines.push(...devOnlyEvidence(snapshot, sorted));
 
           if (devRoots && devRoots.byId.size > 0 && devOnlyRetained > 0) {
             const pct =

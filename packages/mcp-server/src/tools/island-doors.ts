@@ -22,7 +22,7 @@ import {
   toolResult,
 } from '../utils.js';
 import {collectDevRoots, type DevRoots} from './dev-artifacts.js';
-import {devModuleNodes, devStepReason} from '../dev-edges.js';
+import {devModuleNodes, devStepReason, isDevCutSink} from '../dev-edges.js';
 import {NodeIndexSet} from '../node-index-set.js';
 
 /**
@@ -341,7 +341,7 @@ function findDoors(
   snapshot.nodes.forEach(node => {
     if (!isSyntheticRoot(node)) return;
     if (!reached.add(node)) return;
-    if (!devRoots.byId.has(node.id)) stack.push(node);
+    if (!isDevCutSink(devRoots, node.id)) stack.push(node);
   });
 
   const recordDoor = (from: IHeapNode, edge: IHeapEdge, to: IHeapNode) => {
@@ -416,7 +416,7 @@ function findDoors(
       return;
     }
     if (!reached.add(to)) return;
-    if (!devRoots.byId.has(to.id)) stack.push(to);
+    if (!isDevCutSink(devRoots, to.id)) stack.push(to);
   };
 
   const drain = (): void => {
@@ -460,7 +460,7 @@ function findDoors(
   const devVisited = new NodeIndexSet(snapshot.nodes.length);
   const devStack: IHeapNode[] = [];
   const pushDev = (n: IHeapNode) => {
-    if (reached.has(n) && !devRoots.byId.has(n.id)) return;
+    if (reached.has(n) && !isDevCutSink(devRoots, n.id)) return;
     if (island.has(n) || devVisited.has(n)) return;
     devVisited.add(n);
     devStack.push(n);

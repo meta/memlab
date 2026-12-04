@@ -43,6 +43,7 @@ import {
 import type {RetainerTreeStep} from '../utils.js';
 import {
   formatProductionPath,
+  DEV_SHORTEST_LABEL,
   shortestPathAvoidingDevEdges,
   shortestPathDevHop,
 } from '../dev-edges.js';
@@ -599,14 +600,20 @@ export function registerRetainerTrace(server: McpServer): void {
           const hop = `\`${devHop.holder.name}\` → \`.${devHop.edgeName}\` (${devHop.reason})`;
           if (rerouted) {
             lines.push(
-              `⚠ **The shortest path (${devShortest.length} nodes) passes a DEV edge**: ${hop}, which a production build does not have. ` +
+              `⚠ **The shortest path (${devShortest.length} nodes) passes a DEV edge**: ${hop}, which a production build does not have, so @${node_id} is **${DEV_SHORTEST_LABEL}**. ` +
                 'Shown below is the shortest path that avoids every dev edge; pass `exclude_dev: false` for the raw one.',
+              `Dev (shortest) path: ${formatProductionPath(
+                devShortest.map(it => ({
+                  node: it.node,
+                  edgeName: String(it.edgeName ?? ''),
+                })),
+              )}`,
               '',
             );
           } else {
             const prodLine =
               prod.kind === 'found'
-                ? `Production path (${prod.steps.length} nodes, no dev edges): ` +
+                ? `**${DEV_SHORTEST_LABEL}** — production path (${prod.steps.length} nodes, no dev edges): ` +
                   formatProductionPath(prod.steps)
                 : prod.kind === 'undecided'
                   ? '**Production path: undecided.** The analysis budget ran out before the search finished (raise `MEMLAB_ANALYSIS_TIMEOUT_MS` to settle it).'

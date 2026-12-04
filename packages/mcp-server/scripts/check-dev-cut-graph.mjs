@@ -1,0 +1,316 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+/**
+ * The dev-only verdict comes from reachability on the graph with every dev
+ * edge cut (`buildDevCutGraph`), not from the shortest path.
+ *
+ *   npm run build-pkg && node scripts/check-dev-cut-graph.mjs
+ *
+ * Runs against the BUILT dist/. The page fixture is a real V8 heap snapshot of
+ * this process: a module keeps an open-menu Map in its top-level scope, whose
+ * close callback holds a ref to a button; the only explicit route into that
+ * scope runs through a Fast Refresh signature WeakMap, which is also the
+ * shortest path. The button must be production-reachable, with both paths
+ * printed.
+ */
+import './test-isolation.mjs';
+import assert from 'assert/strict';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import {test} from 'node:test';
+import {fileURLToPath, pathToFileURL} from 'url';
+import v8 from 'v8';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const dist = path.join(here, '..', 'dist');
+if (!fs.existsSync(path.join(dist, 'dev-edges.js'))) {
+  console.error(
+    'check-dev-cut-graph: dist/dev-edges.js is missing; build first.',
+  );
+  process.exit(1);
+}
+const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
+const {cachedDevReach, collectDevRoots, computeReachableWithoutDevRoots} =
+  await load('tools/dev-artifacts.js');
+const {
+  DEV_SHORTEST_LABEL,
+  buildDevCutGraph,
+  devRouteOf,
+  formatDevRoute,
+  shortestPathAvoidingDevEdges,
+} = await load('dev-edges.js');
+const {artifactFamilyOf} = await load('heap-budget.js');
+const {withSnapshotAt} = await load('snapshot-borrow.js');
+
+const core = (await import('@memlab/core')).default;
+core.config.errorHandling = core.ErrorHandling.Throw;
+
+class StatusButtonFixture {}
+class DebugChildFixture {}
+
+/**
+ * A react-refresh-like runtime: `$RefreshSig$` on the global, registries in
+ * its closure. `allFamiliesByID` keeps the component type alive (as the real
+ * runtime does), so the signature WeakMap entry survives.
+ */
+function installRefreshRuntime() {
+  const allSignaturesByType = new WeakMap();
+  const allFamiliesByID = new Map();
+  globalThis.$RefreshSig$ = function $RefreshSig$() {
+    return function (type, key, forceReset, getCustomHooks) {
+      allFamiliesByID.set(key, {current: type});
+      allSignaturesByType.set(type, {
+        forceReset,
+        ownKey: key,
+        fullKey: null,
+        getCustomHooks,
+      });
+      return type;
+    };
+  };
+}
+
+/**
+ * A module factory in the `$module_<Name>` convention. Its exports hold no
+ * closure, so nothing production-side names the top-level scope: only the
+ * module system's factory and the Fast Refresh signature lead into it.
+ */
+function $module_StatusComposerFixture(module) {
+  const currentOpenMenus = new Map();
+  function useStatusMenuFixture() {
+    return currentOpenMenus.size;
+  }
+  (function openMenu() {
+    const focusOnEscapeRef = {current: new StatusButtonFixture()};
+    currentOpenMenus.set('status', function closeMenuFixture() {
+      return focusOnEscapeRef.current;
+    });
+  })();
+  const _s = globalThis.$RefreshSig$();
+  _s(useStatusMenuFixture, 'useStatusMenuFixture', false, () => [
+    useStatusMenuFixture,
+  ]);
+  module.exports = {version: 1};
+}
+
+/**
+ * A DEV element whose `_debugStack` slot sits out of object (in its
+ * PropertyArray), past the in-object slack, so the snapshot shows the slot
+ * twice: the named edge and the store's unnamed one.
+ */
+function makeDevElement() {
+  const element = {$$typeof: 1, type: 'div', key: null, props: {}};
+  for (let i = 0; i < 12; i++) element[`extra${i}`] = i;
+  element._store = {};
+  element._debugStack = {frames: [new DebugChildFixture()]};
+  return element;
+}
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-cut-graph-'));
+installRefreshRuntime();
+const module = {exports: null};
+$module_StatusComposerFixture(module);
+globalThis.__fixtureModules = [
+  {
+    id: 'StatusComposerFixture',
+    factory: $module_StatusComposerFixture,
+    exports: module.exports,
+  },
+];
+globalThis.__fixtureElement = makeDevElement();
+const file = v8.writeHeapSnapshot(path.join(dir, 'page.heapsnapshot'));
+delete globalThis.$RefreshSig$;
+delete globalThis.__fixtureModules;
+delete globalThis.__fixtureElement;
+
+function byName(snap, name, type = 'object') {
+  const out = [];
+  snap.nodes.forEach(n => {
+    if (n.name === name && n.type === type) out.push(n);
+  });
+  return out;
+}
+
+function shortestPathText(node) {
+  const hops = [];
+  for (let cur = node, i = 0; cur?.hasPathEdge && i < 100; i++) {
+    hops.push(String(cur.pathEdge.name_or_index));
+    cur = cur.pathEdge.fromNode;
+  }
+  return hops.reverse().join(' > ');
+}
+
+test('a module-scope Map is production even when Fast Refresh is the only explicit and shortest path', async () => {
+  await withSnapshotAt(file, snap => {
+    const [button] = byName(snap, 'StatusButtonFixture');
+    assert.ok(button != null, 'the fixture button is in the snapshot');
+    assert.match(
+      shortestPathText(button),
+      /\$RefreshSig\$/,
+      'the shortest path runs through Fast Refresh',
+    );
+    const {reached} = cachedDevReach(snap);
+    assert.equal(reached[button.nodeIndex], 1, 'not dev-only');
+    assert.equal(artifactFamilyOf(snap, button), null, 'isArtifact: app');
+    const route = devRouteOf(snap, button);
+    assert.equal(route.kind, 'production-dev-shortest');
+    const text = formatDevRoute(snap, button);
+    assert.ok(text.includes(DEV_SHORTEST_LABEL), text);
+    assert.match(text, /currentOpenMenus/, 'prints the surviving path');
+    assert.match(text, /focusOnEscapeRef/);
+    const prod = shortestPathAvoidingDevEdges(snap, button);
+    assert.equal(prod.kind, 'found');
+    assert.ok(
+      prod.steps.every(
+        st => !/\$RefreshSig\$|allSignaturesByType/.test(st.edgeName),
+      ),
+      'the production path crosses no Fast Refresh edge',
+    );
+  });
+});
+
+test('a dev-only object stays dev-only; its property-store slot is cut too', async () => {
+  await withSnapshotAt(file, snap => {
+    const [child] = byName(snap, 'DebugChildFixture');
+    assert.ok(child != null);
+    const {reached} = cachedDevReach(snap);
+    assert.equal(reached[child.nodeIndex], 0, 'held only via _debugStack');
+    assert.equal(shortestPathAvoidingDevEdges(snap, child).kind, 'none');
+    assert.equal(devRouteOf(snap, child).kind, 'dev-only');
+    assert.match(formatDevRoute(snap, child), /dev-only/);
+  });
+});
+
+test('label and printed path come from one walk', async () => {
+  await withSnapshotAt(file, snap => {
+    const {reached} = cachedDevReach(snap);
+    const again = computeReachableWithoutDevRoots(snap, collectDevRoots(snap));
+    let differ = 0;
+    snap.nodes.forEach(n => {
+      if (reached[n.nodeIndex] !== again[n.nodeIndex]) differ++;
+    });
+    assert.equal(differ, 0);
+    for (const name of ['StatusButtonFixture', 'DebugChildFixture']) {
+      const [n] = byName(snap, name);
+      const found = shortestPathAvoidingDevEdges(snap, n).kind === 'found';
+      assert.equal(found, reached[n.nodeIndex] === 1, name);
+    }
+  });
+});
+
+function graph() {
+  const list = [];
+  const byId = new Map();
+  const node = (id, name, type = 'object') => {
+    const n = {
+      id,
+      name,
+      type,
+      self_size: 10,
+      retainedSize: 10,
+      nodeIndex: list.length,
+      references: [],
+      referrers: [],
+      dominatorNode: null,
+      hasPathEdge: false,
+      forEachReference(cb) {
+        for (const e of this.references) cb(e);
+      },
+    };
+    list.push(n);
+    byId.set(id, n);
+    return n;
+  };
+  const edge = (from, to, name, type = 'property') => {
+    const e = {type, name_or_index: name, fromNode: from, toNode: to};
+    from.references.push(e);
+    to.referrers.push(e);
+  };
+  const nodes = {
+    length: 0,
+    forEach(cb) {
+      list.forEach(cb);
+    },
+    get: i => list[i] ?? null,
+  };
+  const snapshot = {nodes, getNodeById: id => byId.get(id) ?? null};
+  return {node, edge, snapshot, finish: () => (nodes.length = list.length)};
+}
+
+test('an app object the DevTools console also holds keeps its subtree', () => {
+  const g = graph();
+  const root = g.node(1, '(GC roots)', 'synthetic');
+  const handles = g.node(33, '(Global handles)', 'synthetic');
+  const win = g.node(5, 'Window / https://example.test');
+  const logged = g.node(7, 'Object');
+  const child = g.node(9, 'Object');
+  const consoleOnly = g.node(11, 'Object');
+  const consoleChild = g.node(13, 'Object');
+  g.edge(root, handles, '1', 'element');
+  g.edge(root, win, '2', 'element');
+  g.edge(handles, logged, '1 / DevTools console', 'hidden');
+  g.edge(handles, consoleOnly, '2 / DevTools console', 'hidden');
+  g.edge(win, logged, 'store');
+  g.edge(logged, child, 'items');
+  g.edge(consoleOnly, consoleChild, 'items');
+  g.finish();
+  const roots = collectDevRoots(g.snapshot);
+  assert.equal(roots.categoryById.get(7), 'console');
+  const {reached} = buildDevCutGraph(g.snapshot, roots);
+  assert.equal(reached[child.nodeIndex], 1, 'app-held logged object expands');
+  assert.equal(reached[consoleOnly.nodeIndex], 0, 'console-only is dev-only');
+  assert.equal(reached[consoleChild.nodeIndex], 0);
+});
+
+test('a WeakMap value is reached only once its key is', () => {
+  const g = graph();
+  const root = g.node(1, '(GC roots)', 'synthetic');
+  const win = g.node(5, 'Window / https://example.test');
+  const map = g.node(7, 'WeakMap');
+  const table = g.node(9, 'system / EphemeronHashTable', 'array');
+  const key = g.node(11, 'Key');
+  const value = g.node(13, 'Value');
+  const deadKey = g.node(15, 'Key');
+  const deadValue = g.node(17, 'Value');
+  g.edge(root, win, '1', 'element');
+  g.edge(win, map, 'cache');
+  g.edge(map, table, 'table', 'internal');
+  g.edge(table, key, '0', 'weak');
+  g.edge(
+    table,
+    value,
+    'part of key (Key @11) -> value (Value @13) pair in WeakMap (table @9)',
+    'internal',
+  );
+  g.edge(table, deadKey, '2', 'weak');
+  g.edge(
+    table,
+    deadValue,
+    'part of key (Key @15) -> value (Value @17) pair in WeakMap (table @9)',
+    'internal',
+  );
+  // The live key is reached later in the walk than the table.
+  const deep = g.node(19, 'Holder');
+  g.edge(win, deep, 'a');
+  const deeper = g.node(21, 'Holder');
+  g.edge(deep, deeper, 'b');
+  g.edge(deeper, key, 'c');
+  // The dead key only through a dev edge.
+  const el = g.node(23, 'Object');
+  g.edge(win, el, 'el');
+  g.edge(el, deadKey, '_debugOwner');
+  g.finish();
+  const {reached, flags} = buildDevCutGraph(g.snapshot, {byId: new Map()});
+  assert.equal(reached[value.nodeIndex], 1);
+  assert.equal(reached[deadValue.nodeIndex], 1, 'weak-only is not dev-only');
+  assert.equal(flags[deadValue.nodeIndex] & 1, 1, 'flagged as weak-reached');
+});

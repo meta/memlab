@@ -21,10 +21,7 @@
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {IHeapSnapshot} from '@memlab/core';
 import {z} from 'zod';
-import {
-  collectDevRoots,
-  computeReachableWithoutDevRoots,
-} from './dev-artifacts.js';
+import {cachedDevReach} from './dev-artifacts.js';
 import {normalizeClassName} from '../snapshot-index.js';
 import {isEngineClass} from '../artifact-classes.js';
 import {
@@ -49,7 +46,8 @@ interface ClassTotals {
 }
 
 function census(snap: IHeapSnapshot): ClassTotals {
-  const reached = computeReachableWithoutDevRoots(snap, collectDevRoots(snap));
+  // The shared cut graph, so this table and `isArtifact` agree per node.
+  const {reached} = cachedDevReach(snap);
   const all = new Map<string, [number, number]>();
   const prod = new Map<string, [number, number]>();
   let allBytes = 0;
@@ -68,7 +66,7 @@ function census(snap: IHeapSnapshot): ClassTotals {
     const key = `${node.type}::${normalizeClassName(node.name)}`;
     allBytes += node.self_size;
     bump(all, key, node.self_size);
-    if (reached[node.nodeIndex]) {
+    if (reached == null || reached[node.nodeIndex]) {
       prodBytes += node.self_size;
       bump(prod, key, node.self_size);
     }

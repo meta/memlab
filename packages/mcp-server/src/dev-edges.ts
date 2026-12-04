@@ -24,7 +24,6 @@
  */
 
 import type {IHeapEdge, IHeapNode, IHeapSnapshot} from '@memlab/core';
-import {ScanTimeoutError, tickAnalysis} from './analysis-budget.js';
 import {classifyModuleName} from './dev-modules.js';
 import {moduleRecords, moduleScopes} from './module-registry.js';
 import {clampLabel} from './utils.js';
@@ -185,7 +184,13 @@ export function devModuleNodes(snapshot: IHeapSnapshot): Map<number, string> {
         for (const pe of exp.references) {
           if (pe.type !== 'property' || pe.toNode.type !== 'closure') continue;
           for (const ce of pe.toNode.references) {
-            if (String(ce.name_or_index) === 'context') {
+            // A builtin or script-level function closes over the realm's
+            // NativeContext, which is not this module's scope: marking it
+            // made the whole realm dev-only.
+            if (
+              String(ce.name_or_index) === 'context' &&
+              ce.toNode.name.startsWith('system / Context')
+            ) {
               out.set(ce.toNode.nodeIndex, reason);
             }
           }
@@ -268,6 +273,53 @@ function hookGuardLinkReason(
     : null;
 }
 
+const PROPERTY_STORE_NAMES = new Set([
+  'system / PropertyArray',
+  '(object properties)',
+]);
+
+// Edge walks visit one holder's edges back to back, so remembering the last
+// property store's dev slots makes the check one scan per store, not per edge.
+let lastPropertyStore: {
+  holder: IHeapNode;
+  devSlots: Map<number, string>;
+} | null = null;
+
+/**
+ * V8 keeps out-of-object properties in a property store that the snapshot
+ * shows twice: as the named edge on the object (`_debugStack`) and as an
+ * unnamed slot of the store (`properties -> system / PropertyArray .3`).
+ * Refusing only the named edge left the slot open, so a React DEV owner stack
+ * read as a production path.
+ */
+function propertyStoreShadowReason(
+  edge: IHeapEdge,
+  holder: IHeapNode,
+): string | null {
+  if (!PROPERTY_STORE_NAMES.has(holder.name)) return null;
+  const last = lastPropertyStore?.holder;
+  const same =
+    last === holder ||
+    (last != null &&
+      last.snapshot != null &&
+      last.snapshot === holder.snapshot &&
+      last.nodeIndex === holder.nodeIndex);
+  if (!same || lastPropertyStore == null) {
+    const devSlots = new Map<number, string>();
+    for (const r of holder.referrers) {
+      if (String(r.name_or_index) !== 'properties') continue;
+      const owner = r.fromNode;
+      for (const e of owner.references) {
+        if (e.type !== 'property') continue;
+        const reason = devEdgeReason(e.name_or_index, owner);
+        if (reason != null) devSlots.set(e.toNode.nodeIndex, reason);
+      }
+    }
+    lastPropertyStore = {holder, devSlots};
+  }
+  return lastPropertyStore.devSlots.get(edge.toNode.nodeIndex) ?? null;
+}
+
 /** Why following `edge` from `holder` leaves production, or null. */
 export function devStepReason(
   edge: IHeapEdge,
@@ -279,6 +331,7 @@ export function devStepReason(
     devModules.get(edge.toNode.nodeIndex) ??
     propertyCellReason(edge, holder) ??
     hookGuardLinkReason(edge, holder) ??
+    propertyStoreShadowReason(edge, holder) ??
     null
   );
 }
@@ -315,103 +368,365 @@ export type ProductionPath =
   | {kind: 'none'}
   | {kind: 'undecided'};
 
-interface ProductionBfs {
-  parent: Int32Array;
-  queue: Int32Array;
-  head: number;
-  tail: number;
-}
-
-// One BFS per snapshot, resumed by each lookup rather than restarted:
-// cache_analysis asks for a path per dev-flagged row, and a fresh O(V+E) walk
-// (plus two n-sized arrays) per row made the table O(rows * (V+E)).
-const productionBfsCache = new WeakMap<IHeapSnapshot, ProductionBfs>();
-
-function productionBfs(snapshot: IHeapSnapshot): ProductionBfs {
-  const cached = productionBfsCache.get(snapshot);
-  if (cached != null) return cached;
-  const n = snapshot.nodes.length;
-  const bfs: ProductionBfs = {
-    parent: new Int32Array(n).fill(-1),
-    queue: new Int32Array(n),
-    head: 0,
-    tail: 0,
-  };
-  snapshot.nodes.forEach(node => {
-    if (node.type !== 'synthetic' && node.id > 3) return;
-    if (node.name.includes('Detached')) return;
-    bfs.parent[node.nodeIndex] = node.nodeIndex;
-    bfs.queue[bfs.tail++] = node.nodeIndex;
-  });
-  productionBfsCache.set(snapshot, bfs);
-  return bfs;
+/**
+ * Dev/automation objects to treat as sinks on the cut graph: reached, but not
+ * expanded. Structural so this module does not import the root collector.
+ */
+export interface DevCutRoots {
+  byId: ReadonlyMap<number, string>;
+  categoryById?: ReadonlyMap<number, string>;
+  /** Nodes a harness wrapper passes through to: seeded as production. */
+  passThrough?: ReadonlySet<number>;
 }
 
 /**
- * Shortest GC-root path to `target` that uses no dev edge and no weak edge.
- * `none` means every path runs through a dev edge: the object does not exist
- * in production; `undecided` means the analysis budget ran out first. Root-
- * first order, each step's `edgeName` being the edge out of that node.
+ * Whether the cut graph stops at `id`. A dev root that the dev build CREATED
+ * (a Fast Refresh record, a React DEV owner stack, a devtools hook) is a sink:
+ * nothing exists below it in production. An object the DevTools console holds
+ * is usually an app object that was logged, so only the console's own edge is
+ * cut (a dev edge), and the object stays production when the app holds it too.
+ */
+export function isDevCutSink(roots: DevCutRoots, id: number): boolean {
+  return roots.byId.has(id) && roots.categoryById?.get(id) !== 'console';
+}
+
+/** `flags` bits of a `DevCutGraph`. */
+export const CUT_VIA_WEAK = 1;
+export const CUT_MODULE_SCOPE = 2;
+
+export interface DevCutGraph {
+  /**
+   * 1 = reachable from a GC root or a module scope once every dev edge is
+   * cut (production-reachable), 0 = reachable only through dev edges or dev
+   * roots. Indexed by `nodeIndex`.
+   */
+  reached: Uint8Array;
+  /** BFS parent `nodeIndex` on the cut graph; a seed is its own parent; -1 = unreached. */
+  parent: Int32Array;
+  /** `CUT_VIA_WEAK`: first reached across a weak edge; `CUT_MODULE_SCOPE`: seeded as a module scope. */
+  flags: Uint8Array;
+}
+
+const MODULE_SCOPE_NAME = 'system / Context';
+
+/**
+ * Top-level scopes of production modules. A module scope lives as long as the
+ * module system does, so what it holds is production memory even when the
+ * snapshot's only explicit route into it runs through Fast Refresh (a hook
+ * signature's `getCustomHooks` closure closes over every module that defines
+ * hooks). Found through the module records and through `$module_<Name>`
+ * factories, whose ScopeInfo every run of the factory shares.
+ */
+function moduleScopeSeeds(
+  snapshot: IHeapSnapshot,
+  devModules: Map<number, string>,
+): IHeapNode[] {
+  const out: IHeapNode[] = [];
+  for (const rec of moduleRecords(snapshot).values()) {
+    if (devModules.has(rec.record.nodeIndex)) continue;
+    for (const scope of moduleScopes(rec)) {
+      if (!devModules.has(scope.nodeIndex)) out.push(scope);
+    }
+  }
+  const scopeInfos: IHeapNode[] = [];
+  snapshot.nodes.forEach(node => {
+    if (node.type !== 'closure') return;
+    if (!node.name.startsWith(MODULE_FACTORY_PREFIX)) return;
+    if (devModules.has(node.nodeIndex)) return;
+    if (moduleReason(node.name.slice(MODULE_FACTORY_PREFIX.length)) != null) {
+      return;
+    }
+    for (const e of node.references) {
+      if (String(e.name_or_index) !== 'shared') continue;
+      for (const se of e.toNode.references) {
+        const k = String(se.name_or_index);
+        if (k === 'name_or_scope_info' || k === 'scope_info') {
+          scopeInfos.push(se.toNode);
+        }
+      }
+    }
+  });
+  for (const info of scopeInfos) {
+    for (const r of info.referrers) {
+      if (String(r.name_or_index) !== 'scope_info') continue;
+      const ctx = r.fromNode;
+      if (!ctx.name.startsWith(MODULE_SCOPE_NAME)) continue;
+      if (!devModules.has(ctx.nodeIndex)) out.push(ctx);
+    }
+  }
+  return out;
+}
+
+const EPHEMERON_MARK = ' pair in WeakMap';
+const EPHEMERON_KEY_RE = /part of key \([^@()]*@(\d+)\)/;
+
+/** The key id of a WeakMap ephemeron edge, or null for an ordinary edge. */
+function ephemeronKeyId(edge: IHeapEdge): number | null {
+  const name = edge.name_or_index;
+  if (typeof name !== 'string' || !name.includes(EPHEMERON_MARK)) return null;
+  const m = EPHEMERON_KEY_RE.exec(name);
+  return m == null ? null : Number(m[1]);
+}
+
+/**
+ * Reachability from the GC roots with every dev edge CUT: the question a
+ * dev-only label has to answer ("does this exist without the dev build?"),
+ * rather than "is the shortest path a dev one?", which on a dev build is true
+ * for almost everything once Fast Refresh closes over every hook's module.
  *
- * Forward BFS from the synthetic roots, one O(V+E) pass. Walking referrers
- * back from the target was tried first and gave up at 200,000 nodes on a Map
- * in a module scope: every closure of the module references that context, so
- * the backward fan-in explodes long before a root is reached.
+ * One breadth-first pass per snapshot, recording BFS parents so any node's
+ * surviving production path is read back without another walk. Refused:
+ * every `devStepReason` edge (React `_owner`/`_debug*`, Fast Refresh, devtools
+ * globals and modules, console handles, and their property-store shadows);
+ * the outgoing edges of dev-created sinks (`isDevCutSink`); WeakMap values
+ * until their key is reached. Seeded from the synthetic roots, harness
+ * pass-throughs and production module scopes. Weak edges are followed last
+ * and flagged, so an object only a weak reference reaches is not called
+ * dev-only (it is GC-eligible in either build).
+ */
+export function buildDevCutGraph(
+  snapshot: IHeapSnapshot,
+  roots: DevCutRoots,
+): DevCutGraph {
+  const n = snapshot.nodes.length;
+  const devModules = devModuleNodes(snapshot);
+  const reached = new Uint8Array(n);
+  const parent = new Int32Array(n).fill(-1);
+  const flags = new Uint8Array(n);
+  const queue = new Int32Array(n);
+  let head = 0;
+  let tail = 0;
+  const reach = (idx: number, from: number, flag: number, id: number) => {
+    reached[idx] = 1;
+    parent[idx] = from;
+    flags[idx] |= flag;
+    if (!isDevCutSink(roots, id)) queue[tail++] = idx;
+  };
+  snapshot.nodes.forEach(node => {
+    if (node.type !== 'synthetic' && node.id > 3) return;
+    if (reached[node.nodeIndex] === 0) {
+      reach(node.nodeIndex, node.nodeIndex, 0, node.id);
+    }
+  });
+  for (const id of roots.passThrough ?? []) {
+    const node = snapshot.getNodeById(id);
+    if (node != null && reached[node.nodeIndex] === 0) {
+      reach(node.nodeIndex, node.nodeIndex, 0, node.id);
+    }
+  }
+  for (const scope of moduleScopeSeeds(snapshot, devModules)) {
+    if (reached[scope.nodeIndex] === 0) {
+      reach(scope.nodeIndex, scope.nodeIndex, CUT_MODULE_SCOPE, scope.id);
+    }
+  }
+  const weak: number[] = [];
+  let deferred: number[] = [];
+  let flag = 0;
+  const visit = (from: IHeapNode, edge: IHeapEdge): void => {
+    const to = edge.toNode;
+    if (reached[to.nodeIndex] !== 0) return;
+    if (devStepReason(edge, from, devModules) != null) return;
+    if (edge.type === 'weak') {
+      weak.push(from.nodeIndex, to.nodeIndex);
+      return;
+    }
+    const keyId = edge.type === 'internal' ? ephemeronKeyId(edge) : null;
+    if (keyId != null) {
+      const key = snapshot.getNodeById(keyId);
+      if (key != null && reached[key.nodeIndex] === 0) {
+        deferred.push(from.nodeIndex, to.nodeIndex, key.nodeIndex);
+        return;
+      }
+    }
+    reach(to.nodeIndex, from.nodeIndex, flag, to.id);
+  };
+  const drain = (): void => {
+    for (;;) {
+      while (head < tail) {
+        const from = snapshot.nodes.get(queue[head++]);
+        if (from != null) from.forEachReference(e => visit(from, e));
+      }
+      // A WeakMap value is live once its key is: replay the deferred
+      // entries whose key the walk has reached since.
+      const pending = deferred;
+      deferred = [];
+      for (let i = 0; i < pending.length; i += 3) {
+        const [f, t, k] = [pending[i], pending[i + 1], pending[i + 2]];
+        if (reached[t] !== 0) continue;
+        if (reached[k] === 0) {
+          deferred.push(f, t, k);
+          continue;
+        }
+        const to = snapshot.nodes.get(t);
+        if (to != null) reach(t, f, flag, to.id);
+      }
+      if (head >= tail) return;
+    }
+  };
+  drain();
+  // Weak edges last: what they reach is flagged rather than called dev-only.
+  flag = CUT_VIA_WEAK;
+  for (let i = 0; i < weak.length;) {
+    for (const end = weak.length; i < end; i += 2) {
+      const t = weak[i + 1];
+      if (reached[t] !== 0) continue;
+      const to = snapshot.nodes.get(t);
+      if (to != null) reach(t, weak[i], CUT_VIA_WEAK, to.id);
+    }
+    drain();
+  }
+  return {reached, parent, flags};
+}
+
+/**
+ * Supplies the cut graph for a snapshot, with that snapshot's dev roots as
+ * sinks. The artifact classifier registers one that shares its own cached
+ * graph, so a dev-only label and a printed production path always come from
+ * the same walk; without it (a caller that loads only this module) dev edges
+ * are still cut but no dev root is a sink.
+ */
+let graphProvider: ((snapshot: IHeapSnapshot) => DevCutGraph) | null = null;
+const bareGraphs = new WeakMap<IHeapSnapshot, DevCutGraph>();
+
+export function setDevCutGraphProvider(
+  fn: (snapshot: IHeapSnapshot) => DevCutGraph,
+): void {
+  graphProvider = fn;
+}
+
+export function devCutGraph(snapshot: IHeapSnapshot): DevCutGraph {
+  if (graphProvider != null) return graphProvider(snapshot);
+  let g = bareGraphs.get(snapshot);
+  if (g == null) {
+    g = buildDevCutGraph(snapshot, {byId: new Map()});
+    bareGraphs.set(snapshot, g);
+  }
+  return g;
+}
+
+/** The edge name `from -> to` takes on the cut graph. */
+function cutEdgeName(
+  from: IHeapNode,
+  to: IHeapNode,
+  devModules: Map<number, string>,
+): string {
+  let weakName: string | null = null;
+  for (const e of from.references) {
+    if (e.toNode.nodeIndex !== to.nodeIndex) continue;
+    if (e.type === 'weak') {
+      weakName ??= `${String(e.name_or_index)} (weak)`;
+      continue;
+    }
+    if (devStepReason(e, from, devModules) == null) {
+      return String(e.name_or_index);
+    }
+  }
+  return weakName ?? '?';
+}
+
+/** Root-first steps of `target`'s path on `graph`, or null when unreached. */
+export function cutGraphPath(
+  snapshot: IHeapSnapshot,
+  graph: DevCutGraph,
+  target: IHeapNode,
+): Array<{node: IHeapNode; edgeName: string}> | null {
+  if (graph.reached[target.nodeIndex] === 0) return null;
+  const devModules = devModuleNodes(snapshot);
+  const chain: IHeapNode[] = [];
+  for (let idx = target.nodeIndex; chain.length < 100_000;) {
+    const node = snapshot.nodes.get(idx);
+    if (node == null) break;
+    chain.push(node);
+    const p = graph.parent[idx];
+    if (p === idx || p < 0) break;
+    idx = p;
+  }
+  chain.reverse();
+  return chain.map((node, i) => {
+    const next = chain[i + 1];
+    return {
+      node,
+      edgeName: next != null ? cutEdgeName(node, next, devModules) : '',
+    };
+  });
+}
+
+/**
+ * Shortest GC-root path to `target` on the cut graph (`buildDevCutGraph`):
+ * no dev edge, no dev-created root, no WeakMap value whose key is dev-only.
+ * `none` means every path runs through dev bookkeeping: the object does not
+ * exist in production. A path that starts at a module scope begins with that
+ * scope (see `CUT_MODULE_SCOPE`). Root-first order, each step's `edgeName`
+ * being the edge out of that node. `undecided` is kept for callers; the walk
+ * is one pass per snapshot and does not stop on the analysis budget.
  */
 export function shortestPathAvoidingDevEdges(
   snapshot: IHeapSnapshot,
   target: IHeapNode,
 ): ProductionPath {
-  const devModules = devModuleNodes(snapshot);
-  const bfs = productionBfs(snapshot);
-  const {parent, queue} = bfs;
-  const targetIdx = target.nodeIndex;
-  try {
-    // A budget abort leaves the state consistent (it throws before the
-    // dequeue), so the next lookup resumes where this one stopped.
-    while (bfs.head < bfs.tail && parent[targetIdx] < 0) {
-      tickAnalysis();
-      const from = snapshot.nodes.get(queue[bfs.head++]);
-      if (from == null) continue;
-      from.forEachReference((edge: IHeapEdge) => {
-        const to = edge.toNode;
-        if (parent[to.nodeIndex] >= 0 || edge.type === 'weak') return;
-        if (devStepReason(edge, from, devModules) != null) return;
-        parent[to.nodeIndex] = from.nodeIndex;
-        queue[bfs.tail++] = to.nodeIndex;
-      });
+  const steps = cutGraphPath(snapshot, devCutGraph(snapshot), target);
+  return steps == null ? {kind: 'none'} : {kind: 'found', steps};
+}
+
+export type DevRoute =
+  /** The shortest path uses no dev edge. */
+  | {kind: 'production'}
+  /** The shortest path crosses a dev edge, but the cut graph still reaches the node. */
+  | {
+      kind: 'production-dev-shortest';
+      devHop: {holder: IHeapNode; edgeName: string; reason: string};
+      steps: Array<{node: IHeapNode; edgeName: string}>;
     }
-  } catch (err) {
-    if (err instanceof ScanTimeoutError) return {kind: 'undecided'};
-    throw err;
+  /** Unreachable once dev edges are cut. */
+  | {
+      kind: 'dev-only';
+      devHop: {holder: IHeapNode; edgeName: string; reason: string} | null;
+    };
+
+/**
+ * The dev-only verdict for one node, from the cut graph, with the evidence a
+ * reader needs to check it: the dev hop on the shortest path and, when the
+ * node survives the cut, the production path that survives.
+ */
+export function devRouteOf(snapshot: IHeapSnapshot, node: IHeapNode): DevRoute {
+  const graph = devCutGraph(snapshot);
+  const devHop = shortestPathDevHop(snapshot, node);
+  if (graph.reached[node.nodeIndex] === 0) return {kind: 'dev-only', devHop};
+  if (devHop == null) return {kind: 'production'};
+  const steps = cutGraphPath(snapshot, graph, node) ?? [];
+  return {kind: 'production-dev-shortest', devHop, steps};
+}
+
+/** The label a dev-shortest but production-reachable node gets everywhere. */
+export const DEV_SHORTEST_LABEL =
+  'production-reachable (dev path is only the shortest)';
+
+/**
+ * Two lines for a node whose shortest path crosses a dev edge: that path's
+ * dev hop and the verdict with its evidence. Null when the shortest path is
+ * production-clean.
+ */
+export function formatDevRoute(
+  snapshot: IHeapSnapshot,
+  node: IHeapNode,
+  maxHops = 10,
+): string | null {
+  const route = devRouteOf(snapshot, node);
+  if (route.kind === 'production') return null;
+  const hop =
+    route.devHop != null
+      ? `shortest path crosses \`${clampLabel(route.devHop.holder.name, PATH_NAME_MAX)}\` → \`.${route.devHop.edgeName}\` (${route.devHop.reason})`
+      : 'every path crosses a dev edge or dev root';
+  if (route.kind === 'dev-only') {
+    return (
+      `@${node.id} is **dev-only**: ${hop}, and no path from a GC root or a module scope survives once every ` +
+      'dev edge is cut (React `_owner`/`_debug*`, Fast Refresh, devtools, console handles).'
+    );
   }
-  if (parent[targetIdx] < 0) return {kind: 'none'};
-  const chain: IHeapNode[] = [];
-  for (let idx = targetIdx; ; idx = parent[idx]) {
-    const node = snapshot.nodes.get(idx);
-    if (node == null) break;
-    chain.push(node);
-    if (parent[idx] === idx) break;
-  }
-  chain.reverse();
-  const steps = chain.map((node, i) => {
-    const next = chain[i + 1];
-    let edgeName = '';
-    if (next != null) {
-      for (const e of node.references) {
-        if (
-          e.toNode.nodeIndex === next.nodeIndex &&
-          e.type !== 'weak' &&
-          devStepReason(e, node, devModules) == null
-        ) {
-          edgeName = String(e.name_or_index);
-          break;
-        }
-      }
-    }
-    return {node, edgeName};
-  });
-  return {kind: 'found', steps};
+  return (
+    `@${node.id} is **${DEV_SHORTEST_LABEL}**: ${hop}; ` +
+    `production path with dev edges cut: ${formatProductionPath(route.steps, maxHops)}`
+  );
 }
 
 /** `root .edge → Name @id …`, eliding the middle of a long path. */

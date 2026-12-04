@@ -81,6 +81,16 @@ leave it out:
   shown beside it. On a development build, one hash table that only exists
   there can double in size partway through a run, and the raw total then
   grows by megabytes with no change in the app.
+- **Dev-only means unreachable without the dev edges.** A node is dev-only
+  when no path from a GC root or a module's top-level scope survives once
+  every dev edge is cut. The shortest path is not the test: on a development
+  build it often runs through Fast Refresh, which closes over every module
+  that defines hooks. A node whose shortest path crosses a dev edge but that
+  still has a production path is labelled `production-reachable (dev path is
+  only the shortest)`, and both paths are printed. In `memlab_detached_dom`,
+  a `Dev-only` cell like `398/795` means the row also holds production
+  members: it is a production population with some dev-held copies, and the
+  evidence lines under the table show a path for each kind.
 - **Devtools modules and the measurement harness.** A module whose name marks
   it as devtools plumbing (`BrowserTools*`, `*DevToolsInterop`, or your own
   `MEMLAB_DEV_MODULE_PATTERN` regex) is found by its module-registry record, so

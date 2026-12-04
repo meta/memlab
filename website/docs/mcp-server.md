@@ -31,7 +31,10 @@ The assistant picks the tools, runs them, and explains what it finds.
   newest instances, grouped, with how many follow each.
 - **Is the number real?** Whether memory is held only by DevTools, a browser
   extension, a development build or the test harness driving the page, rather
-  than by your app. A custom query can ask the same of any single object.
+  than by your app. Memory counts as development-only only when nothing
+  reaches it once every development-only reference is removed, and an object
+  whose shortest path merely runs through one is shown with the path it keeps
+  without it. A custom query can ask the same of any single object.
 - **Did anything move since the last time this ran?** A fixed set of checks
   (pending promises, stale React context, Map and Set slots, listeners per
   event, detached elements) run on the idle snapshot and compared with the

@@ -31,10 +31,15 @@ import {
   REACT_REFRESH_SIGNATURE_GATE_PROP,
 } from '../artifact-classes.js';
 import {
+  buildDevCutGraph,
   DEV_GLOBAL_EDGE_NAMES,
+  type DevCutGraph,
   devEdgeReason,
   devModuleNodes,
   devStepReason,
+  DEV_SHORTEST_LABEL,
+  setDevCutGraphProvider,
+  shortestPathDevHop,
 } from '../dev-edges.js';
 import {
   harnessClassifyEnabled,
@@ -544,6 +549,8 @@ export interface DevReach {
   devRoots: DevRoots;
   /** `computeReachableWithoutDevRoots`, or null when there is no dev signal. */
   reached: Uint8Array | null;
+  /** The cut graph behind `reached`; built on first use when there is no dev signal. */
+  graph: DevCutGraph | null;
 }
 
 const devReachCache = new WeakMap<IHeapSnapshot, Map<string, DevReach>>();
@@ -573,68 +580,43 @@ export function cachedDevReach(
   const hit = bySnap.get(key);
   if (hit != null) return hit;
   const devRoots = collectDevRoots(snapshot, opts);
-  const reached = hasDevSignal(snapshot, devRoots)
-    ? computeReachableWithoutDevRoots(snapshot, devRoots)
+  const graph = hasDevSignal(snapshot, devRoots)
+    ? buildDevCutGraph(snapshot, devRoots)
     : null;
-  const out = {devRoots, reached};
+  const out = {devRoots, reached: graph?.reached ?? null, graph};
   bySnap.set(key, out);
   return out;
 }
 
+// Production paths printed by any tool come from the same graph as the
+// dev-only labels.
+setDevCutGraphProvider(snapshot => {
+  const reach = cachedDevReach(snapshot);
+  reach.graph ??= buildDevCutGraph(snapshot, reach.devRoots);
+  return reach.graph;
+});
+
 /**
- * Reachability from GC roots with every dev/automation root treated as a sink
- * (its outgoing edges are not followed). Returns a bitmap indexed by
- * `node.nodeIndex`: 1 = still reachable from a real GC root without passing
- * through a dev root (production-reachable), 0 = reachable ONLY through one or
- * more dev roots (a dev/automation-only artifact).
+ * Reachability from GC roots on the dev-CUT graph (`buildDevCutGraph`).
+ * Returns a bitmap indexed by `node.nodeIndex`: 1 = still reachable from a
+ * real GC root or a production module scope once every dev edge is cut and
+ * every dev-created root stops the walk (production-reachable), 0 = reachable
+ * ONLY through dev edges or dev roots (a dev/automation-only artifact).
  *
  * This is stricter and more complete than a dominator walk: when an object is
  * co-retained by SEVERAL different dev roots (e.g. the DevTools console AND the
  * a11y cache both point at the same detached-DOM subtree), no single dev root
  * dominates it, so a dominator walk misses it — but it is still dev-only because
  * every path to it passes through some dev root. This pass catches that case.
+ * It is also not a shortest-path test: on a dev build the shortest path runs
+ * through Fast Refresh for almost every hook's module, and that alone proves
+ * nothing.
  */
 export function computeReachableWithoutDevRoots(
   snapshot: IHeapSnapshot,
   devRoots: DevRoots,
 ): Uint8Array {
-  const {byId} = devRoots;
-  const devModules = devModuleNodes(snapshot);
-  const reached = new Uint8Array(snapshot.nodes.length);
-  const stack: IHeapNode[] = [];
-  // Seed from the synthetic GC roots (the "(GC roots)" super-root and its
-  // synthetic children such as "(Global handles)"): all real objects are
-  // reachable from these. A dev root that is itself synthetic is seeded but not
-  // expanded.
-  snapshot.nodes.forEach(node => {
-    if (node.type !== 'synthetic' && node.id > 3) return;
-    if (reached[node.nodeIndex]) return;
-    reached[node.nodeIndex] = 1;
-    if (!byId.has(node.id)) stack.push(node);
-  });
-  // What a harness wrapper wraps is held by the app's own binding once the
-  // harness is gone.
-  for (const id of devRoots.passThrough ?? []) {
-    const node = snapshot.getNodeById(id);
-    if (node == null || reached[node.nodeIndex]) continue;
-    reached[node.nodeIndex] = 1;
-    stack.push(node);
-  }
-  while (stack.length > 0) {
-    const node = stack.pop() as IHeapNode;
-    node.forEachReference((edge: IHeapEdge) => {
-      const to = edge.toNode;
-      if (reached[to.nodeIndex]) return;
-      // A dev EDGE is refused, not its target: `_owner` points at a live fiber
-      // the app reaches by other paths.
-      if (devStepReason(edge, node, devModules) != null) return;
-      reached[to.nodeIndex] = 1;
-      // Mark the dev root reached (it is held by a real global handle) but do
-      // NOT follow its edges — anything reachable only through it is dev-only.
-      if (!byId.has(to.id)) stack.push(to);
-    });
-  }
-  return reached;
+  return buildDevCutGraph(snapshot, devRoots).reached;
 }
 
 export interface ToolingSplit {
@@ -1279,7 +1261,8 @@ export function registerDevArtifacts(server: McpServer): void {
         const snapshot = getSnapshot();
         const meta = getSnapshotMetadata();
         const totalSize = meta?.totalSize ?? 0;
-        const devRoots = collectDevRoots(snapshot);
+        const devReach = cachedDevReach(snapshot);
+        const {devRoots} = devReach;
 
         const askedIds = node_ids != null && node_ids.length > 0;
         // The hook-guard pattern needs no dev root, so it is still checked.
@@ -1302,10 +1285,11 @@ export function registerDevArtifacts(server: McpServer): void {
           );
         }
 
-        // One reachability pass (dev roots as sinks) drives every
-        // classification below — catches multi-dev-root co-retention that a
-        // per-node dominator walk misses.
-        const reached = computeReachableWithoutDevRoots(snapshot, devRoots);
+        // One cut-graph pass drives every classification below — catches
+        // multi-dev-root co-retention that a per-node dominator walk misses —
+        // shared with every other tool that labels a node dev-only.
+        devReach.graph ??= buildDevCutGraph(snapshot, devRoots);
+        const {reached} = devReach.graph;
 
         if (node_ids != null && node_ids.length > 0) {
           const patterns = devRoots.byId.size === 0 ? rootlessPatterns() : [];
@@ -1494,7 +1478,11 @@ export function registerDevArtifacts(server: McpServer): void {
             truncateNodeName(c.node.name, c.node.type, c.node.self_size, 40),
             c.node.type,
             formatBytes(c.node.retainedSize),
-            c.devOnly ? `dev-only (via ${c.via})` : 'production',
+            c.devOnly
+              ? `dev-only (via ${c.via})`
+              : shortestPathDevHop(snapshot, c.node) != null
+                ? DEV_SHORTEST_LABEL
+                : 'production',
           ]);
           lines.push(markdownTable(headers, rows, rightCols));
         } else {

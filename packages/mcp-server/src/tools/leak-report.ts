@@ -74,6 +74,7 @@ import {cohortOwners} from '../cohort-owners.js';
 import type {OwnerKind} from '../cohort-owners.js';
 import {
   formatProductionPath,
+  DEV_SHORTEST_LABEL,
   shortestPathAvoidingDevEdges,
   shortestPathDevHop,
 } from '../dev-edges.js';
@@ -1739,7 +1740,7 @@ export function registerLeakReport(server: McpServer): void {
               productionPaths.push(
                 `\`${label}\` (@${probe.id}, shortest path via \`.${hop.edgeName}\`, ${hop.reason}): ` +
                   (prod.kind === 'found'
-                    ? formatProductionPath(prod.steps, 8)
+                    ? `${DEV_SHORTEST_LABEL}: ${formatProductionPath(prod.steps, 8)}`
                     : prod.kind === 'none'
                       ? '**no production path — this instance is DEV-ONLY**'
                       : 'undecided (analysis budget ran out)'),

@@ -23,6 +23,7 @@ import {
 import {
   devModuleNodes,
   formatProductionPath,
+  DEV_SHORTEST_LABEL,
   shortestPathAvoidingDevEdges,
   shortestPathDevHop,
 } from '../dev-edges.js';
@@ -140,7 +141,7 @@ export function registerDominatorChain(server: McpServer): void {
             `⚠ **The target's shortest path passes a DEV edge** (\`${devHop.holder.name}\` → \`.${devHop.edgeName}\`, ${devHop.reason}). ` +
               'Dominators were computed with that dev root present, so in a production build this chain may differ. ' +
               (prod.kind === 'found'
-                ? `Production path: ${formatProductionPath(prod.steps)}`
+                ? `@${targetNode.id} is **${DEV_SHORTEST_LABEL}**; production path: ${formatProductionPath(prod.steps)}`
                 : prod.kind === 'none'
                   ? `**No production path exists** — @${targetNode.id} is DEV-ONLY.`
                   : 'Production path: undecided (the analysis budget ran out).'),
