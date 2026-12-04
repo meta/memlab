@@ -22,6 +22,9 @@
  *   loop) or keeps a retry counter in its own scope;
  * - a self-rescheduling timer: a pending timer whose captured callback source
  *   calls `setTimeout` or `setInterval` with itself, or is named like a loop.
+ *   When the source cannot be read (missing, truncated, too large, or not
+ *   parseable), a callback that reaches itself through its scope is listed as
+ *   `unconfirmed`: a one-shot callback another closure captures looks the same.
  *
  * Each row prints its owner (the shortest-path label of what holds it), the
  * attempt counter when the scope keeps one and numbers were captured, the
@@ -49,15 +52,58 @@ import {structuredResult} from '../structured.js';
 import {clampLabel, errorResult, formatNumber} from '../utils.js';
 import {ladderOf} from './verdict-table.js';
 
-/** Names a loop's function is given. */
-const LOOP_NAME =
-  /retr(?:y|ies)|(?:^|[^a-z])poll(?:$|[^a-z])|Poll(?:$|[^a-z])|polling|Polling|backoff|reconnect|keep-?alive|heartbeat|(?:^|[^a-z])loop|Loop/;
+/** Words a loop's function or module is named with, lower case. */
+const LOOP_WORDS = new Set([
+  'retry',
+  'retries',
+  'retrying',
+  'retrier',
+  'backoff',
+  'reconnect',
+  'reconnecting',
+  'reconnection',
+  'keepalive',
+  'heartbeat',
+  'heartbeats',
+  'loop',
+  'looper',
+  'polling',
+  'poller',
+]);
+/** Two-word spellings of the same (`backOff`, `keepAlive`, `heartBeat`). */
+const LOOP_WORD_PAIRS: ReadonlyArray<[string, string]> = [
+  ['back', 'off'],
+  ['keep', 'alive'],
+  ['heart', 'beat'],
+];
+
+/** `scheduleRetry` → schedule, retry; `PromiseRetryLoop` → promise, retry, loop. */
+function nameWords(name: string): string[] {
+  return name
+    .replace(/([a-z\d])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .split(/[^A-Za-z]+/)
+    .filter(w => w !== '')
+    .map(w => w.toLowerCase());
+}
+
 /**
- * The same for the module that defines it, without a bare `poll`: a module
- * named for a product feature (a chat app's polls) is not a loop.
+ * Whether a name has a loop word as a whole word, so `ApolloLink` is not a
+ * poll. A bare `poll` counts for a function only: a module named for a
+ * product feature (a chat app's polls) is not a loop.
  */
-const MODULE_LOOP_NAME =
-  /retr(?:y|ies)|backoff|reconnect|keep-?alive|heartbeat|polling|Loop(?:$|[^a-z])|(?:^|[^a-z])loop(?:$|[^a-z])/i;
+export function namedLikeLoop(
+  name: string,
+  of: 'function' | 'module',
+): boolean {
+  const words = nameWords(name);
+  return words.some(
+    (w, i) =>
+      LOOP_WORDS.has(w) ||
+      (of === 'function' && w === 'poll') ||
+      LOOP_WORD_PAIRS.some(([a, b]) => w === a && words[i + 1] === b),
+  );
+}
 /** Scope variables a retry loop counts its attempts in. */
 const COUNTER_NAME =
   /^(?:attempts?|attemptCount|retr(?:y|ies)(?:Count)?|tries|tryCount|numRetries|failures|failureCount|backoff(?:Ms)?|delay(?:Ms)?|retryDelay)$/i;
@@ -73,18 +119,81 @@ export interface LoopHit {
   why: string;
   /** Reactions on the loop's chain (timer loops: pending timers). */
   chain: number;
+  /**
+   * False for a timer whose only sign is a callback its own scope reaches
+   * (its source could not be read): a one-shot callback that another closure
+   * also captures reads the same.
+   */
+  confirmed: boolean;
   /** `name = value` of the counters its scope keeps; null value without numbers. */
   counters: Array<{name: string; value: number | null}>;
   exampleId: number;
 }
 
 type SyntaxNode = Record<string, unknown>;
+/** Per script id: its named functions (null: the name is declared twice), or null when unreadable. */
 const functionCache = new WeakMap<
   IHeapSnapshot,
-  Map<number, Map<string, SyntaxNode | null>>
+  Map<number, Map<string, SyntaxNode | null> | null>
 >();
+/** Longest script source parsed, and longest callback read in it. */
+const MAX_SCRIPT_SOURCE = 1_000_000;
+const MAX_CALLBACK_SOURCE = 16_384;
 
-/** Unambiguous named callbacks in the script linked by SharedFunctionInfo. */
+function parseSource(source: string): unknown {
+  const options = {
+    ecmaVersion: 'latest',
+    allowReturnOutsideFunction: true,
+    allowHashBang: true,
+  } as const;
+  try {
+    return parse(source, {
+      ...options,
+      sourceType: 'module',
+      allowAwaitOutsideFunction: true,
+    });
+  } catch {
+    // A sloppy-mode script (`with`, legacy octals, `await` as a name) is not
+    // a valid module.
+    return parse(source, {...options, sourceType: 'script'});
+  }
+}
+
+/** The named functions declared in a script's source, or null when unreadable. */
+function scriptFunctions(
+  script: IHeapNode,
+): Map<string, SyntaxNode | null> | null {
+  const source = script.getReferenceNode('source')?.toStringNode()?.stringValue;
+  if (source == null || source.length > MAX_SCRIPT_SOURCE) return null;
+  let ast: unknown;
+  try {
+    ast = parseSource(source);
+  } catch {
+    // Truncated or unsupported source.
+    return null;
+  }
+  const found = new Map<string, SyntaxNode | null>();
+  const visit = (node: unknown): void => {
+    if (node == null || typeof node !== 'object') return;
+    if (Array.isArray(node)) return node.forEach(visit);
+    const n = node as SyntaxNode;
+    if (n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression') {
+      const id = n.id as SyntaxNode | null;
+      if (typeof id?.name === 'string') {
+        found.set(id.name, found.has(id.name) ? null : n);
+      }
+    }
+    Object.values(n).forEach(visit);
+  };
+  visit(ast);
+  return found;
+}
+
+/**
+ * The callback's own syntax node, from the script its SharedFunctionInfo
+ * links; null when the script is unreadable or the name is not one named
+ * function in it.
+ */
 function callbackSource(
   snapshot: IHeapSnapshot,
   fn: IHeapNode,
@@ -96,50 +205,27 @@ function callbackSource(
   if (script == null || fn.name === '') return null;
   let scripts = functionCache.get(snapshot);
   if (scripts == null) functionCache.set(snapshot, (scripts = new Map()));
-  let functions = scripts.get(script.id);
-  if (functions == null) {
-    functions = new Map();
-    scripts.set(script.id, functions);
-    const source = script
-      .getReferenceNode('source')
-      ?.toStringNode()?.stringValue;
-    if (source == null || source.length > 1_000_000) return null;
-    const foundFunctions = functions;
-    try {
-      const ast = parse(source, {
-        ecmaVersion: 'latest',
-        sourceType: 'module',
-        allowReturnOutsideFunction: true,
-        allowAwaitOutsideFunction: true,
-      });
-      const visit = (node: unknown): void => {
-        if (node == null || typeof node !== 'object') return;
-        if (Array.isArray(node)) return node.forEach(visit);
-        const n = node as SyntaxNode;
-        if (
-          n.type === 'FunctionDeclaration' ||
-          n.type === 'FunctionExpression'
-        ) {
-          const id = n.id as SyntaxNode | null;
-          if (typeof id?.name === 'string') {
-            foundFunctions.set(id.name, foundFunctions.has(id.name) ? null : n);
-          }
-        }
-        Object.values(n).forEach(visit);
-      };
-      visit(ast);
-    } catch {
-      // Missing, truncated or unsupported source cannot prove rescheduling.
-      functions.clear();
-    }
-  }
-  return functions.get(fn.name) ?? null;
+  if (!scripts.has(script.id)) scripts.set(script.id, scriptFunctions(script));
+  return scripts.get(script.id)?.get(fn.name) ?? null;
 }
 
-/** A direct scheduling call in this callback's own captured source. */
-function reschedulesItself(snapshot: IHeapSnapshot, fn: IHeapNode): boolean {
+/**
+ * What the callback's own source says: it calls `setTimeout` / `setInterval`
+ * with itself (`schedules`), it does not (`does-not`), or the source cannot
+ * tell (`unreadable`: no readable source, a callback over the size cap, a
+ * destructured parameter, or a local that shadows the names).
+ */
+function sourceReschedules(
+  snapshot: IHeapSnapshot,
+  fn: IHeapNode,
+): 'schedules' | 'does-not' | 'unreadable' {
   const ast = callbackSource(snapshot, fn);
-  if (ast == null || Number(ast.end) - Number(ast.start) > 16_384) return false;
+  if (
+    ast == null ||
+    Number(ast.end) - Number(ast.start) > MAX_CALLBACK_SOURCE
+  ) {
+    return 'unreadable';
+  }
   let schedules = false;
   let shadowed = false;
   const relevant = (name: unknown) =>
@@ -173,10 +259,13 @@ function reschedulesItself(snapshot: IHeapSnapshot, fn: IHeapNode): boolean {
     Object.values(n).forEach(visit);
   };
   for (const param of ast.params as SyntaxNode[]) {
-    if (param.type !== 'Identifier' || relevant(param.name)) return false;
+    if (param.type !== 'Identifier' || relevant(param.name)) {
+      return 'unreadable';
+    }
   }
   visit(ast.body);
-  return schedules && !shadowed;
+  if (shadowed) return 'unreadable';
+  return schedules ? 'schedules' : 'does-not';
 }
 
 /** A closure's own context and its `previous` contexts, nearest first. */
@@ -207,6 +296,29 @@ function counterVars(
   return out;
 }
 
+/**
+ * Whether `fn` reaches itself through its scope (one closure hop at most):
+ * what `function tick() { setTimeout(tick, d); }` looks like, but also a
+ * callback that another closure of the same scope captures, so it only hints
+ * at a loop. Read only when the callback's source cannot be.
+ */
+function reachesItself(fn: IHeapNode): boolean {
+  for (const ctx of contextsOf(fn)) {
+    for (const e of ctx.references) {
+      if (e.type !== 'context') continue;
+      const t = e.toNode;
+      if (t.id === fn.id) return true;
+      if (t.type !== 'closure') continue;
+      for (const inner of contextsOf(t, 1)) {
+        for (const e2 of inner.references) {
+          if (e2.type === 'context' && e2.toNode.id === fn.id) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 const fnName = (fn: IHeapNode): string => fn.name || '(anonymous)';
 
 /**
@@ -225,9 +337,9 @@ function moduleOf(snapshot: IHeapSnapshot, fn: IHeapNode): string | null {
 
 /** Whether the function, or the module defining it, is named like a loop. */
 function loopNamed(snapshot: IHeapSnapshot, fn: IHeapNode): boolean {
-  if (LOOP_NAME.test(fnName(fn))) return true;
+  if (namedLikeLoop(fnName(fn), 'function')) return true;
   const module = moduleOf(snapshot, fn);
-  return module != null && MODULE_LOOP_NAME.test(module);
+  return module != null && namedLikeLoop(module, 'module');
 }
 
 /** The retry / poll loops pending in one snapshot. */
@@ -270,9 +382,78 @@ function promiseLoop(
       ? `${where} handler (or its module) named like a loop`
       : `${where} handler keeps a retry counter`,
     chain,
+    confirmed: true,
     counters: counterVars(hit.fn),
     exampleId,
   };
+}
+
+function timerWhy(
+  kind: string,
+  self: 'source' | 'scope' | null,
+  named: boolean,
+  counted: boolean,
+): string {
+  if (named) {
+    const also =
+      self === 'source'
+        ? ', and its source reschedules it'
+        : self === 'scope'
+          ? ', and reaches itself through its scope'
+          : '';
+    return `${kind} callback named like a loop${also}`;
+  }
+  if (self === 'source') {
+    return `${kind} callback reschedules itself (its source calls setTimeout / setInterval with it)`;
+  }
+  if (counted) {
+    return `${kind} callback reaches itself through its scope and keeps a retry counter`;
+  }
+  return `${kind} callback reaches itself through its scope (unconfirmed: its source could not be read, and a one-shot callback another closure captures reads the same)`;
+}
+
+/**
+ * Pending timers whose callback is named like a loop or reschedules itself:
+ * by its source, else (source unreadable) by reaching itself through its scope.
+ */
+function timerLoops(
+  snapshot: IHeapSnapshot,
+  labeler: ReturnType<typeof cachedPathLabeler>,
+): LoopHit[] {
+  const timers = new Map<string, LoopHit>();
+  for (const t of pendingTimers(snapshot)) {
+    const fn = t.callback;
+    const source = sourceReschedules(snapshot, fn);
+    const self =
+      source === 'schedules'
+        ? 'source'
+        : source === 'unreadable' && reachesItself(fn)
+          ? 'scope'
+          : null;
+    const named = loopNamed(snapshot, fn);
+    if (self == null && !named) continue;
+    const label = fnLabel(snapshot, fn);
+    const owner = labeler.labelOf(fn);
+    const key = `timer · ${label} · ${owner}`;
+    const seen = timers.get(key);
+    if (seen != null) {
+      seen.chain++;
+      continue;
+    }
+    const counters = counterVars(fn);
+    timers.set(key, {
+      kind: 'timer',
+      key,
+      fn: label,
+      owner,
+      why: timerWhy(t.kind, self, named, counters.length > 0),
+      chain: 1,
+      confirmed: named || self === 'source' || counters.length > 0,
+      counters,
+      exampleId: t.node.id,
+    });
+  }
+  return [...timers.values()];
 }
 
 /** The retry / poll loops pending in one snapshot. */
@@ -319,33 +500,7 @@ export function retryLoops(snapshot: IHeapSnapshot): LoopHit[] {
       ),
     );
   }
-  const timers = new Map<string, LoopHit>();
-  for (const t of pendingTimers(snapshot)) {
-    const fn = t.callback;
-    const self = reschedulesItself(snapshot, fn);
-    const label = fnLabel(snapshot, fn);
-    if (!self && !loopNamed(snapshot, fn)) continue;
-    const owner = labeler.labelOf(fn);
-    const key = `timer · ${label} · ${owner}`;
-    const seen = timers.get(key);
-    if (seen != null) {
-      seen.chain++;
-      continue;
-    }
-    timers.set(key, {
-      kind: 'timer',
-      key,
-      fn: label,
-      owner,
-      why: self
-        ? `${t.kind} callback reschedules itself`
-        : `${t.kind} callback named like a loop`,
-      chain: 1,
-      counters: counterVars(fn),
-      exampleId: t.node.id,
-    });
-  }
-  out.push(...timers.values());
+  out.push(...timerLoops(snapshot, labeler));
   // One row per key: the longest chain of that loop.
   const byKey = new Map<string, LoopHit>();
   for (const h of out) {
@@ -381,25 +536,59 @@ function counterCell(h: LoopHit | undefined, numbers: boolean): string {
     .join(', ');
 }
 
+export interface LoopTable {
+  lines: string[];
+  rows: Array<Record<string, unknown>>;
+  /** Loops on any rung or at settle, before `top` cut the rows. */
+  total: number;
+  /** Confirmed loops still pending at settle, over all of them. */
+  pendingAtSettle: number;
+  /** Timer loops whose only sign is a callback its own scope reaches. */
+  unconfirmed: number;
+}
+
+/** The newest reading of a loop: the last driven rung that has it, else settle. */
+function newestHit(
+  rungs: readonly RungLoops[],
+  settle: RungLoops | null,
+  key: string,
+): LoopHit {
+  for (let i = rungs.length - 1; i >= 0; i--) {
+    const h = rungs[i].loops.get(key);
+    if (h != null) return h;
+  }
+  return settle?.loops.get(key) as LoopHit;
+}
+
+function settleCell(at: LoopHit | null): string {
+  if (at == null) return '0 | gone';
+  const pending = at.confirmed ? '**PENDING**' : 'pending (unconfirmed)';
+  return `${formatNumber(at.chain)} | ${pending}`;
+}
+
 export function loopTable(
   rungs: readonly RungLoops[],
   settle: RungLoops | null,
   top: number,
-): {
-  lines: string[];
-  rows: Array<Record<string, unknown>>;
-  total: number;
-  pendingAtSettle: number;
-} {
-  const last = rungs[rungs.length - 1];
+): LoopTable {
+  // A ladder of a settle rung alone sorts by it.
+  const newest = rungs[rungs.length - 1] ?? settle;
   const keys = new Set<string>();
-  for (const r of rungs) for (const k of r.loops.keys()) keys.add(k);
-  if (settle != null) for (const k of settle.loops.keys()) keys.add(k);
-  const pendingAtSettle = [...keys].filter(k => settle?.loops.has(k)).length;
-  const ordered = [...keys]
+  for (const r of [...rungs, ...(settle != null ? [settle] : [])]) {
+    for (const k of r.loops.keys()) keys.add(k);
+  }
+  const all = [...keys];
+  const pendingAtSettle =
+    settle == null
+      ? 0
+      : all.filter(k => settle.loops.get(k)?.confirmed === true).length;
+  const unconfirmed = all.filter(
+    k => !newestHit(rungs, settle, k).confirmed,
+  ).length;
+  const ordered = all
     .sort(
       (a, b) =>
-        (last.loops.get(b)?.chain ?? 0) - (last.loops.get(a)?.chain ?? 0),
+        (newest?.loops.get(b)?.chain ?? 0) - (newest?.loops.get(a)?.chain ?? 0),
     )
     .slice(0, top);
   const head = [
@@ -412,19 +601,12 @@ export function loopTable(
       (settle != null ? ' | ---: | ---' : '') +
       ' | --- |',
   ];
+  const numbers = (settle ?? newest)?.numbers ?? false;
   const rows: Array<Record<string, unknown>> = [];
   const body = ordered.map(k => {
-    const h =
-      settle?.loops.get(k) ??
-      last.loops.get(k) ??
-      ([...rungs]
-        .reverse()
-        .map(r => r.loops.get(k))
-        .find(x => x != null) as LoopHit);
+    const h = newestHit(rungs, settle, k);
     const series = rungs.map(r => r.loops.get(k)?.chain ?? null);
     const atSettle = settle != null ? (settle.loops.get(k) ?? null) : undefined;
-    const pending =
-      atSettle === undefined ? null : atSettle != null ? 'PENDING' : 'gone';
     rows.push({
       key: k,
       kind: h.kind,
@@ -433,29 +615,34 @@ export function loopTable(
       counters: (atSettle ?? h).counters,
       chain: series,
       settle_chain: atSettle === undefined ? null : (atSettle?.chain ?? 0),
-      pending_at_settle: pending === 'PENDING',
+      pending_at_settle: atSettle != null,
+      confirmed: h.confirmed,
       why: h.why,
       example_id: h.exampleId,
     });
     return (
-      `| \`${esc(clampLabel(h.fn, 50))}\` | ${h.kind} | \`${esc(clampLabel(h.owner, 70))}\` | ${esc(counterCell(atSettle ?? h, (settle ?? last).numbers))} | ` +
+      `| \`${esc(clampLabel(h.fn, 50))}\` | ${h.kind} | \`${esc(clampLabel(h.owner, 70))}\` | ${esc(counterCell(atSettle ?? h, numbers))} | ` +
       series.map(v => (v == null ? '—' : formatNumber(v))).join(' | ') +
-      (settle != null
-        ? ` | ${atSettle != null ? formatNumber(atSettle.chain) : '0'} | ${pending === 'PENDING' ? '**PENDING**' : 'gone'}`
-        : '') +
+      (atSettle !== undefined ? ` | ${settleCell(atSettle)}` : '') +
       ` | ${h.why} (@${h.exampleId}) |`
     );
   });
-  return {lines: [...head, ...body], rows, total: keys.size, pendingAtSettle};
+  return {
+    lines: [...head, ...body],
+    rows,
+    total: all.length,
+    pendingAtSettle,
+    unconfirmed,
+  };
 }
 
 const NOTE =
-  '_Per rung: the reaction-chain length of a promise loop (each parked attempt adds reactions behind the one root promise; memlab_pending_promises prints the same chain), or the number of pending timers of a timer loop. **PENDING** at settle: the loop is still waiting once the app idled; one that also grows per rung, or carries a growing attempt counter, is a loop a fault or a stall left retrying. A counter reads `numbers not captured` when the capture has no numeric values. Scope capture alone does not prove timer rescheduling: unnamed timers need a direct scheduling call in captured source (up to 16 KiB per callback); missing or truncated source and indirect scheduling are not classified as loops._';
+  '_Per rung: the reaction-chain length of a promise loop (each parked attempt adds reactions behind the one root promise; memlab_pending_promises prints the same chain), or the number of pending timers of a timer loop. **PENDING** at settle: the loop is still waiting once the app idled; one that also grows per rung, or carries a growing attempt counter, is a loop a fault or a stall left retrying. A counter reads `numbers not captured` when the capture has no numeric values. A timer is confirmed by a direct `setTimeout` / `setInterval` call with itself in its captured source (up to 16 KiB per callback); indirect scheduling is not classified as a loop. When the source cannot be read (missing, truncated or unparseable), a timer whose only sign is a callback its own scope reaches reads `pending (unconfirmed)`: a one-shot callback that another closure also captures looks the same in a heap snapshot, so it is not counted as a loop pending at settle._';
 
 export function registerRetryLoops(server: McpServer): void {
   server.tool(
     'memlab_retry_loops',
-    'Pending retry / poll / backoff loops: a promise loop (a pending root whose `.then` handler is named like a loop — retry, poll, backoff, reconnect, loop — or keeps an attempt counter in its own scope, the chain of parked attempts behind it walked as memlab_pending_promises does) and a self-rescheduling timer (a pending setTimeout / scheduler / browser timer whose captured callback source schedules itself, or is named like a loop). One row per loop: its owner, the attempt counter its scope keeps (numeric when the capture has numbers), the chain length per rung, and whether it is still pending at settle. With no ladder, reads the active snapshot (or `snapshot`). A loop is one promise or one timer at any moment, so promise and timer counts read it as 1 while its backlog grows.',
+    'Pending retry / poll / backoff loops: a promise loop (a pending root whose `.then` handler is named like a loop — retry, poll, backoff, reconnect, loop — or keeps an attempt counter in its own scope, the chain of parked attempts behind it walked as memlab_pending_promises does) and a self-rescheduling timer (a pending setTimeout / scheduler / browser timer whose captured callback source schedules itself, or is named like a loop; when the source cannot be read, one whose callback reaches itself through its scope is listed `unconfirmed`, since a one-shot callback another closure captures reads the same). Names match as whole words in any case (`scheduleRetry`, `withBackoff`; `ApolloLink` is not a poll). One row per loop: its owner, the attempt counter its scope keeps (numeric when the capture has numbers), the chain length per rung, and whether it is still pending at settle. With no ladder, reads the active snapshot (or `snapshot`). A loop is one promise or one timer at any moment, so promise and timer counts read it as 1 while its backlog grows.',
     {
       run_dir: z
         .string()
@@ -550,10 +737,17 @@ export function registerRetryLoops(server: McpServer): void {
           );
         }
         const t = loopTable(rungs, settle, params.top);
-        const pendingAtSettle = t.pendingAtSettle;
+        const shown =
+          t.rows.length < t.total
+            ? ` (top ${formatNumber(t.rows.length)})`
+            : '';
+        const weak =
+          t.unconfirmed > 0
+            ? `, ${formatNumber(t.unconfirmed)} unconfirmed`
+            : '';
         return structuredResult(
           [
-            `## Retry loops (${rungs.length} rungs${settle != null ? ' + settle' : ''}): ${formatNumber(t.total)} loop(s)${settle != null ? `, ${formatNumber(pendingAtSettle)} pending at settle` : ''}${t.rows.length < t.total ? ` (${formatNumber(t.rows.length)} shown)` : ''}`,
+            `## Retry loops (${rungs.length} rungs${settle != null ? ' + settle' : ''}): ${formatNumber(t.total)} loop(s)${shown}${weak}${settle != null ? `, ${formatNumber(t.pendingAtSettle)} confirmed loop(s) pending at settle` : ''}`,
             '',
             ...(lad.settleNote != null
               ? [`> ⚠️ **Settle:** ${lad.settleNote}`, '']

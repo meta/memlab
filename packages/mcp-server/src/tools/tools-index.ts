@@ -73,7 +73,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_retry_loops',
-        'Pending retry / poll / backoff loops that a promise or timer count reads as 1: a pending promise root whose handler is named like a loop or keeps an attempt counter (with the chain of parked attempts behind it), and a timer whose callback reschedules itself. Per loop: owner, attempt counter (numeric when captured), chain length per rung, and whether it is still pending at settle.',
+        'Pending retry / poll / backoff loops that a promise or timer count reads as 1: a pending promise root whose handler is named like a loop or keeps an attempt counter (with the chain of parked attempts behind it), and a pending timer whose captured callback source schedules itself or that is named like a loop (when the source cannot be read, a callback that reaches itself through its scope is `unconfirmed`: a one-shot callback another closure captures reads the same). Per loop: owner, attempt counter (numeric when captured), chain length per rung, and whether it is still pending at settle.',
       ],
       [
         'memlab_sweep',

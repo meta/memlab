@@ -500,8 +500,13 @@ Some leaks are invisible in every heap figure. These tools find them:
   a pending timer (Node.js `Timeout`, a scheduler task record, a browser
   timer) whose captured callback source directly schedules itself
   (`function tick() { …; setTimeout(tick, d); }`) or is named like a loop.
-  Scope capture alone is not enough: unnamed timers with missing or truncated
-  source, or indirect scheduling, are not classified as loops. Each row prints the
+  Names match as whole words in any case (`scheduleRetry`, `sendHeartbeat`;
+  `ApolloLink` is not a poll). Indirect scheduling is not classified as a
+  loop. When the source cannot be read (missing, truncated, over the parse
+  cap, or not parseable as a module or a script), a timer whose callback
+  reaches itself through its scope is listed as `unconfirmed` and reads
+  `pending (unconfirmed)` at settle: a one-shot callback that another closure
+  also captures looks the same in a snapshot. Each row prints the
   owner path, the attempt counter (its value when the snapshot has numbers,
   else `numbers not captured`), the reaction-chain length of a promise loop
   (or the pending timers of a timer loop) per rung, and **PENDING** or `gone`
