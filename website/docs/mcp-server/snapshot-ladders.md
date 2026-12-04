@@ -110,9 +110,13 @@ record or a browser timer) whose callback holds one of the collection's keys
 or values in its own scope: a per-entry expiry or cleanup, `bounded-by-time`,
 with the delay. A timer that only sees the collection, such as a top-level
 poller, is listed but not counted. The other is a cap next to it: a `max…`,
-`limit` or `capacity` field on its owner or in its closure scope at or above
-its current size, or an LRU shape (a Map plus a linked list),
-`bounded-by-cap`. Otherwise it answers `no-bound-found`, or `numbers not
+`limit` or `capacity` field on its owner object at or above its current
+size, a closure-scope constant whose name shares a word with the name the
+scope holds the collection under (`MAX_CACHE_SIZE` for `cache`; any other
+constant of an enclosing scope is only listed), or an LRU shape (a Map plus
+a linked list), `bounded-by-cap`. A cap in characters or bytes
+(`maxRetainedLogChars`) is reported in its unit and not compared with the
+entry count; a duration (`…Ms`, `ttl`, `timeout`) is not a cap. Otherwise it answers `no-bound-found`, or `numbers not
 captured` when the snapshot was taken without numeric values (see
 [Capture Numbers](heap-snapshots.md#capture-numbers)), because a cap and a
 delay are numbers. Each answer lists its evidence; read the timer or the cap

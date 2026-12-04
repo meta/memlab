@@ -72,13 +72,7 @@ const CAP_WORDS = new Set([
  * contain the letters.
  */
 export function isCapName(name: string): boolean {
-  const words = name
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-    .split(/[^A-Za-z0-9]+/)
-    .filter(Boolean)
-    .map(w => w.toLowerCase());
-  return words.some(w => CAP_WORDS.has(w));
+  return nameWords(name).some(w => CAP_WORDS.has(w));
 }
 // Linked-list fields of an LRU next to its Map.
 const LIST_FIELDS = [
@@ -140,15 +134,103 @@ function ownerName(o: IHeapNode): string {
   return o.name.startsWith('system / Context') ? '(closure scope)' : o.name;
 }
 
+function nameWords(name: string): string[] {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .map(w => w.toLowerCase());
+}
+
+// Words that say what a cap measures in, when it is not entries.
+const SIZE_UNIT_WORDS: Record<string, string> = {
+  char: 'characters',
+  chars: 'characters',
+  characters: 'characters',
+  byte: 'bytes',
+  bytes: 'bytes',
+  kb: 'KB',
+  mb: 'MB',
+  gb: 'GB',
+};
+// A duration is not a cap on how many entries a collection holds.
+const TIME_WORDS = new Set([
+  'ms',
+  'millis',
+  'sec',
+  'secs',
+  'seconds',
+  'minutes',
+  'age',
+  'ttl',
+  'timeout',
+  'delay',
+  'interval',
+]);
+// Words a cap name and a collection name share without naming one thing.
+const GENERIC_WORDS = new Set([
+  ...CAP_WORDS,
+  'size',
+  'count',
+  'entries',
+  'items',
+  'num',
+  'total',
+  'default',
+  'the',
+]);
+
+/** `characters` for `maxRetainedLogChars`, else null (entries). */
+export function capUnit(name: string): string | null {
+  for (const w of nameWords(name)) {
+    if (SIZE_UNIT_WORDS[w] != null) return SIZE_UNIT_WORDS[w];
+  }
+  return null;
+}
+
+/**
+ * A closure scope's constant caps the collection only when its name shares a
+ * word with the name the scope holds the collection under
+ * (`MAX_CACHE_SIZE` for `cache`): every constant in an enclosing module
+ * scope sits next to every collection in it, and an unrelated
+ * `RENDER_INFO_SIZE_LIMIT` read as the cap of a time-bounded collection.
+ */
+function scopeCapNamesCollection(
+  capName: string,
+  heldAs: readonly string[],
+): boolean {
+  const own = nameWords(capName).filter(w => !GENERIC_WORDS.has(w));
+  if (own.length === 0) return false;
+  return heldAs.some(h =>
+    nameWords(h).some(w => !GENERIC_WORDS.has(w) && own.includes(w)),
+  );
+}
+
+/** The edge names `owner` holds `c` under. */
+function heldAsNames(owner: IHeapNode, c: IHeapNode): string[] {
+  const out: string[] = [];
+  for (const e of owner.references) {
+    if (e.toNode.id === c.id) out.push(label(e));
+  }
+  return out;
+}
+
 /** Cap fields next to the collection, with their values when captured. */
 function capsOf(
   owners: readonly IHeapNode[],
-): Array<{field: Field; value: number | null}> {
-  const out: Array<{field: Field; value: number | null}> = [];
+  c: IHeapNode,
+): Array<{field: Field; value: number | null; unit: string | null}> {
+  const out: Array<{field: Field; value: number | null; unit: string | null}> =
+    [];
   for (const o of owners) {
+    const scope = o.name.startsWith('system / Context');
+    const heldAs = scope ? heldAsNames(o, c) : [];
     for (const f of fieldsOf(o)) {
       if (!isNumberNode(f.node) || !isCapName(f.name)) continue;
-      out.push({field: f, value: numberValue(f.node)});
+      if (nameWords(f.name).some(w => TIME_WORDS.has(w))) continue;
+      if (scope && !scopeCapNamesCollection(f.name, heldAs)) continue;
+      out.push({field: f, value: numberValue(f.node), unit: capUnit(f.name)});
     }
   }
   return out;
@@ -407,16 +489,18 @@ export function boundEvidence(
         )}) see the collection but hold none of its entries (a poller, a flush or a sweep); it bounds the collection only if it evicts: read its source`,
     );
   }
-  const caps = capsOf(owners);
+  const caps = capsOf(owners, c);
   const size = entries ?? 0;
-  for (const {field, value} of caps.slice(0, 5)) {
+  for (const {field, value, unit} of caps.slice(0, 5)) {
     lines.push(
       `cap: \`${ownerName(field.owner)}.${field.name}\` = ${value != null ? fmt(value) : numbers ? '(no value)' : '(value not captured)'}` +
-        (value != null && entries != null
-          ? value >= size
-            ? ` (≥ ${fmt(size)} entries now)`
-            : ` (below the ${fmt(size)} entries now: not enforced on this collection)`
-          : ''),
+        (value != null && unit != null
+          ? ` ${unit} (not comparable with the ${fmt(size)} entries now)`
+          : value != null && entries != null
+            ? value >= size
+              ? ` (≥ ${fmt(size)} entries now)`
+              : ` (below the ${fmt(size)} entries now: not enforced on this collection)`
+            : ''),
     );
   }
   const lru = lruShape(c, owners);
@@ -436,7 +520,11 @@ export function boundEvidence(
         .join(', ')}`,
     );
   }
-  const enforced = caps.find(x => x.value != null && x.value >= size);
+  // A cap in characters or bytes on the owner bounds it too, but its value
+  // says nothing about the entry count.
+  const enforced =
+    caps.find(x => x.value != null && x.unit == null && x.value >= size) ??
+    caps.find(x => x.value != null && x.unit != null);
   let verdict: BoundVerdict;
   let summary: string;
   if (holding.length > 0) {
@@ -445,7 +533,7 @@ export function boundEvidence(
     summary = `${holding.length} pending timer(s) hold it (\`${t.callback.name || '(anonymous)'}\`${t.delay != null ? `, ${fmt(t.delay)} ms` : ''})`;
   } else if (enforced != null) {
     verdict = 'bounded-by-cap';
-    summary = `\`${ownerName(enforced.field.owner)}.${enforced.field.name}\` = ${fmt(enforced.value as number)}`;
+    summary = `\`${ownerName(enforced.field.owner)}.${enforced.field.name}\` = ${fmt(enforced.value as number)}${enforced.unit != null ? ` ${enforced.unit}` : ''}`;
   } else if (lru != null) {
     verdict = 'bounded-by-cap';
     summary = `LRU shape on \`${ownerName(lru.owner)}\``;

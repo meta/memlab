@@ -116,8 +116,32 @@ for (let i = 0; i < 20; i++) {
     }, 1),
   });
 }
+// A module-scope constant beside a module-scope Map it does not cap, and a
+// cap in characters on the owner of a log array.
+const RENDER_INFO_SIZE_LIMIT = 10_000;
+const tracedScope = new Map();
+for (let i = 0; i < 30; i++) tracedScope.set(`t${i}`, {i});
+const MAX_SPAN_CACHE = 2_000;
+const spanCache = new Map();
+for (let i = 0; i < 30; i++) spanCache.set(`sp${i}`, {i});
+class LogStoreFixture {
+  constructor() {
+    this.maxRetainedLogChars = 62_914_560;
+    this.logs = new Map();
+  }
+}
+const logStore = new LogStoreFixture();
+for (let i = 0; i < 40; i++) logStore.logs.set(`l${i}`, {i});
+const scopeReader = () => [
+  RENDER_INFO_SIZE_LIMIT,
+  tracedScope,
+  MAX_SPAN_CACHE,
+  spanCache,
+];
 await new Promise(resolve => setTimeout(resolve, 50));
 globalThis.__boundFixture = {
+  scopeReader,
+  logStore,
   capped,
   lru,
   unboundedFixture,
@@ -205,6 +229,38 @@ test('a Map under a cap at or above its size is bounded-by-cap', () => {
   assert.equal(b.entries, 50);
   assert.match(b.summary, /CappedStoreFixture\.limit` = 500/);
   assert.ok(b.lines.some(l => /≥ 50 entries now/.test(l)));
+});
+
+test('an unrelated constant of the enclosing scope is not a cap', () => {
+  const b = boundEvidence(snapN, mapOf(snapN, 'scope', 'tracedScope'));
+  assert.equal(b.verdict, 'no-bound-found', b.lines.join('\n'));
+  assert.ok(!b.lines.some(l => /^cap: /.test(l)), b.lines.join('\n'));
+  // Still listed as a number of the scope, for the reader.
+  assert.ok(
+    b.lines.some(l =>
+      /numbers in the owning scope: .*RENDER_INFO_SIZE_LIMIT/.test(l),
+    ),
+    b.lines.join('\n'),
+  );
+  // A scope constant named for the collection caps it.
+  const named = boundEvidence(snapN, mapOf(snapN, 'scope', 'spanCache'));
+  assert.equal(named.verdict, 'bounded-by-cap', named.lines.join('\n'));
+  assert.match(named.summary, /MAX_SPAN_CACHE` = 2,000/);
+});
+
+test('a cap in characters is not compared with the entry count', () => {
+  const b = boundEvidence(snapN, mapOf(snapN, 'LogStoreFixture', 'logs'));
+  assert.equal(b.verdict, 'bounded-by-cap', b.lines.join('\n'));
+  assert.match(b.summary, /maxRetainedLogChars` = 62,914,560 characters$/);
+  assert.ok(
+    b.lines.some(l =>
+      /62,914,560 characters \(not comparable with the 40 entries now\)/.test(
+        l,
+      ),
+    ),
+    b.lines.join('\n'),
+  );
+  assert.ok(!b.lines.some(l => /≥ 40 entries now/.test(l)));
 });
 
 test('a Map plus a linked list is an LRU: bounded-by-cap', () => {
