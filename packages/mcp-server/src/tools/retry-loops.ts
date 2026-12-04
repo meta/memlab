@@ -52,29 +52,18 @@ import {structuredResult} from '../structured.js';
 import {clampLabel, errorResult, formatNumber} from '../utils.js';
 import {ladderOf} from './verdict-table.js';
 
-/** Words a loop's function or module is named with, lower case. */
-const LOOP_WORDS = new Set([
-  'retry',
-  'retries',
-  'retrying',
-  'retrier',
-  'backoff',
-  'reconnect',
-  'reconnecting',
-  'reconnection',
-  'keepalive',
-  'heartbeat',
-  'heartbeats',
-  'loop',
-  'looper',
-  'polling',
-  'poller',
-]);
+/**
+ * A word a loop's function or module is named with, lower case, in any of its
+ * forms: `retryable`, `retried`, `retryer`, `reconnects`, `reconnected`,
+ * `loops`. Not `retrieve` / `retrieval` (not a retry) or `loopback`.
+ */
+const LOOP_WORD =
+  /^(?:retry\w*|retri(?:es|ed|ers?)|backoffs?|reconnect\w*|keepalives?|heartbeat\w*|loop(?:s|ers?|ing)?|polling|pollers?)$/;
 /** Two-word spellings of the same (`backOff`, `keepAlive`, `heartBeat`). */
-const LOOP_WORD_PAIRS: ReadonlyArray<[string, string]> = [
-  ['back', 'off'],
-  ['keep', 'alive'],
-  ['heart', 'beat'],
+const LOOP_WORD_PAIRS: ReadonlyArray<[string, RegExp]> = [
+  ['back', /^offs?$/],
+  ['keep', /^alive$/],
+  ['heart', /^beats?$/],
 ];
 
 /** `scheduleRetry` → schedule, retry; `PromiseRetryLoop` → promise, retry, loop. */
@@ -99,9 +88,9 @@ export function namedLikeLoop(
   const words = nameWords(name);
   return words.some(
     (w, i) =>
-      LOOP_WORDS.has(w) ||
+      LOOP_WORD.test(w) ||
       (of === 'function' && w === 'poll') ||
-      LOOP_WORD_PAIRS.some(([a, b]) => w === a && words[i + 1] === b),
+      LOOP_WORD_PAIRS.some(([a, b]) => w === a && b.test(words[i + 1] ?? '')),
   );
 }
 /** Scope variables a retry loop counts its attempts in. */

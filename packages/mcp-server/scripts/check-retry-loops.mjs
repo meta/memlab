@@ -253,7 +253,28 @@ test('loop names are whole words, in any case', () => {
   ]) {
     assert.equal(namedLikeLoop(name, 'function'), true, name);
   }
-  for (const name of ['ApolloLink_request', 'then_$0', 'loopback', 'reTry']) {
+  for (const name of [
+    'retryableFetch',
+    'onRetried',
+    'RetryerImpl',
+    'onReconnected',
+    'reconnects',
+    'runLoops',
+    'scheduleRetries',
+    'backOffs',
+    'heartBeats',
+  ]) {
+    assert.equal(namedLikeLoop(name, 'function'), true, name);
+  }
+  for (const name of [
+    'ApolloLink_request',
+    'then_$0',
+    'loopback',
+    'reTry',
+    'retrieveItems',
+    'onRetrieval',
+    'retroTheme',
+  ]) {
     assert.equal(namedLikeLoop(name, 'function'), false, name);
   }
   assert.equal(namedLikeLoop('ChatPollsSendPollVote', 'module'), false);
