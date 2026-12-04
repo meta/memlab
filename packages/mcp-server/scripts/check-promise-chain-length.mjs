@@ -41,8 +41,12 @@ if (!fs.existsSync(path.join(dist, 'promise-chains.js'))) {
 }
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
 const {reactionChain, reactionChainRoots} = await load('promise-chains.js');
-const {registerPendingPromises, settleChainFlags, chainBaselineIndex} =
-  await load('tools/pending-promises.js');
+const {
+  registerPendingPromises,
+  settleChainFlags,
+  chainBaselineIndex,
+  withChain,
+} = await load('tools/pending-promises.js');
 const {withSnapshotAt} = await load('snapshot-borrow.js');
 const core = (await import('@memlab/core')).default;
 core.config.errorHandling = core.ErrorHandling.Throw;
@@ -219,5 +223,30 @@ test('the baseline is the last rung before the fault window', () => {
       null,
     ),
     [],
+  );
+});
+
+test('a chain at the walk cap reads as a floor and is still flagged at settle', () => {
+  assert.equal(withChain(1, 200_000, true), '1 (chain ≥200,000)');
+  assert.equal(withChain(1, 6), '1 (chain 6)');
+  const lines = settleChainFlags(
+    [
+      {
+        label: 'stuck',
+        series: [200_000, 200_000],
+        settle: 200_000,
+        settlePending: 1,
+        settleShown: 1,
+        settleCapped: true,
+      },
+    ],
+    0,
+    'c0',
+    null,
+  ).join('\n');
+  assert.match(lines, /1 root\(s\) still pending at settle/, lines);
+  assert.match(
+    lines,
+    /≥200,000 at settle \(at the walk cap, so not comparable with c0;/,
   );
 });
