@@ -105,6 +105,32 @@ test('parseReportClaims: inline keys, heading keys, negation, code fences', () =
   );
 });
 
+test('parseReportClaims: verdict words in backticks are not populations', () => {
+  const claims = parseReportClaims(
+    [
+      '- `Foo` is unbounded: Shape `linear`, gate `PASS`.',
+      '- `Bar` is bounded (`step→flat`, FAIL `one-time`, owner `production`).',
+    ].join('\n'),
+  );
+  assert.deepEqual(
+    claims.map(c => [c.key, c.claims]),
+    [
+      ['Foo', ['unbounded']],
+      ['Bar', ['bounded']],
+    ],
+  );
+});
+
+test('parseReportClaims: a negated claim is not the positive claim', () => {
+  const of = line => parseReportClaims(line).map(c => c.claims);
+  assert.deepEqual(of('`Foo` shows no production leak.'), [['not-leak']]);
+  assert.deepEqual(of('`Foo` is not a confirmed leak.'), [['not-leak']]);
+  assert.deepEqual(of("`Foo` isn't a real leak."), [['not-leak']]);
+  assert.deepEqual(of('`Foo` is not unbounded.'), []);
+  assert.deepEqual(of('`Foo` is not dev-only.'), []);
+  assert.deepEqual(of('`Foo` is a production leak.'), [['leak']]);
+});
+
 test('each claim is recomputed with the leak gate and contradictions are flagged', async () => {
   let shape;
   let handler;

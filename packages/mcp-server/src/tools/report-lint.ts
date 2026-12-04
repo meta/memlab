@@ -44,7 +44,7 @@ export interface ReportClaim {
 const CLAIM_WORDS: Array<[ClaimClass, RegExp]> = [
   [
     'not-leak',
-    /\b(?:not an? (?:real |production )?leak|no leak|isn'?t a leak|not leaking)\b/i,
+    /\b(?:not|no|isn'?t|never)\s+(?:(?:an?|the|real|production|confirmed|true|actual)\s+){0,3}leaks?\b|\bnot leaking\b/i,
   ],
   ['dev-only', /\bdev(?:elopment)?[- ]only\b|\bdev(?:tools)? artifacts?\b/i],
   [
@@ -62,10 +62,50 @@ const CLAIM_WORDS: Array<[ClaimClass, RegExp]> = [
   ],
 ];
 
-/** A backtick span that names a population, not code or a tool. */
+/**
+ * A negated classification states none: "not unbounded" is not a bounded
+ * claim, and "not dev-only" says nothing the gate checks.
+ */
+const NEGATED =
+  /\b(?:not|no|isn'?t|aren'?t|never|nor)\s+(?:(?:an?|really|truly|actually|yet)\s+)?(?:unbounded|bounded|capped|transient|dev(?:elopment)?[- ]only)\b/gi;
+
+/**
+ * Words the tools print in backticks that are verdicts, not populations: the
+ * growth shapes, the gate's classes, check ids and owner kinds.
+ */
+const VERDICT_WORDS = new Set([
+  'linear',
+  'step→flat',
+  'late-step',
+  'drains-at-settle',
+  'transient',
+  'flat',
+  'unknown',
+  'one-time',
+  'bounded',
+  'dev',
+  'aggregate',
+  'artifact',
+  'last_interval',
+  'settle',
+  'shape',
+  'production',
+  'known_family',
+  'bound',
+  'production-dev-shortest',
+  'dev-only',
+  'PASS',
+  'FAIL',
+  'AMBIGUOUS',
+]);
+
+/** A backtick span that names a population, not code, a tool or a verdict. */
 function isPopulationKey(span: string): boolean {
   const s = span.trim();
   if (s.length < 3 || s.length > 160) return false;
+  if (VERDICT_WORDS.has(s) || /^(?:PASS|FAIL|AMBIGUOUS)\b/.test(s)) {
+    return false;
+  }
   if (
     /^memlab_|^[\d.,\s%+→-]+$|^\/|^~\/|\.(heapsnapshot|md|json|ts|js)$/.test(s)
   )
@@ -77,7 +117,13 @@ function isPopulationKey(span: string): boolean {
 function claimsOf(text: string): ClaimClass[] {
   const out: ClaimClass[] = [];
   let rest = text;
-  for (const [cls, re] of CLAIM_WORDS) {
+  const notLeak = CLAIM_WORDS[0][1];
+  if (notLeak.test(rest)) {
+    out.push('not-leak');
+    rest = rest.replace(new RegExp(notLeak.source, 'gi'), ' ');
+  }
+  rest = rest.replace(NEGATED, ' ');
+  for (const [cls, re] of CLAIM_WORDS.slice(1)) {
     if (re.test(rest)) {
       out.push(cls);
       // "not a leak" also reads "leak": drop the phrase once it is counted.
