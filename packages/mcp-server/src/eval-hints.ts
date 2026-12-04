@@ -209,7 +209,7 @@ export function evalErrorHint(message: string): string | null {
       message,
     )
   ) {
-    return '`snapshot.getNodeById(id)` (and every helper that resolves an id) returns null for an id that is not in THIS snapshot. Ids differ between snapshots, and an id printed from another one is not here. Check for null before using the node.';
+    return '`snapshot.getNodeById(id)` (and every helper that resolves an id) returns null for an id that is not in THIS snapshot, and `helpers.edgeTarget` returns null for an edge the node does not have. Ids differ between snapshots, and an id printed from another one is not here. Check for null before using the node. To follow several edges, `helpers.walk(id, "a.b.c")` never throws on a missing hop and returns `{id, stoppedAt, available}` (the edges where it stopped); `helpers.edgeTarget(id, name, {strict: true})` throws with the edges that are there.';
   }
   if (
     /Cannot read properties of undefined \(reading '(toNode|fromNode|name_or_index)'\)/.test(

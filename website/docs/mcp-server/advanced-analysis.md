@@ -152,6 +152,13 @@ it.
 - `helpers.groupByShape(ids)`, `helpers.topRetainers(ids)` (who outside a set
   holds it), `helpers.referrerChains(id)` and `helpers.edgeWalk(id, names)`
   replace the walks people otherwise write by hand.
+- `helpers.walk(id, "timer.context.s.table")` follows a path of edges (also
+  `["listeners", 0, "callback"]`, or `[n]` for an element edge) and never
+  throws on a missing hop: it returns `{found, id, at, stoppedAt,
+  missingEdge, available}`, where `available` lists the edges of the node it
+  stopped on. `helpers.edgeTarget(id, name, {strict: true})` throws with
+  those edges instead of returning null. Chaining `edgeTarget` calls fails
+  the whole query at the first missing hop.
 - A result over 8 KB (`max_result_bytes`, or `max_output_chars`) prints as
   a summary: `__count` (the number of entries), `__top` (the 10 largest by a
   numeric field such as `retainedSize` or `count`, or by value for a

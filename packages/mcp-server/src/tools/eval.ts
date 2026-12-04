@@ -1680,6 +1680,104 @@ export function rungContextFor(
   });
 }
 
+/** `helpers.walk(nodeOrId, path)`: where the path led, or where it stopped. */
+export interface WalkPathResult {
+  found: boolean;
+  /** The node at the end of the path; null when a hop is missing. */
+  id: number | null;
+  node: unknown;
+  /** The last node reached (the end, or the one missing the next hop). */
+  at: number | null;
+  /** The part of the path that was walked (`(start)` for none). */
+  stoppedAt: string;
+  /** The hop that was not there. */
+  missingEdge: string | null;
+  /** The edge names on the node where the walk stopped (`[0..n]` for elements). */
+  available: string[];
+}
+
+interface WalkHop {
+  name: string;
+  element: boolean;
+  /** As printed: `name` or `[n]`. */
+  text: string;
+}
+
+/** True for the path argument of `helpers.walk(nodeOrId, path)`. */
+export function isWalkRoute(
+  x: unknown,
+): x is string | ReadonlyArray<string | number> {
+  if (typeof x === 'string') return true;
+  return (
+    Array.isArray(x) &&
+    x.length > 0 &&
+    x.every(p => typeof p === 'string' || typeof p === 'number')
+  );
+}
+
+/**
+ * The hops of a path: `"a.b[0].c"` or `["a", "b", 0, "c"]` (a number, or a
+ * `"[0]"` string, is an element edge; a dotted string in an array is split).
+ */
+export function walkHops(
+  route: string | ReadonlyArray<string | number>,
+): WalkHop[] {
+  const parts = typeof route === 'string' ? [route] : route;
+  const hops: WalkHop[] = [];
+  for (const part of parts) {
+    if (typeof part === 'number') {
+      hops.push({name: String(part), element: true, text: `[${part}]`});
+      continue;
+    }
+    for (const m of part.matchAll(/\[(\d+)\]|([^.[\]]+)/g)) {
+      if (m[1] != null) {
+        hops.push({name: m[1], element: true, text: `[${m[1]}]`});
+      } else if (m[2] != null && m[2] !== '') {
+        hops.push({name: m[2], element: false, text: m[2]});
+      }
+    }
+  }
+  return hops;
+}
+
+/** The node one hop on, or null. Hidden edges are skipped, as in derefPath. */
+function followHop(node: IHeapNode, hop: WalkHop): IHeapNode | null {
+  for (const e of node.references) {
+    if (e.type === 'hidden') continue;
+    if (hop.element && e.type !== 'element') continue;
+    if (String(e.name_or_index) === hop.name) return e.toNode;
+  }
+  return null;
+}
+
+const MAX_AVAILABLE_EDGES = 40;
+
+/**
+ * A node's edge names, in order, without duplicates: element edges as one
+ * `[0..n]` entry, at most 40 names (then `…+N more`).
+ */
+export function edgeNamesOf(node: IHeapNode): string[] {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  let elements = 0;
+  let more = 0;
+  for (const e of node.references) {
+    if (e.type === 'hidden') continue;
+    if (e.type === 'element') {
+      elements++;
+      continue;
+    }
+    const name = String(e.name_or_index);
+    if (seen.has(name)) continue;
+    seen.add(name);
+    if (names.length < MAX_AVAILABLE_EDGES) names.push(name);
+    else more++;
+  }
+  if (elements > 0) names.push(`[0..${elements - 1}]`);
+  if (more > 0) names.push(`…+${more} more`);
+  return names;
+}
+
 /**
  * Every `helpers` name. `mode: "lint"` runs WITHOUT a snapshot, so it cannot
  * construct the helpers object to read its keys; `helpersImpl` is checked
@@ -2343,7 +2441,7 @@ export function registerEval(server: McpServer): void {
             'iterByClass(name, {type?, instancesOnly?})->nodes[] & iterByType(type)->nodes[] (INDEXED iteration — no full scan; instancesOnly defaults TRUE and drops the constructor closure, the `Foo (prototype)` object, `system/SharedFunctionInfo/Foo` and the string `"Foo"`, which otherwise come back as class members whose only "properties" are length/map and make a per-instance loop produce garbage; a class with no live instances gives []), ' +
             'classCounts({pattern?, type?, minCount?, baseline?, minDelta?})->[{name,type,count,selfSize, baselineCount?, delta?}] (one-pass histogram, cached; with `baseline` (a resident handle) only classes that grew by ≥minDelta, largest delta first), ' +
             "entries(nodeOrId, {limit?, keyPattern?})->[{key,value}] (generic Map/Set/WeakMap/Array/object walk, holes filtered; keyPattern is a case-insensitive regex on the key or the key node's name), " +
-            'edgeTarget(nodeOrId, edgeName)->node|null, walkChain(startOrNode, edgeName, {maxHops?, collectIds?})->{length, terminated:"cycle"|"end"|"cap", truncated} (USE THIS instead of a hand-written `while` over `.next` — a hand-rolled loop cannot tell a circular list from its own hop cap, and reports the cap as if it were the length), isRealDetached(node)->boolean (same filtering the tools apply internally), detachedElements()->ids[] (detached DOM elements only, not the Blink records attached to them), countShapes({name: [props]})->{name: count} (plain objects having every listed property, through the property index), countStrings(regex, {prefix?, maxLen?})->number (string nodes matching, from the type index and memoized per question; `prefix` narrows through the prefix buckets, `maxLen` skips longer strings), moduleState(moduleName, {limit?})->rows[]|null (the module\'s scope variables and export properties, each {kind, name, id, type, class, self_size, retained_size}, largest retained first), fiberText(componentName, {limit?, maxLen?})->[{fiber, text}] (what each mounted instance renders, below the fold included), ' +
+            'edgeTarget(nodeOrId, edgeName, {strict?})->node|null (strict: throws listing the edges that are there), walk(nodeOrId, "a.b[0].c")->{found, id, at, stoppedAt, missingEdge, available} (a path that never throws on a missing hop), walkChain(startOrNode, edgeName, {maxHops?, collectIds?})->{length, terminated:"cycle"|"end"|"cap", truncated} (USE THIS instead of a hand-written `while` over `.next` — a hand-rolled loop cannot tell a circular list from its own hop cap, and reports the cap as if it were the length), isRealDetached(node)->boolean (same filtering the tools apply internally), detachedElements()->ids[] (detached DOM elements only, not the Blink records attached to them), countShapes({name: [props]})->{name: count} (plain objects having every listed property, through the property index), countStrings(regex, {prefix?, maxLen?})->number (string nodes matching, from the type index and memoized per question; `prefix` narrows through the prefix buckets, `maxLen` skips longer strings), moduleState(moduleName, {limit?})->rows[]|null (the module\'s scope variables and export properties, each {kind, name, id, type, class, self_size, retained_size}, largest retained first), fiberText(componentName, {limit?, maxLen?})->[{fiber, text}] (what each mounted instance renders, below the fold included), ' +
             'dominates(id, {population?, limit?})->{count,selfSize,ids,truncated}, ' +
             'remember(name, value)/recall(name?) (persist ACROSS sessions), ' +
             'sample(items, n) (deterministic, evenly spaced), ' +
@@ -5729,6 +5827,61 @@ export async function runEval({
       return {found: true, stoppedAt: walked.join('.'), node: wrapNode(cur)};
     };
 
+    // `helpers.walk(id, 'a.b[0].c')`: derefPath for a path given as text or
+    // as an array of edge names, with `[n]` for an element edge. It never
+    // throws on a missing hop: a chained `edgeTarget(...)` that met a null
+    // halfway failed the whole eval with "Cannot read properties of null".
+    const walkPath = (
+      nodeOrId: unknown,
+      route: string | ReadonlyArray<string | number>,
+    ): WalkPathResult => {
+      const start =
+        typeof nodeOrId === 'number'
+          ? snapshot.getNodeById(nodeOrId)
+          : (unwrapNode(nodeOrId) as IHeapNode | null);
+      if (start == null) {
+        return {
+          found: false,
+          id: null,
+          node: null,
+          at: null,
+          stoppedAt: '(start)',
+          missingEdge: null,
+          available: [],
+        };
+      }
+      const hops = walkHops(route);
+      const walked: string[] = [];
+      let cur: IHeapNode = start;
+      for (const hop of hops) {
+        const next = followHop(cur, hop);
+        if (next == null) {
+          return {
+            found: false,
+            id: null,
+            node: null,
+            at: cur.id,
+            stoppedAt: walked.length > 0 ? walked.join('') : '(start)',
+            missingEdge: hop.text,
+            available: edgeNamesOf(cur),
+          };
+        }
+        walked.push(
+          walked.length > 0 && !hop.element ? `.${hop.text}` : hop.text,
+        );
+        cur = next;
+      }
+      return {
+        found: true,
+        id: cur.id,
+        node: wrapNode(cur),
+        at: cur.id,
+        stoppedAt: walked.join(''),
+        missingEdge: null,
+        available: [],
+      };
+    };
+
     // "Is there anything matching this within N hops?" — answers the question
     // derefPath needs you to already know the answer to.
     const findWithin = (
@@ -5770,16 +5923,39 @@ export async function runEval({
     // The node behind a named edge. Written from scratch in four separate
     // evals because `props()` returns {ref,name,type} wrappers, which are
     // awkward exactly when the node itself is what you need.
-    const edgeTarget = (nodeOrId: unknown, edgeName: string): unknown => {
+    // `{strict: true}` throws instead of returning null, naming the edges
+    // that ARE there, so a wrong guess fails at the hop that was wrong.
+    const edgeTarget = (
+      nodeOrId: unknown,
+      edgeName: string,
+      opts?: {strict?: boolean},
+    ): unknown => {
       const n =
         typeof nodeOrId === 'number'
           ? snapshot.getNodeById(nodeOrId)
           : (unwrapNode(nodeOrId) as IHeapNode | null);
-      if (n == null) return null;
+      if (n == null) {
+        if (opts?.strict === true) {
+          throw new Error(
+            `helpers.edgeTarget: no node ${typeof nodeOrId === 'number' ? `@${nodeOrId}` : String(nodeOrId)} in this snapshot.`,
+          );
+        }
+        return null;
+      }
       for (const e of n.references) {
         if (e.type === 'hidden') continue;
         if (String(e.name_or_index) !== edgeName) continue;
         return e.toNode.id > 3 ? wrapNode(e.toNode) : null;
+      }
+      if (opts?.strict === true) {
+        const names = edgeNamesOf(n);
+        throw new Error(
+          `helpers.edgeTarget: @${n.id} (${n.name || n.type}) has no edge "${edgeName}". ` +
+            (names.length > 0
+              ? `Its edges: ${names.join(', ')}.`
+              : 'It has no named edges.') +
+            ' `helpers.walk(id, "a.b.c")` follows a path without throwing and says where it stopped.',
+        );
       }
       return null;
     };
@@ -6528,9 +6704,24 @@ export async function runEval({
        * composes with `helpers.aggregateRetained` and `helpers.save`.
        */
       walk: (
-        predicates: Record<string, (node: unknown) => boolean>,
-        opts?: {collect?: boolean; limit?: number},
-      ): Record<string, number | number[]> => {
+        predicatesOrNode: unknown,
+        optsOrPath?: unknown,
+      ): Record<string, number | number[]> | WalkPathResult => {
+        // `walk(nodeOrId, "a.b.c")` / `walk(nodeOrId, ["a", "b", 0])`: a path.
+        if (isWalkRoute(optsOrPath)) {
+          return walkPath(predicatesOrNode, optsOrPath);
+        }
+        if (typeof predicatesOrNode === 'number') {
+          throw new Error(
+            'helpers.walk(id, path) needs the path: `helpers.walk(id, "a.b[0].c")` or `helpers.walk(id, ["a", "b", 0, "c"])`.',
+          );
+        }
+        const predicates = (predicatesOrNode ?? {}) as Record<
+          string,
+          (node: unknown) => boolean
+        >;
+        const opts = optsOrPath as
+          {collect?: boolean; limit?: number} | undefined;
         const names = Object.keys(predicates);
         // Reject a non-function predicate instead of counting zero matches for
         // it. The natural way to call this is
@@ -7153,6 +7344,7 @@ export async function runEval({
     ) {
       footer.push(
         'helpers (once per session; `helpers.help()` / `helpers.help("name")` for signatures, `mode:"describe_env"` for everything): ' +
+          'walk(id, "a.b.c") follows a path without throwing ({id, stoppedAt, available}); ' +
           'walk({name: pred}, {collect}) runs SEVERAL predicates in ONE pass — the ' +
           'node budget is cumulative across the eval, so two forEach passes on a ' +
           'multi-million-node graph aborts; byClass, nodesByClass, iterByClass, ' +
@@ -7830,11 +8022,12 @@ function describeEnvLines(): string[] {
     '- `helpers.iterByClass(name, {type?}) -> node[]` / `helpers.iterByType(type) -> node[]` — indexed iteration; no full scan, index built once per snapshot.',
     '- `helpers.classCounts({pattern?, type?, minCount?, baseline?, minDelta?}) -> [{name, type, count, selfSize, baselineCount?, delta?}]` — one-pass class histogram, cached; `pattern` is a case-insensitive regex (substring fallback). With `baseline` (a resident snapshot handle) it returns only classes that grew by at least `minDelta` (default 1), largest delta first.',
     '- `helpers.entries(nodeOrId) -> [{key, value}]` — generic container walk: Map/WeakMap (paired, SMI gaps handled), Set/WeakSet, Array (both direct `element` edges and the `(object elements)` backing store), plain object properties. Holes and `__proto__`/`map` are filtered.',
+    '- `helpers.walk(nodeOrId, "clearInterval.context.s.table") -> {found, id, node, at, stoppedAt, missingEdge, available}` — follow a path of edges (a dotted string, `[n]` for an element edge, or an array such as `["listeners", 0, "callback"]`) WITHOUT throwing: on a missing hop `id` is null, `at` is the last node reached, `stoppedAt` the part walked, and `available` the edges that node does have. Use it instead of chaining `edgeTarget(...)`, which fails the whole eval with "Cannot read properties of null" at the first missing hop. (`helpers.walk({name: predicate}, {collect?})` is the one-pass multi-predicate walk below.)',
     '- `helpers.derefPath(nodeOrId, "value._PSD.trans") -> {found, stoppedAt, missingEdge?, available?, node}` — walk a dotted edge path and, on failure, say WHICH hop failed and what was there instead. Use this instead of chaining edgeTarget: a null halfway looks identical to a null at the end, which is how a probe tests the wrong level and reports a confident zero.',
     '- `helpers.pathAll(idOrIds, "mirror.listeners[*].callback") -> {ids, hops: [{hop, nodes}]}` — every node a dotted path reaches, from one node or many. `[*]` fans out over the entries of an Array, Map or Set (as `entries` reads them) and `*` over every property. `hops` gives the node count after each hop, so an empty `ids` says which level was wrong. Distinct ids: a node reached twice counts once.',
     '- `helpers.targets(edgeName, {from?}) -> ids[]` — the nodes an edge of that name POINTS AT (distinct), across the heap or only from the `from` nodes. `byEdgeName` returns the holders.',
     '- `helpers.findWithin(nodeOrId, edgeName, {maxDepth}) -> [{path,id,name}]` — is this property anywhere within N hops, and at what path? Answers "which level is it on?" in one call.',
-    '- `helpers.edgeTarget(nodeOrId, edgeName) -> node | null` — the node behind a named edge, when you need the node and not the `{ref,name,type}` wrapper `props()` returns.',
+    '- `helpers.edgeTarget(nodeOrId, edgeName, {strict?}) -> node | null` — the node behind a named edge, when you need the node and not the `{ref,name,type}` wrapper `props()` returns. Null when the edge is missing; with `{strict: true}` it throws instead, listing the edges the node has.',
     '- `helpers.walkChain(startOrNode, edgeName, {maxHops?, collectIds?}) -> {length, terminated: "cycle" | "end" | "cap", truncated}` — walk a linked structure (`.next` update queues, `.prev` closure chains, LRU lists) and report HOW it ended. Use this rather than a hand-written loop: React update queues are CIRCULAR, and a hand-rolled `while (next && next.id !== start)` with a hop guard reports the guard as the length. A measured case printed 800 for a chain of 2,066. `terminated: "cap"` means the length is a floor. For the full per-link report (what each link captures, distinct vs repeated) use the `memlab_chain_walk` tool.',
     '- `helpers.isRealDetached(node) -> boolean` — the oddball/root filtering the detached-DOM tools apply internally, so hand-written eval counts the same set they do.',
     '- `helpers.detachedElements() -> ids[]` — detached DOM elements (`Detached <div …>`, `Detached Text`), without the Blink records attached to them.',

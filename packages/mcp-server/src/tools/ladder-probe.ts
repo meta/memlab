@@ -240,9 +240,10 @@ export const ACCESS_MECHANISMS: ReadonlyArray<{
 }> = [
   {
     id: 'edge-name',
-    label: 'edge-name lookup (withProp / byEdgeName / edgeTarget / derefPath)',
+    label:
+      'edge-name lookup (withProp / byEdgeName / edgeTarget / derefPath / walk(id, path))',
     pattern:
-      /\b(withProp|byEdgeName|edgeTarget|derefPath|findWithin|getProp)\s*\(/,
+      /\b(withProp|byEdgeName|edgeTarget|derefPath|findWithin|getProp)\s*\(|\bhelpers\.walk\s*\(\s*[^{\s]/,
   },
   {
     id: 'shape',
@@ -289,7 +290,7 @@ export const ACCESS_MECHANISMS: ReadonlyArray<{
     id: 'raw-walk',
     label: 'raw graph walk (snapshot.nodes / .references)',
     pattern:
-      /\bsnapshot\s*\.\s*(nodes|edges)\b|\.references\b|\bhelpers\.walk\s*\(/,
+      /\bsnapshot\s*\.\s*(nodes|edges)\b|\.references\b|\bhelpers\.walk\s*\(\s*\{/,
   },
 ];
 
