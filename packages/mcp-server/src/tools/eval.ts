@@ -1327,13 +1327,14 @@ function withEntryNodes<T extends object>(
   key: unknown,
   value: unknown,
 ): T {
-  Object.defineProperties(row, {
-    keyNode: {value: key == null ? null : wrapNode(key), enumerable: false},
-    valueNode: {
-      value: value == null ? null : wrapNode(value),
-      enumerable: false,
-    },
+  // Writable and configurable like a `mapEntryNodes` row's own fields.
+  const field = (v: unknown): PropertyDescriptor => ({
+    value: v == null ? null : wrapNode(v),
+    enumerable: false,
+    writable: true,
+    configurable: true,
   });
+  Object.defineProperties(row, {keyNode: field(key), valueNode: field(value)});
   return row;
 }
 

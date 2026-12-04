@@ -105,6 +105,14 @@ test('mapEntries / entries rows answer keyNode and valueNode, unprinted', async 
     code: `${map} result = helpers.mapEntries(m);`,
   });
   assert.doesNotMatch(printed.text, /keyNode|valueNode/, printed.text);
+  const assigned = await evalOn({
+    code: `'use strict'; ${map} const r = helpers.mapEntries(m)[0]; r.valueNode = r.keyNode; delete r.keyNode; result = {same: r.valueNode.id === helpers.entries(m)[0].keyNode.id, gone: r.keyNode === undefined};`,
+  });
+  assert.deepEqual(
+    assigned.value,
+    {same: true, gone: true},
+    'keyNode / valueNode are writable and configurable, as on mapEntryNodes rows',
+  );
 });
 
 test('help lists the aliases and answers one by its target', () => {
