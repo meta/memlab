@@ -41,6 +41,24 @@ export interface KnownFamily {
   finding?: string;
   /** The retainer the family was traced to. */
   retainer?: string;
+  /**
+   * Regular expressions matched against the key of a row a ladder or census
+   * tool prints (a class name, a stable key, a closure or retainer label). A
+   * row matching one is annotated `known: <label>, <verdict>`.
+   */
+  keys?: string[];
+  /** A short verdict for that annotation, e.g. "time-bounded (cleanup timer)". */
+  verdict?: string;
+}
+
+/**
+ * The file-level `app` block: how to recognise the app a snapshot was taken
+ * of, so the file is applied to snapshot-only analysis without a run.json.
+ */
+export interface FamiliesApp {
+  name: string;
+  /** A regex matched against the names of the snapshot's global objects (`Window / <url>`). */
+  global: string;
 }
 
 export interface FamilyRow {
@@ -49,29 +67,86 @@ export interface FamilyRow {
   counts: Array<number | null>;
 }
 
+/** The directories in `MEMLAB_FAMILIES_DIR` (path-delimiter separated). */
+export function familiesDirs(): string[] {
+  const raw = process.env.MEMLAB_FAMILIES_DIR;
+  if (raw == null || raw.trim() === '') return [];
+  return raw
+    .split(path.delimiter)
+    .map(d => d.trim())
+    .filter(d => d !== '');
+}
+
 export function loadFamilies(file: string): KnownFamily[] {
+  return loadFamiliesFile(file).families;
+}
+
+function checkKeys(file: string, i: number, keys: unknown): void {
+  if (keys == null) return;
+  if (!Array.isArray(keys) || !keys.every(k => typeof k === 'string')) {
+    throw new Error(
+      `${file}: family ${i} keys must be a list of regex strings`,
+    );
+  }
+  for (const k of keys as string[]) {
+    try {
+      new RegExp(k);
+    } catch {
+      throw new Error(
+        `${file}: family ${i} key ${JSON.stringify(k)} is not a valid regex`,
+      );
+    }
+  }
+}
+
+function parseApp(file: string, app: unknown): FamiliesApp | null {
+  if (app == null) return null;
+  const a = app as {name?: unknown; match?: {global?: unknown}};
+  const global = a.match?.global;
+  if (typeof a.name !== 'string' || typeof global !== 'string') {
+    throw new Error(
+      `${file}: "app" needs a string name and match.global (a regex on the snapshot's global object names)`,
+    );
+  }
+  try {
+    new RegExp(global);
+  } catch {
+    throw new Error(`${file}: app match.global is not a valid regex`);
+  }
+  return {name: a.name, global};
+}
+
+/** A families file: its families and, when it declares one, how to detect its app. */
+export function loadFamiliesFile(file: string): {
+  app: FamiliesApp | null;
+  families: KnownFamily[];
+} {
   const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as {
     families?: unknown;
+    app?: unknown;
   };
   if (!Array.isArray(raw.families)) {
     throw new Error(`${file}: expected {"families": [...]}`);
   }
-  return raw.families.map((f: unknown, i: number) => {
+  const app = parseApp(file, raw.app);
+  const families = raw.families.map((f: unknown, i: number) => {
     const fam = f as Partial<KnownFamily>;
     const hasLocator = typeof fam.locator === 'string' && fam.locator !== '';
+    const hasKeys = Array.isArray(fam.keys) && fam.keys.length > 0;
+    checkKeys(file, i, fam.keys);
     if (
       typeof fam.id !== 'string' ||
       typeof fam.label !== 'string' ||
-      (fam.shapes == null && !hasLocator) ||
+      (fam.shapes == null && !hasLocator && !hasKeys) ||
       (fam.shapes != null &&
         (!Array.isArray(fam.shapes) ||
-          (fam.shapes.length === 0 && !hasLocator) ||
+          (fam.shapes.length === 0 && !hasLocator && !hasKeys) ||
           !fam.shapes.every(
             s => Array.isArray(s) && s.every(p => typeof p === 'string'),
           )))
     ) {
       throw new Error(
-        `${file}: family ${i} needs a string id and label, and a non-empty shapes list of string arrays or a locator`,
+        `${file}: family ${i} needs a string id and label, and a non-empty shapes list of string arrays or a locator (or keys)`,
       );
     }
     if (
@@ -91,6 +166,7 @@ export function loadFamilies(file: string): KnownFamily[] {
     }
     return {...fam, shapes: fam.shapes ?? []} as KnownFamily;
   });
+  return {app, families};
 }
 
 /** Split a sidecar shape key (`joinShapeKey`) back into property names. */

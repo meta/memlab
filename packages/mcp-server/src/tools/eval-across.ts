@@ -14,9 +14,16 @@ import {z} from 'zod';
 import {resolveMetricRef} from '../probe-sets.js';
 import {
   getMetadataByHandle,
+  getSnapshot,
   listSnapshots,
   runWithBorrowedHandle,
 } from '../heap-state.js';
+import {
+  annotatorFor,
+  type FamilyAnnotator,
+  knownFamiliesLine,
+  withKnownColumn,
+} from '../app-families.js';
 import {
   errorResult,
   formatNumber,
@@ -294,11 +301,12 @@ function growthTable(
   rows: GrowthRow[],
   labels: string[],
   hasSettle: boolean,
-): string {
+  annotator: FamilyAnnotator | null,
+): {table: string; matched: number} {
   const signed = (n: number) =>
     `${n >= 0 ? '+' : '−'}${formatNumber(Math.abs(n))}`;
   const perCycle = rows.some(r => r.shape.perCycle);
-  return markdownTable(
+  const known = withKnownColumn(
     [
       'Key',
       `Per rung (${labels.join(' → ')})`,
@@ -317,8 +325,12 @@ function growthTable(
       intervalRatesCell(r.shape),
       shapeCell(r.shape, hasSettle),
     ]),
-    new Set([2, 3, 4]),
+    rows.map(r => annotator?.note(r.key) ?? null),
   );
+  return {
+    table: markdownTable(known.headers, known.rows, new Set([2, 3, 4])),
+    matched: known.matched,
+  };
 }
 
 export function registerEvalAcross(server: McpServer): void {
@@ -726,6 +738,7 @@ async function runEvalAcross({
           runDir: run_dir,
           limit,
           failures,
+          annotator: await targetsAnnotator(targets, run_dir),
         }),
       );
     }
@@ -800,6 +813,24 @@ function jsonTable(
   return '```json\n' + text + '\n```';
 }
 
+/**
+ * The known-families annotator for the targets: run.json `families_file`, else
+ * the app detected from a rung (its sidecar, or the resident snapshot).
+ */
+async function targetsAnnotator(
+  targets: readonly Target[],
+  runDir?: string,
+): Promise<FamilyAnnotator | null> {
+  const paths = targets.flatMap(t => (t.path != null ? [t.path] : []));
+  if (runDir != null || paths.length > 0) {
+    return annotatorFor({runDir, paths});
+  }
+  const last = targets[targets.length - 1];
+  if (last == null) return null;
+  const r = await last.run(async () => annotatorFor({snapshot: getSnapshot()}));
+  return r.ok ? r.value : null;
+}
+
 /** The `compare: "growth"` report: one table instead of per-rung sections. */
 /**
  * The lines of one rung's output worth repeating under the comparison: its
@@ -822,7 +853,13 @@ function growthReport(
   valuesAt: Array<{label: string; value: unknown; ok: boolean} | null>,
   growthAt: Array<ReturnType<typeof growthInput> | null>,
   notes: string[],
-  opts: {files: string[]; runDir?: string; limit: number; failures: number},
+  opts: {
+    files: string[];
+    runDir?: string;
+    limit: number;
+    failures: number;
+    annotator?: FamilyAnnotator | null;
+  },
 ): string {
   const labelOf = (t: Target) => t.label.replace(/ — .*$/, '');
   const cyclesAll =
@@ -892,6 +929,13 @@ function growthReport(
   );
   const hasSettle = settleAt.some(Boolean);
   const candidates = rows.filter(r => r.shape.leakCandidate).length;
+  const annotator = opts.annotator ?? null;
+  const {table, matched} = growthTable(
+    rows,
+    used.map(i => labelOf(targets[i]).replace(/\.heapsnapshot$/, '')),
+    hasSettle,
+    annotator,
+  );
   return [
     ...head,
     `${formatNumber(total)} key(s): ${formatNumber(grew)} grew, ${formatNumber(shrank)} shrank, ${formatNumber(total - grew - shrank)} unchanged between ${labelOf(targets[used[0]])} and ${labelOf(targets[used[used.length - 1]])}` +
@@ -906,11 +950,10 @@ function growthReport(
         ? ' The settle rung is read as the end state, not as another interval.'
         : ' No settle rung was read, so survival is unknown: add `include_settle: true` with `run_dir`.'),
     '',
-    growthTable(
-      rows,
-      used.map(i => labelOf(targets[i]).replace(/\.heapsnapshot$/, '')),
-      hasSettle,
-    ),
+    table,
+    ...(annotator != null && matched > 0
+      ? ['', knownFamiliesLine(annotator, matched)]
+      : []),
     ...tail,
   ].join('\n');
 }

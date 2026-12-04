@@ -11,6 +11,7 @@
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {IHeapEdge, IHeapNode, IHeapSnapshot} from '@memlab/core';
 import fs from 'fs';
+import {annotatorFor} from '../app-families.js';
 import {z} from 'zod';
 import {growthShape, lastDeltaCell} from '../ladder-shape.js';
 import {ScanTimeoutError} from '../analysis-budget.js';
@@ -558,6 +559,11 @@ async function ladder(
   leads: Lead[],
 ): Promise<string[]> {
   const tracker = new ObjectGrowthTracker();
+  const annotator = await annotatorFor({snapshot: target});
+  const known = (...keys: string[]) => {
+    const note = annotator?.note(...keys);
+    return note != null ? `; ${note}` : '';
+  };
   let anchors: string[] = [];
   const anchorLeads: Lead[] = [];
   await rungs[0](b => {
@@ -590,7 +596,7 @@ async function ladder(
       const at = anchor.includes('(root)')
         ? `(no pre-existing owner) via ${tick(clip(path, 40))}`
         : `${anchor} ${tick(holder)} (${clip(path, 40)})`;
-      return `- ${at}: +${objs} new objects, ${self} new self, ${retained} retained; ${clip(classes, 90)}`;
+      return `- ${at}: +${objs} new objects, ${self} new self, ${retained} retained; ${clip(classes, 90)}${known(holder, path, classes)}`;
     });
   });
   for (const r of rungs.slice(1)) await r(s => tracker.addRung(s));
@@ -623,7 +629,7 @@ async function ladder(
     growth.push(
       `- @${r.id} ${clip(r.name, 30)} ${tick(r.holder)} edges ${r.edges.map(formatNumber).join('→')} (shape \`${shape.shape}\`, last-interval Δ ${lastDeltaCell(shape)}), ` +
         `retained ${r.retained.map(formatBytes).join('→')} (+${formatBytes(delta)})` +
-        `${r.chain != null ? `; chain ${r.chain}` : ''} → \`memlab_collection_trend\``,
+        `${r.chain != null ? `; chain ${r.chain}` : ''}${known(r.name, r.holder, r.chain ?? '')} → \`memlab_collection_trend\``,
     );
   }
   if (growth.length === 0 && anchors.length === 0) return [];

@@ -9,6 +9,12 @@
  */
 
 import {samplesSection} from '../run-samples.js';
+import {
+  appFamiliesFor,
+  familyAnnotator,
+  knownFamiliesLine,
+  withKnownColumn,
+} from '../app-families.js';
 import {structuredResult} from '../structured.js';
 import {
   explainedTotals,
@@ -841,7 +847,7 @@ export function registerLeakReport(server: McpServer): void {
         .string()
         .optional()
         .describe(
-          'Path to a known-families JSON file (`{"families": [{id, label, shapes: [[prop, ...]], status?, finding?, retainer?}]}`). Each family is counted per rung from the rung sidecars (plain objects having all the props of one of its shapes, so it matches on minified builds and loads no graph), and the report opens with a "Known families" table and how many new plain objects they leave unexplained. A family with `kind` ("dev_only" or "bounded_window") and a `locator` (a stable key such as `Profiler.seen`, the form `helpers.stableKey` prints) is subtracted instead: what its root retains comes out of every rung before rates are computed, and the report says how much. Defaults to run.json `families_file` when `run_dir` is given.',
+          'Path to a known-families JSON file (`{"families": [{id, label, shapes: [[prop, ...]], status?, finding?, retainer?}]}`). Each family is counted per rung from the rung sidecars (plain objects having all the props of one of its shapes, so it matches on minified builds and loads no graph), and the report opens with a "Known families" table and how many new plain objects they leave unexplained. A family with `kind` ("dev_only" or "bounded_window") and a `locator` (a stable key such as `Profiler.seen`, the form `helpers.stableKey` prints) is subtracted instead: what its root retains comes out of every rung before rates are computed, and the report says how much. Defaults to run.json `families_file` when `run_dir` is given, else to the `MEMLAB_FAMILIES_DIR` file whose `app.match.global` regex matches a rung\'s global object name. Families with `keys` (regexes) and a `verdict` add a `Known family` column (`known: <label>, <verdict>`) to the rows they match.',
         ),
       include_artifacts: z
         .boolean()
@@ -951,7 +957,13 @@ export function registerLeakReport(server: McpServer): void {
         if (contentFromRun) content = inputs.manifest?.content ?? undefined;
         const ladderSpanS =
           inputs.spanSeconds ?? ladderSpanSeconds(inputs.manifest);
-        const familiesFile = families ?? inputs.manifest?.familiesFile ?? null;
+        // A bare ladder has no run.json: detect the app from its rungs.
+        const detected =
+          families == null && inputs.manifest?.familiesFile == null
+            ? await appFamiliesFor({paths})
+            : null;
+        const familiesFile =
+          families ?? inputs.manifest?.familiesFile ?? detected?.file ?? null;
         let knownFamilies: KnownFamily[] = [];
         let familiesError: string | null = null;
         if (familiesFile != null) {
@@ -1514,6 +1526,16 @@ export function registerLeakReport(server: McpServer): void {
         const productionPaths: string[] = [];
         const MAX_PRODUCTION_PATHS = 10;
         const recordRows: Array<Record<string, unknown>> = [];
+        const annotator = familyAnnotator(
+          familiesFile != null && knownFamilies.length > 0
+            ? {
+                file: familiesFile,
+                app: detected?.app ?? null,
+                families: knownFamilies,
+              }
+            : null,
+        );
+        const knownNotes: Array<string | null> = [];
         const tableRows = candidates.map(r => {
           const ev = evidence.get(r.key) as Evidence;
           const devShare = ev.total > 0 ? ev.devOnly / ev.total : 0;
@@ -1746,6 +1768,13 @@ export function registerLeakReport(server: McpServer): void {
               : null,
             ...retainerPathField(ev.newest[0] ?? ev.example),
           });
+          // The class name only: the top retainer is a vote over a sample,
+          // and a family it names does not describe the whole class.
+          const knownCell = annotator?.note(r.name) ?? null;
+          knownNotes.push(knownCell);
+          if (knownCell != null) {
+            recordRows[recordRows.length - 1].known_family = knownCell;
+          }
 
           const label = displayName(r);
           const probe = ev.newest[0] ?? ev.example;
@@ -1847,7 +1876,11 @@ export function registerLeakReport(server: McpServer): void {
             verdict,
           ];
         });
-        lines.push(markdownTable(headers, tableRows, rightCols));
+        const known = withKnownColumn(headers, tableRows, knownNotes);
+        lines.push(markdownTable(known.headers, known.rows, rightCols));
+        if (annotator != null && known.matched > 0) {
+          lines.push('', knownFamiliesLine(annotator, known.matched));
+        }
         noteRecord('memlab_leak_report', 'leak_report', {
           rungs: steps.length,
           cycles: perCycle ? cycles : null,

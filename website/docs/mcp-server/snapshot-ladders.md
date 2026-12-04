@@ -248,6 +248,32 @@ is at least 25% larger than any scanned so far.
   requests failed (environment)": the round drove the media failure and retry
   path, so growth that follows the failures is not evidence about the working
   path. Otherwise it lists the traced globs as an info row.
+- A families file can also describe its app and the rows it explains, so a
+  ladder handed over as bare snapshots (no run.json) gets it too. Put
+  `families.<app>.json` files in a directory named by `MEMLAB_FAMILIES_DIR`.
+  A file with `"app": {"name": "…", "match": {"global": "<regex>"}}` applies
+  to a snapshot when the regex matches one of its global object names
+  (`Window / https://…`). A family's `"keys"` (regexes) and `"verdict"`
+  annotate every ladder and census table row whose key, closure or retainer
+  label matches (`eval_across` growth, `collection_diff`, `sweep`,
+  `leak_report`, `census_diff`, `detached_dom`, `pending_promises`) with a
+  `Known family` column such as `known: trace buffer, time-bounded (30-min
+  cleanup)`. The column appears only when a row matches. The verdict is
+  recorded history, not proof: a known row is a leak candidate only if its
+  own Shape says so. `findings.<workstream>.json` files in the same
+  directory are layered under the `memlab_finding_index` index: they answer
+  `check` and `list`, an index entry wins on the same fingerprint, and a seed
+  entry is written to the index only once a call changes it.
+
+  ```json
+  {
+    "app": {"name": "Chat", "match": {"global": "^Window\\b.*https?://chat\\.example\\.com"}},
+    "families": [
+      {"id": "trace-buffer", "label": "trace buffer", "keys": ["\\btracedItems\\b"],
+       "kind": "bounded_window", "verdict": "time-bounded (30-min cleanup)"}
+    ]
+  }
+  ```
 - A structure found once to be dev-only or capped (a profiler list, a trace
   buffer) can be registered in the round's families file with
   `"kind": "dev_only"` or `"bounded_window"` and a `"locator"` (the stable key

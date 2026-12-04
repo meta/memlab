@@ -42,6 +42,12 @@ The assistant picks the tools, runs them, and explains what it finds.
   (pending promises, stale React context, Map and Set slots, listeners per
   event, detached elements) run on the idle snapshot and compared with the
   previous run of the same interaction.
+- **Has this growth been seen before?** A families file per app describes
+  the populations earlier investigations already explained, with how to
+  recognise the app from a snapshot's page address. When a snapshot matches,
+  each ladder and census table marks a matching row with its family and
+  verdict (time-bounded, development-only, a known leak), even when only the
+  snapshots were handed over.
 - **Which tool explains this growth?** For each class that grows, the leak
   report names the dedicated tool to run next (listener duplicates, detached
   DOM, pending promises, timers, React update queues), with its arguments

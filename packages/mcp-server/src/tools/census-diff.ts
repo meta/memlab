@@ -8,6 +8,12 @@
  * @oncall memory_lab
  */
 
+import {
+  annotatorFor,
+  type FamilyAnnotator,
+  knownFamiliesLine,
+  withKnownColumn,
+} from '../app-families.js';
 import {resolveLadderInputs, segmentEachArg} from '../run-manifest.js';
 import {detectEnv} from './load-snapshot.js';
 import type {IHeapNode, IHeapSnapshot} from '@memlab/core';
@@ -160,6 +166,7 @@ function renderKind(
   baseline: Census,
   target: Census,
   topN: number,
+  annotator: FamilyAnnotator | null = null,
 ): string[] {
   const rows = diffCensus(baseline, target);
   const moved = rows.filter(r => r.delta !== 0);
@@ -186,20 +193,21 @@ function renderKind(
     return lines;
   }
 
-  lines.push(
-    markdownTable(
-      [keyHeader, 'Baseline', 'Target', 'Δ'],
-      moved
-        .slice(0, topN)
-        .map(r => [
-          clampKey(r.key),
-          formatNumber(r.baseline),
-          formatNumber(r.target),
-          `${r.delta >= 0 ? '+' : ''}${formatNumber(r.delta)}`,
-        ]),
-      new Set([1, 2, 3]),
-    ),
+  const shown = moved.slice(0, topN);
+  const known = withKnownColumn(
+    [keyHeader, 'Baseline', 'Target', 'Δ'],
+    shown.map(r => [
+      clampKey(r.key),
+      formatNumber(r.baseline),
+      formatNumber(r.target),
+      `${r.delta >= 0 ? '+' : ''}${formatNumber(r.delta)}`,
+    ]),
+    shown.map(r => annotator?.note(r.key) ?? null),
   );
+  lines.push(markdownTable(known.headers, known.rows, new Set([1, 2, 3])));
+  if (annotator != null && known.matched > 0) {
+    lines.push('', knownFamiliesLine(annotator, known.matched));
+  }
   if (moved.length > topN) {
     lines.push('');
     lines.push(
@@ -361,6 +369,10 @@ export function registerCensusDiff(server: McpServer): void {
         lines.push(`- target: \`${targetRung.label}\``);
         lines.push('');
 
+        const annotator = await annotatorFor({
+          runDir: run_dir,
+          paths: [targetRung.localPath],
+        });
         let anyMoved = false;
         for (const kind of kinds) {
           if (kind === 'detached' && nodeRungs.length > 0) {
@@ -377,7 +389,13 @@ export function registerCensusDiff(server: McpServer): void {
           const rows = diffCensus(baseCensus[kind], targetCensus[kind]);
           if (rows.some(r => r.delta !== 0)) anyMoved = true;
           lines.push(
-            ...renderKind(kind, baseCensus[kind], targetCensus[kind], top_n),
+            ...renderKind(
+              kind,
+              baseCensus[kind],
+              targetCensus[kind],
+              top_n,
+              annotator,
+            ),
           );
           lines.push('');
         }

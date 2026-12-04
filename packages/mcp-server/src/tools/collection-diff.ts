@@ -12,6 +12,11 @@ import type {IHeapEdge, IHeapNode, IHeapSnapshot} from '@memlab/core';
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import fs from 'fs';
 import memlabCore from '@memlab/core';
+import {
+  annotatorFor,
+  knownFamiliesLine,
+  withKnownColumn,
+} from '../app-families.js';
 import {z} from 'zod';
 import {
   enumerateMapEntries,
@@ -837,7 +842,14 @@ export function registerCollectionDiff(server: McpServer): void {
         right.delete(headers.indexOf('Keys'));
         right.delete(headers.indexOf('Shape'));
         const clip = (t: string) => (t.length > 52 ? t.slice(0, 49) + '…' : t);
-        const table = shown.map(r => [
+        const annotator = await annotatorFor({
+          runDir: run_dir,
+          paths: resolved,
+        });
+        const notes = shown.map(
+          r => annotator?.note(r.locator, r.moduleLabel, r.sig) ?? null,
+        );
+        const baseTable = shown.map(r => [
           r.moduleLabel != null
             ? `${clip(r.moduleLabel)} (\`${clip(r.locator)}\`)`
             : clip(r.sig),
@@ -860,7 +872,15 @@ export function registerCollectionDiff(server: McpServer): void {
               ? '↑ every rung'
               : 'grew net',
         ]);
-        lines.push(SHAPE_RULE, '', markdownTable(headers, table, right));
+        const known = withKnownColumn(headers, baseTable, notes);
+        lines.push(
+          SHAPE_RULE,
+          '',
+          markdownTable(known.headers, known.rows, right),
+        );
+        if (annotator != null && known.matched > 0) {
+          lines.push('', knownFamiliesLine(annotator, known.matched));
+        }
 
         // From every row, not just the shown ones: a small cache can rank
         // below `limit`, and this is the line that would name it.

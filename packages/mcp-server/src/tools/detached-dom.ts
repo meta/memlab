@@ -8,6 +8,11 @@
  * @oncall memory_lab
  */
 
+import {
+  annotatorFor,
+  knownFamiliesLine,
+  withKnownColumn,
+} from '../app-families.js';
 import {moduleHeadOf, RAW_PATH_DESCRIPTION} from '../module-labels.js';
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {ladderShape, settleVerdict, shapeWithSettle} from '../ladder-shape.js';
@@ -453,24 +458,39 @@ async function detachedLadder(args: {
         shapeWithSettle(ladderShape(seriesOf(r.name), shapeAxis), verdict),
       ];
     });
+    // The known-family column goes after the element, so the shape stays
+    // the last cell.
+    const annotator = await annotatorFor({
+      runDir: args.run_dir,
+      paths: inputs.paths,
+    });
+    const known = withKnownColumn(
+      [
+        'Element',
+        'Kind',
+        'First',
+        'Last',
+        ...(settle != null ? ['Settle'] : []),
+        'Δ',
+        'Δ/cycle',
+        ...(settle != null ? ['At settle'] : []),
+        'Shape',
+      ],
+      tableRows,
+      rows.slice(0, args.limit).map(r => annotator?.note(r.name) ?? null),
+      1,
+    );
     lines.push(
       '### What changed, by element',
       '',
       markdownTable(
-        [
-          'Element',
-          'Kind',
-          'First',
-          'Last',
-          ...(settle != null ? ['Settle'] : []),
-          'Δ',
-          'Δ/cycle',
-          ...(settle != null ? ['At settle'] : []),
-          'Shape',
-        ],
-        tableRows,
-        new Set(settle != null ? [2, 3, 4, 5, 6] : [2, 3, 4, 5]),
+        known.headers,
+        known.rows,
+        known.cols(new Set(settle != null ? [2, 3, 4, 5, 6] : [2, 3, 4, 5])),
       ),
+      ...(annotator != null && known.matched > 0
+        ? ['', knownFamiliesLine(annotator, known.matched)]
+        : []),
       '',
     );
     if (settle != null) {
@@ -1393,7 +1413,22 @@ export function registerDetachedDom(server: McpServer): void {
           if (only_with_retainer_path) {
             lines.push('_(groups below show pinned nodes only)_');
           }
-          lines.push('', markdownTable(headers, rows, rightCols));
+          const annotator = await annotatorFor({snapshot});
+          const known = withKnownColumn(
+            headers,
+            rows,
+            sorted.map(
+              ([key, stats]) => annotator?.note(key, stats.label) ?? null,
+            ),
+            1,
+          );
+          lines.push(
+            '',
+            markdownTable(known.headers, known.rows, known.cols(rightCols)),
+          );
+          if (annotator != null && known.matched > 0) {
+            lines.push('', knownFamiliesLine(annotator, known.matched));
+          }
           if (
             baselineCounts != null &&
             sorted.some(([, st]) => (byLabel.get(st.label)?.rows ?? 1) > 1)

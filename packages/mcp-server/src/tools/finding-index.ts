@@ -14,6 +14,7 @@ import fs from 'fs';
 import path from 'path';
 import {z} from 'zod';
 import {fixStatusLinesFor, isDiffId} from '../fix-status.js';
+import {familiesDirs} from '../known-families.js';
 import {getRegisteredTool} from '../tool-registry.js';
 import {
   formatNumber,
@@ -319,7 +320,81 @@ function normalizeFindings(
   return keyed;
 }
 
-function loadIndex(indexPath: string): FindingIndex {
+function loadIndex(indexPath: string, workstream?: string): FindingIndex {
+  return layerSeedFindings(readIndexFile(indexPath), workstream);
+}
+
+/**
+ * The seed findings shipped next to the families files: `findings.<ws>.json`
+ * in each `MEMLAB_FAMILIES_DIR` directory, or every `findings.*.json` there for
+ * an unscoped read.
+ */
+function seedFindingFiles(workstream?: string): string[] {
+  const ws =
+    workstream != null && workstream !== '' ? safeWorkstream(workstream) : null;
+  return familiesDirs().flatMap(dir => {
+    let names: string[];
+    try {
+      names = fs.readdirSync(dir).sort();
+    } catch {
+      return [];
+    }
+    return names
+      .filter(n =>
+        ws != null
+          ? n === `findings.${ws}.json`
+          : /^findings\..+\.json$/.test(n),
+      )
+      .map(n => path.join(dir, n));
+  });
+}
+
+/** Per loaded index: the seed entries layered in, as they read when layered. */
+const layeredSeeds = new WeakMap<FindingIndex, Map<string, string>>();
+
+/**
+ * Lay the seed findings UNDER the index that was read: a seed answers `check`
+ * and `list` where the index has no entry of that fingerprint, an index entry
+ * always wins, and `saveIndex` writes a seed entry back only once a call has
+ * changed it. Pointing `MEMLAB_FINDINGS_INDEX` at a personal file therefore
+ * no longer hides what the seeds know.
+ */
+function layerSeedFindings(
+  index: FindingIndex,
+  workstream?: string,
+): FindingIndex {
+  const files = seedFindingFiles(workstream);
+  if (files.length === 0) return index;
+  const seeds: FindingIndex = {version: 1, findings: {}, combos_driven: {}};
+  for (const file of files) {
+    try {
+      const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const rows = Array.isArray(parsed)
+        ? parsed
+        : ((parsed as {findings?: unknown[]})?.findings ?? []);
+      if (!Array.isArray(rows)) continue;
+      importFindings(
+        seeds,
+        rows.flatMap(row => {
+          const r = IMPORTED_FINDING_SCHEMA.safeParse(row);
+          return r.success ? [r.data] : [];
+        }),
+      );
+    } catch {
+      // An unreadable seed must not block the index it sits under.
+    }
+  }
+  const added = new Map<string, string>();
+  for (const [fp, f] of Object.entries(seeds.findings)) {
+    if (Object.hasOwn(index.findings, fp)) continue;
+    index.findings[fp] = f;
+    added.set(fp, JSON.stringify(f));
+  }
+  if (added.size > 0) layeredSeeds.set(index, added);
+  return index;
+}
+
+function readIndexFile(indexPath: string): FindingIndex {
   try {
     if (fs.existsSync(indexPath)) {
       const parsed: unknown = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
@@ -357,7 +432,19 @@ function loadIndex(indexPath: string): FindingIndex {
 
 function saveIndex(indexPath: string, idx: FindingIndex): void {
   fs.mkdirSync(path.dirname(indexPath), {recursive: true});
-  fs.writeFileSync(indexPath, JSON.stringify(idx, null, 2));
+  const seeds = layeredSeeds.get(idx);
+  const out =
+    seeds == null
+      ? idx
+      : {
+          ...idx,
+          findings: Object.fromEntries(
+            Object.entries(idx.findings).filter(
+              ([fp, f]) => seeds.get(fp) !== JSON.stringify(f),
+            ),
+          ),
+        };
+  fs.writeFileSync(indexPath, JSON.stringify(out, null, 2));
 }
 
 /**
@@ -975,7 +1062,10 @@ export function loadFindingIndex(workstream?: string): LoadedFindingIndex {
   // candidate read the empty unscoped one — two different verdicts for one
   // population, in the same session.
   const indexPath = resolveIndexPath(stickyWorkstream(workstream));
-  return {index: loadIndex(indexPath), indexPath};
+  return {
+    index: loadIndex(indexPath, stickyWorkstream(workstream)),
+    indexPath,
+  };
 }
 
 export function lookupFinding(
@@ -1845,7 +1935,7 @@ export function registerFindingIndex(server: McpServer): void {
           lastWorkstream = undefined;
         }
         const indexPath = resolveIndexPath(effectiveWorkstream);
-        const index = loadIndex(indexPath);
+        const index = loadIndex(indexPath, effectiveWorkstream);
         // Printed on EVERY action. The index a call actually read is the one
         // fact needed to tell "this candidate is new" from "I read the wrong
         // file", and it used to appear only in the empty-index banner.

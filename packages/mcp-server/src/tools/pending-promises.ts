@@ -13,6 +13,11 @@ import memlabCore from '@memlab/core';
 const {utils, NumericSet} = memlabCore;
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {z} from 'zod';
+import {
+  annotatorFor,
+  knownFamiliesLine,
+  withKnownColumn,
+} from '../app-families.js';
 import {getSnapshot} from '../heap-state.js';
 import {resolveRungs, withSnapshotAt} from '../snapshot-borrow.js';
 import {
@@ -73,6 +78,33 @@ function creatorOf(snapshot: IHeapSnapshot, promise: IHeapNode): string {
   const [fn] = reactionHandlers(promise, 1);
   if (fn == null) return '—';
   return `${fn.name || '(anonymous)'} — ${whereOf(snapshot, fn)}`;
+}
+
+/**
+ * A table with a `Known family` column (and its note) when a row's text
+ * cells match the app's known families.
+ */
+async function knownTable(
+  rungPaths: readonly string[],
+  headers: string[],
+  rows: string[][],
+  keysOf: (row: string[]) => string[],
+  right?: Set<number>,
+): Promise<string[]> {
+  const annotator = await annotatorFor({paths: rungPaths});
+  const known = withKnownColumn(
+    headers,
+    rows,
+    rows.map(
+      r => annotator?.note(...keysOf(r).map(k => k.replace(/`/g, ''))) ?? null,
+    ),
+  );
+  return [
+    markdownTable(known.headers, known.rows, right),
+    ...(annotator != null && known.matched > 0
+      ? ['', knownFamiliesLine(annotator, known.matched)]
+      : []),
+  ];
 }
 
 /**
@@ -140,7 +172,8 @@ async function creatorLadder(
     title,
     '',
     ...settleNoteLines(settle),
-    markdownTable(
+    ...(await knownTable(
+      rungPaths,
       [
         'First handler (creator)',
         ...rungPaths.map((p, i) =>
@@ -152,12 +185,13 @@ async function creatorLadder(
         'Promises (last rung)',
       ],
       rows,
+      row => [row[0]],
       new Set(
         atSettle != null
           ? rungPaths.map((_, i) => i + 1).concat([n + 1, n + 2, n + 4])
           : rungPaths.map((_, i) => i + 1).concat([n + 1, n + 2]),
       ),
-    ),
+    )),
     '',
     growing > 0
       ? `**${growing} creator(s) gain reactions every ${unit}${atSettle != null ? ' and HOLD them at settle' : ''}.** Each row sums every pending promise whose first \`.then\` handler is that function; a never-settling promise that each interaction attaches to grows like this.`
@@ -364,7 +398,8 @@ async function chainLadder(
     title,
     '',
     ...settleNoteLines(settle),
-    markdownTable(
+    ...(await knownTable(
+      rungPaths,
       [
         'Root owner',
         'Head creator (first handler)',
@@ -378,13 +413,14 @@ async function chainLadder(
         'Retained (last rung)',
       ],
       rows,
+      row => [row[0], row[1]],
       new Set(
         Array.from({length: n + s + 1}, (_, i) => i + 2).concat([
           n + 2 * s + 3,
           n + 2 * s + 4,
         ]),
       ),
-    ),
+    )),
     '',
     growing > 0
       ? `**${growing} chain(s) grow every ${unit}${atSettle != null ? ' and survive settle' : ''}** — the recursive retry/poll loop signature:\n${flagged.map(f => `- ${f}`).join('\n')}`
@@ -812,7 +848,8 @@ async function promiseLadder(
     totalsLine,
     '',
     ...(drainedLine != null ? [drainedLine, ''] : []),
-    markdownTable(
+    ...(await knownTable(
+      rungPaths,
       [
         'Promise',
         ...rungPaths.map((p, i) =>
@@ -827,7 +864,8 @@ async function promiseLadder(
         'Owner (production path tail)',
       ],
       rows,
-    ),
+      row => row.slice(-2),
+    )),
     '',
     growing > 0
       ? `**${growing} promise(s) gain reactions every ${unit}${atSettle != null ? ' and HOLD them at settle' : ''}.** A promise that never settles while each interaction attaches a \`.then\` grows exactly like this; find what should resolve or reject it (a load that can fail without rejecting, a missing timeout).`
