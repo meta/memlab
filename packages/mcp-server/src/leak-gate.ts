@@ -224,7 +224,7 @@ export function leakGate(i: GateInput): GateResult {
     ok: s.shape === 'linear',
     detail:
       s.shape === 'linear'
-        ? 'every interval grows at a similar rate'
+        ? 'every interval grows at a similar or rising rate'
         : `Shape \`${s.shape}\`${drained ? ` (driven: ${s.driven})` : ''}: ${SHAPE_WHY[s.shape] ?? s.shape}`,
     failClass: shapeClass(s),
   });

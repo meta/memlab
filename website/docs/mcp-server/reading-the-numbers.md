@@ -31,9 +31,9 @@ the **last-interval Δ**:
 
 | Shape | Meaning |
 | --- | --- |
-| `linear` | Every interval grows, at a similar rate per cycle |
+| `linear` | Every interval grows, at a similar rate per cycle or a rising one |
 | `step→flat` | All the growth is in the first interval, then nothing |
-| `late-step` | The growth is in one later interval |
+| `late-step` | The growth is in one later interval, or arrives at the settle rung |
 | `drains-at-settle` | The settle rung gives back at least 90% of the growth |
 | `transient` | Rose and fell back within the ladder, or shrank |
 | `flat` | No change |

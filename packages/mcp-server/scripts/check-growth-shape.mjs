@@ -128,6 +128,35 @@ test('growth that appears only at the settle rung is a late step', () => {
   assert.equal(growthShape([0, 10, 20, 30], {settle: 31}).shape, 'linear');
 });
 
+test('a one-unit settle blip on a flat or shrinking row is not a late step', () => {
+  assert.equal(growthShape([427, 427, 427, 427], {settle: 428}).shape, 'flat');
+  assert.equal(growthShape([40, 30, 20, 10], {settle: 11}).shape, 'transient');
+  // A real rise above the start at settle still is.
+  assert.equal(growthShape([40, 30, 20, 10], {settle: 90}).shape, 'late-step');
+});
+
+test('steady growth on a large population is linear, not flat', () => {
+  const r = growthShape([1_000_000, 1_000_300, 1_000_600, 1_000_900], {
+    settle: 1_000_900,
+  });
+  assert.equal(r.shape, 'linear');
+  assert.equal(r.leakCandidate, true);
+  assert.equal(r.lastDelta, 300);
+  // The same range without a rate is still flat.
+  assert.equal(
+    growthShape([1_000_000, 1_000_300, 1_000_100, 1_000_200]).shape,
+    'flat',
+  );
+});
+
+test('accelerating growth is linear; slowing growth is not', () => {
+  const up = growthShape([0, 10, 50, 200], {settle: 200});
+  assert.equal(up.shape, 'linear');
+  assert.equal(up.leakCandidate, true);
+  assert.notEqual(growthShape([0, 100, 150, 170]).shape, 'linear');
+  assert.match(SHAPE_RULE, /similar or rising rate/);
+});
+
 test('leak_report excludes a linear-driven row whose growth arrives late at settle', async () => {
   const {registerLeakReport} = await import(
     pathToFileURL(path.join(here, '..', 'dist', 'tools', 'leak-report.js')).href

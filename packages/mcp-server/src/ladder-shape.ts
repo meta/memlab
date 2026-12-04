@@ -181,13 +181,31 @@ export interface GrowthShapeResult {
 
 /** The rule printed above every table with a Shape column. */
 export const SHAPE_RULE =
-  '_Shape: only `linear` (every interval grows, at a similar rate per cycle) with a non-zero **last-interval Δ** that survives the settle rung is a leak candidate. `step→flat` (all growth in the first interval), `late-step`, `transient`, `drains-at-settle` and `flat` are not; `unknown` needs more rungs (two readings cannot tell a rate from a step)._';
+  '_Shape: only `linear` (every interval grows, at a similar or rising rate per cycle) with a non-zero **last-interval Δ** that survives the settle rung is a leak candidate. `step→flat` (all growth in the first interval), `late-step`, `transient`, `drains-at-settle` and `flat` are not; `unknown` needs more rungs (two readings cannot tell a rate from a step)._';
 
 // An interval adding less than this share of an even split of the growth is
 // not growing.
 const QUIET_SHARE = 0.1;
 // Highest-to-lowest per-cycle rate a `linear` series may span.
 const LINEAR_RATE_SPAN = 4;
+// A rise at the settle rung under this share of the series' scale is noise.
+const SETTLE_NOISE_SHARE = 0.05;
+
+/**
+ * Per-cycle rates that read as one rate: within `LINEAR_RATE_SPAN` of each
+ * other, or never falling. Growth that speeds up (more duplicated work every
+ * cycle) is at least as much a leak as a steady rate; one that slows is
+ * filling toward a bound.
+ */
+function steadyOrRising(rates: readonly number[]): boolean {
+  const pos = rates.filter(r => r > 0);
+  if (pos.length === 0) return false;
+  const span = Math.max(...pos) / Math.max(Math.min(...pos), 1e-12);
+  return (
+    span <= LINEAR_RATE_SPAN ||
+    rates.every((r, i) => i === 0 || r >= rates[i - 1])
+  );
+}
 
 function drivenShape(
   ys: number[],
@@ -199,7 +217,11 @@ function drivenShape(
   const peak = Math.max(...ys);
   const low = Math.min(...ys);
   const scale = Math.max(Math.abs(first), Math.abs(peak), 1);
-  if (peak - low <= 1e-3 * scale) return 'flat';
+  // A small range on a large population is flat, unless every interval
+  // grew at one rate: +300 per interval on a million is still a rate.
+  const everyUp =
+    deltas.length >= 2 && deltas.every(d => d > 0) && steadyOrRising(rates);
+  if (peak - low <= 1e-3 * scale && !everyUp) return 'flat';
   const grew = last - first;
   // Rose and gave back at least half of it, or ended below the start.
   if (grew <= 0 || peak - last >= 0.5 * (peak - first)) return 'transient';
@@ -207,9 +229,7 @@ function drivenShape(
   const quiet = (QUIET_SHARE * grew) / deltas.length;
   const growing = deltas.map(d => d > quiet);
   if (growing.every(Boolean)) {
-    const pos = rates.filter(r => r > 0);
-    const span = Math.max(...pos) / Math.max(Math.min(...pos), 1e-12);
-    return span <= LINEAR_RATE_SPAN ? 'linear' : 'unknown';
+    return steadyOrRising(rates) ? 'linear' : 'unknown';
   }
   const lastQuiet = Math.abs(deltas[deltas.length - 1]) <= quiet;
   if (growing[0] && deltas[0] >= 0.8 * grew && lastQuiet) return 'step→flat';
@@ -222,6 +242,31 @@ function drivenShape(
     return 'late-step';
   }
   return 'unknown';
+}
+
+/**
+ * Most of the growth arrived after the driving stopped: a step no driven
+ * interval shows. Measured from the first rung, so a series that shrank or
+ * stayed flat needs the settle rung to rise above where it started, and by
+ * more than noise (a one-unit blip on an idle row is not growth).
+ */
+function arrivesAtSettle(
+  ys: readonly number[],
+  settle: number | null | undefined,
+): boolean {
+  if (settle == null || !Number.isFinite(settle)) return false;
+  const first = ys[0];
+  const lastY = ys[ys.length - 1];
+  const scale = Math.max(
+    Math.abs(first),
+    Math.abs(Math.max(...ys)),
+    Math.abs(settle),
+    1,
+  );
+  const settleRise = settle - lastY;
+  const total = settle - first;
+  const noise = SETTLE_NOISE_SHARE * scale;
+  return settleRise > noise && total > noise && settleRise >= 0.5 * total;
 }
 
 /**
@@ -270,14 +315,7 @@ export function growthShape(
       ? (settle - ys[0]) / grew
       : null;
   const drained = settleKept != null && settleKept <= SETTLE_DRAIN_THRESHOLD;
-  // Most of the growth arrived after the driving stopped: a step, and one
-  // no driven interval shows.
-  const lastY = ys[ys.length - 1];
-  const settleRise =
-    settle != null && Number.isFinite(settle) ? settle - lastY : 0;
-  const lateAtSettle =
-    settleRise > 0 &&
-    settleRise >= 0.5 * ((settle as number) - Math.min(ys[0], lastY));
+  const lateAtSettle = arrivesAtSettle(ys, settle);
   return {
     shape:
       drained && shape !== 'flat'
