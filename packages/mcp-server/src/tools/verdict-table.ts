@@ -575,6 +575,7 @@ for (const tool of [
   'memlab_verdict_table',
   'memlab_validate_finding',
   'memlab_counterevidence',
+  'memlab_report_lint',
 ]) {
   registerScanCache(tool, f => {
     const key = censusCacheKey(f);

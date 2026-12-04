@@ -122,7 +122,7 @@ assistant to load it.
   snapshots.
 - <a id="what-the-tools-can-answer"></a>[Tool Reference](./mcp-server/tools.md):
   every tool, grouped by the question it answers, and how to expose fewer
-  (`MEMLAB_TOOLSET=analysis` keeps the 26 snapshot-analysis tools).
+  (`MEMLAB_TOOLSET=analysis` keeps the 27 snapshot-analysis tools).
 - <a id="snapshot-ladders"></a>[Snapshot Ladders](./mcp-server/snapshot-ladders.md):
   measure growth over a series of snapshots, and run long analyses.
 - [Advanced Analysis](./mcp-server/advanced-analysis.md): closures and scope

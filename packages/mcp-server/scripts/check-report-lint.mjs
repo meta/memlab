@@ -1,0 +1,154 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+/**
+ * `memlab_report_lint` (tools/report-lint.ts): a markdown report's claims
+ * (a population in backticks and a classification on its line, or under a
+ * heading that names it) are recomputed with the leak gate on the ladder, and
+ * every contradiction is flagged.
+ *
+ *   npm run build-pkg && node scripts/check-report-lint.mjs
+ *
+ * Runs against the BUILT dist/, on a ladder of four real V8 heap snapshots
+ * of this process plus a settle rung: one class grows at a steady rate, one
+ * arrives in one step and stays flat.
+ */
+import './test-isolation.mjs';
+import assert from 'assert/strict';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import {after, test} from 'node:test';
+import {fileURLToPath, pathToFileURL} from 'url';
+import v8 from 'v8';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const dist = path.join(here, '..', 'dist');
+if (!fs.existsSync(path.join(dist, 'tools', 'report-lint.js'))) {
+  console.error('check-report-lint: dist/tools/report-lint.js is missing.');
+  process.exit(1);
+}
+const {parseReportClaims, registerReportLint} = await import(
+  pathToFileURL(path.join(dist, 'tools', 'report-lint.js')).href
+);
+const {z} = await import('zod');
+const core = (await import('@memlab/core')).default;
+core.config.errorHandling = core.ErrorHandling.Throw;
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'report-lint-'));
+after(() => fs.rmSync(dir, {recursive: true, force: true}));
+
+class LintLeakFixture {}
+class LintStepFixture {}
+const leaks = [];
+const steps = [];
+globalThis.__reportLintFixture = {leaks, steps};
+const rungs = [];
+for (let i = 0; i < 4; i++) {
+  if (i > 0) for (let k = 0; k < 40; k++) leaks.push(new LintLeakFixture());
+  if (i === 1) for (let k = 0; k < 200; k++) steps.push(new LintStepFixture());
+  rungs.push(
+    v8.writeHeapSnapshot(path.join(dir, `rung_0${i}_c${i * 10}.heapsnapshot`)),
+  );
+}
+const settle = v8.writeHeapSnapshot(
+  path.join(dir, 'rung_99_settle.heapsnapshot'),
+);
+
+const missing = ['NoSuch', 'Lint', 'Fixture'].join('');
+const report = path.join(dir, 'REPORT.md');
+fs.writeFileSync(
+  report,
+  [
+    '# Findings',
+    '',
+    '### `LintLeakFixture`',
+    '',
+    'A production leak: forty more per interval, held at settle.',
+    '',
+    '- `LintStepFixture` is unbounded and keeps growing.',
+    '- `LintLeakFixture` is dev-only (a devtools artifact).',
+    '- `LintStepFixture` is a one-time fill, bounded.',
+    // Built here, after the rungs were taken, so no rung holds the name.
+    `- \`${missing}\` is a production leak.`,
+    '- `LintLeakFixture` is not a leak.',
+    '',
+    '```',
+    '`LintStepFixture` production leak (inside a code block: ignored)',
+    '```',
+  ].join('\n'),
+);
+
+test('parseReportClaims: inline keys, heading keys, negation, code fences', () => {
+  const claims = parseReportClaims(fs.readFileSync(report, 'utf8'));
+  assert.deepEqual(
+    claims.map(c => [c.line, c.key, c.claims]),
+    [
+      [5, 'LintLeakFixture', ['leak']],
+      [7, 'LintStepFixture', ['unbounded']],
+      [8, 'LintLeakFixture', ['dev-only']],
+      [9, 'LintStepFixture', ['bounded']],
+      [10, missing, ['leak']],
+      [11, 'LintLeakFixture', ['not-leak']],
+    ],
+  );
+  assert.deepEqual(
+    parseReportClaims('Plain text with `Foo` and nothing else.'),
+    [],
+  );
+});
+
+test('each claim is recomputed with the leak gate and contradictions are flagged', async () => {
+  let shape;
+  let handler;
+  registerReportLint({
+    tool: (...a) => {
+      shape = a[2];
+      handler = a.at(-1);
+    },
+  });
+  const res = await handler(
+    z.object(shape).parse({path: report, paths: [...rungs, settle]}),
+    {},
+  );
+  const text = res.content.map(c => c.text).join('\n');
+  const rows = res.structuredContent.rows;
+  const at = line => rows.find(r => r.line === line);
+  assert.equal(at(5).verdict, 'ok', text);
+  assert.equal(at(5).gate, 'PASS', text);
+  assert.equal(at(7).verdict, 'contradiction', text);
+  assert.match(
+    at(7).why.join(' '),
+    /claims unbounded, but the last-interval Δ is 0/,
+    text,
+  );
+  assert.equal(at(8).verdict, 'contradiction', text);
+  assert.match(
+    at(8).why.join(' '),
+    /claims dev-only, but a production path survives the dev cut/,
+    text,
+  );
+  assert.equal(at(9).verdict, 'ok', text);
+  assert.equal(at(10).verdict, 'not-found', text);
+  assert.equal(at(11).verdict, 'contradiction', text);
+  assert.match(
+    at(11).why.join(' '),
+    /claims not a leak, but the leak gate PASSes/,
+    text,
+  );
+  assert.match(
+    text,
+    /## Report lint: 6 claim\(s\), 3 contradiction\(s\), 1 not on the ladder/,
+  );
+  assert.match(
+    text,
+    /\*\*Fix before filing:\*\* line 7 `LintStepFixture`, line 8 `LintLeakFixture`, line 11 `LintLeakFixture`/,
+  );
+});

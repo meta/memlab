@@ -129,6 +129,29 @@ and lists what it checked. Run it on every row you are about to call a
 production leak, and quote its strongest reason for each row you call not a
 leak.
 
+### Check the Report
+
+`memlab_report_lint({path: "REPORT.md", run_dir})` (or `paths` / `handles`)
+reads a written report's claims: a population named in backticks (a class or
+a collection key, as the verdict table prints it) with a classification on
+the same line, or under a heading that names it: "production leak",
+"unbounded", "dev-only", "bounded" (also "plateau", "one-time", "capped"),
+"transient" or "not a leak". It recomputes each population with the leak gate
+on the ladder and prints one row per claim: what the report says, what the
+ladder says (the series, Shape, last-interval Δ, owner after the dev cut and
+the gate), and OK, **CONTRADICTION** or "not on the ladder". The
+contradictions it flags:
+
+- "unbounded" with a last-interval Δ of 0, or a Shape other than `linear`;
+- "production leak" or "unbounded" when the gate FAILs, or when no path
+  survives the dev cut;
+- "dev-only" when a production path survives the dev cut;
+- "bounded", "transient" or "not a leak" when the gate PASSes, and
+  "transient" when most of the growth is still there at settle.
+
+Run it as the last step before filing a ladder report, and fix every
+CONTRADICTION row (or name the evidence that overturns the gate).
+
 ### A Ladder Investigation
 
 A typical ladder investigation, in conversation:

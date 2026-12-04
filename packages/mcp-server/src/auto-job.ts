@@ -42,6 +42,7 @@ export const AUTO_JOB_TOOLS = new Set([
   'memlab_verdict_table',
   'memlab_validate_finding',
   'memlab_counterevidence',
+  'memlab_report_lint',
 ]);
 
 /** Parse plus a first pass, per MB of snapshot file not already in memory. */
@@ -63,6 +64,7 @@ export const SCAN_MS_PER_NODE: Readonly<Record<string, number>> = {
   // The leak gate reads the same censuses (cached after a verdict table).
   memlab_validate_finding: 0.02,
   memlab_counterevidence: 0.02,
+  memlab_report_lint: 0.02,
 };
 
 export function autoJobThresholdMs(): number {

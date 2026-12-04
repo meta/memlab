@@ -1,0 +1,387 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+/**
+ * Check a written leak report against the ladder it is about.
+ *
+ * A report is where a wrong verdict does its damage: a row the gate failed is
+ * called "a production leak", a plateau "unbounded", a path that survives the
+ * dev cut "dev-only". This reads the report's claims (a population named in
+ * backticks and a classification word on the same line, or under a heading
+ * that names it), recomputes each population with the leak gate on the
+ * ladder, and lists every claim the numbers contradict.
+ */
+
+import fs from 'fs';
+import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
+import {z} from 'zod';
+import {structuredResult} from '../structured.js';
+import {clampLabel, errorResult, formatNumber} from '../utils.js';
+import {
+  computeVerdictTable,
+  type VerdictRow,
+  type VerdictTableInput,
+} from './verdict-table.js';
+
+export type ClaimClass =
+  'leak' | 'unbounded' | 'dev-only' | 'bounded' | 'transient' | 'not-leak';
+
+export interface ReportClaim {
+  line: number;
+  key: string;
+  claims: ClaimClass[];
+  text: string;
+}
+
+/** Claim words, most specific first; each line can carry several. */
+const CLAIM_WORDS: Array<[ClaimClass, RegExp]> = [
+  [
+    'not-leak',
+    /\b(?:not an? (?:real |production )?leak|no leak|isn'?t a leak|not leaking)\b/i,
+  ],
+  ['dev-only', /\bdev(?:elopment)?[- ]only\b|\bdev(?:tools)? artifacts?\b/i],
+  [
+    'unbounded',
+    /\bunbounded\b|\bwithout (?:a )?bound\b|\bgrows? (?:forever|without limit)\b/i,
+  ],
+  ['transient', /\btransient\b|\bdrains? at settle\b|\bin-flight\b/i],
+  [
+    'bounded',
+    /(?<!un)\bbounded\b|\bcapped\b|\bplateaus?\b|\bone-time\b|\bstep[→-]flat\b/i,
+  ],
+  [
+    'leak',
+    /\b(?:production|real|confirmed|true) leaks?\b|\bleaks? (?:candidate )?(?:confirmed|PASS)\b/i,
+  ],
+];
+
+/** A backtick span that names a population, not code or a tool. */
+function isPopulationKey(span: string): boolean {
+  const s = span.trim();
+  if (s.length < 3 || s.length > 160) return false;
+  if (
+    /^memlab_|^[\d.,\s%+→-]+$|^\/|^~\/|\.(heapsnapshot|md|json|ts|js)$/.test(s)
+  )
+    return false;
+  if (/[(){};=]|=>|\bconst\b|\bresult\b/.test(s)) return false;
+  return true;
+}
+
+function claimsOf(text: string): ClaimClass[] {
+  const out: ClaimClass[] = [];
+  let rest = text;
+  for (const [cls, re] of CLAIM_WORDS) {
+    if (re.test(rest)) {
+      out.push(cls);
+      // "not a leak" also reads "leak": drop the phrase once it is counted.
+      rest = rest.replace(new RegExp(re.source, 'gi'), ' ');
+    }
+  }
+  return out;
+}
+
+const keysOf = (line: string): string[] =>
+  [...line.matchAll(/`([^`\n]+)`/g)]
+    .map(m => m[1].trim())
+    .filter(isPopulationKey);
+
+/**
+ * Every claim in a markdown report: per line, the populations it names in
+ * backticks and the classifications it states. A line with a classification
+ * and no name takes the names of the heading above it.
+ */
+export function parseReportClaims(markdown: string): ReportClaim[] {
+  const out: ReportClaim[] = [];
+  let headingKeys: string[] = [];
+  let inFence = false;
+  markdown.split('\n').forEach((raw, i) => {
+    const line = raw.trim();
+    if (line.startsWith('```')) {
+      inFence = !inFence;
+      return;
+    }
+    if (inFence || line === '') return;
+    const keys = keysOf(line);
+    const isHeading = /^#{1,6}\s/.test(line);
+    if (isHeading) headingKeys = keys;
+    const claims = claimsOf(line.replace(/`[^`\n]*`/g, ' '));
+    if (claims.length === 0) return;
+    const named = keys.length > 0 ? keys : headingKeys;
+    for (const key of named) {
+      out.push({line: i + 1, key, claims, text: clampLabel(line, 160)});
+    }
+  });
+  return out;
+}
+
+export type LintVerdict = 'ok' | 'contradiction' | 'not-found';
+
+export interface LintRow {
+  claim: ReportClaim;
+  row: VerdictRow | null;
+  verdict: LintVerdict;
+  why: string[];
+}
+
+const fmtDelta = (d: number | null): string =>
+  d == null ? '?' : `${d > 0 ? '+' : ''}${formatNumber(d)}`;
+
+/** What the ladder says about one row, in one line. */
+export function recomputed(r: VerdictRow): string {
+  return (
+    `${r.series.map(formatNumber).join(' → ')}${r.settle != null ? ` → settle ${formatNumber(r.settle)}` : ''}` +
+    ` · Shape \`${r.shape.shape}\` · last Δ ${fmtDelta(r.shape.lastDelta)}` +
+    ` · owner ${r.ownerKind} · gate ${r.gate.pass ? 'PASS' : `FAIL ${r.gate.classification}`}`
+  );
+}
+
+const firstReason = (r: VerdictRow): string =>
+  r.gate.reasons[0] != null ? `: ${r.gate.reasons[0].detail}` : '';
+
+/** The contradictions between one claim and its recomputed row. */
+export function contradictions(claims: ClaimClass[], r: VerdictRow): string[] {
+  const out: string[] = [];
+  const s = r.shape;
+  const prodOwner =
+    r.ownerKind === 'production' || r.ownerKind === 'production-dev-shortest';
+  for (const c of claims) {
+    if (c === 'unbounded' && s.lastDelta != null && s.lastDelta <= 0) {
+      out.push(
+        `claims unbounded, but the last-interval Δ is ${fmtDelta(s.lastDelta)} (Shape \`${s.shape}\`)`,
+      );
+    } else if (c === 'unbounded' && s.shape !== 'linear') {
+      out.push(
+        `claims unbounded, but the Shape is \`${s.shape}\`, not \`linear\``,
+      );
+    }
+    if ((c === 'leak' || c === 'unbounded') && r.ownerKind === 'dev-only') {
+      out.push(
+        'claims a production leak, but no path survives the dev cut (dev-only)',
+      );
+    } else if ((c === 'leak' || c === 'unbounded') && !r.gate.pass) {
+      out.push(
+        `claims ${c === 'leak' ? 'a production leak' : 'unbounded growth'}, but the leak gate FAILs \`${r.gate.classification}\`${firstReason(r)}`,
+      );
+    }
+    if (c === 'dev-only' && prodOwner) {
+      out.push(
+        `claims dev-only, but a production path survives the dev cut: \`${clampLabel(r.owner, 120)}\``,
+      );
+    }
+    if (
+      (c === 'bounded' || c === 'transient' || c === 'not-leak') &&
+      r.gate.pass
+    ) {
+      out.push(
+        `claims ${c === 'not-leak' ? 'not a leak' : c}, but the leak gate PASSes (Shape \`${s.shape}\`, last-interval Δ ${fmtDelta(s.lastDelta)}${r.settle != null ? `, ${formatNumber(r.settle)} at settle` : ''})`,
+      );
+    } else if (
+      c === 'transient' &&
+      s.shape !== 'drains-at-settle' &&
+      s.settleKept != null &&
+      s.settleKept >= 0.5
+    ) {
+      out.push(
+        `claims transient, but ${Math.round(s.settleKept * 100)}% of the growth is still there at settle`,
+      );
+    }
+  }
+  return [...new Set(out)];
+}
+
+const VERDICT_CELL: Record<LintVerdict, string> = {
+  ok: 'OK',
+  contradiction: '**CONTRADICTION**',
+  'not-found': 'not on the ladder',
+};
+
+function lintTable(rows: readonly LintRow[]): string[] {
+  const esc = (t: string) => t.replace(/\|/g, '\\|');
+  return [
+    '| Line | Population | Report says | Ladder says | Verdict | Why |',
+    '| ---: | --- | --- | --- | --- | --- |',
+    ...rows.map(
+      r =>
+        `| ${r.claim.line} | \`${esc(clampLabel(r.claim.key, 60))}\` | ${r.claim.claims.join(', ')} | ${r.row != null ? esc(recomputed(r.row)) : '—'} | ${VERDICT_CELL[r.verdict]} | ${esc(r.why.join('; ') || '—')} |`,
+    ),
+  ];
+}
+
+export interface ReportLintParams {
+  path: string;
+  run_dir?: string;
+  paths?: string[];
+  handles?: string[];
+  segment?: number;
+  families?: string;
+  include_settle: boolean;
+  timeout_ms?: number;
+}
+
+/** Lint one report against its ladder. */
+export async function lintReport(p: ReportLintParams): Promise<{
+  rows: LintRow[];
+  claims: number;
+  labels: string[];
+  settleLabel: string | null;
+}> {
+  const claims = parseReportClaims(fs.readFileSync(p.path, 'utf8'));
+  const input: VerdictTableInput = {
+    run_dir: p.run_dir,
+    paths: p.paths,
+    handles: p.handles,
+    segment: p.segment,
+    families: p.families,
+    include_settle: p.include_settle,
+    timeout_ms: p.timeout_ms,
+    top: 20,
+  };
+  const byKey = new Map<string, VerdictRow | null>();
+  let labels: string[] = [];
+  let settleLabel: string | null = null;
+  for (const key of new Set(claims.map(c => c.key))) {
+    const t = await computeVerdictTable(input, {key});
+    labels = t.labels;
+    settleLabel = t.settleLabel;
+    byKey.set(key, t.rows[0] ?? null);
+  }
+  const rows = claims.map((claim): LintRow => {
+    const row = byKey.get(claim.key) ?? null;
+    if (row == null) {
+      return {
+        claim,
+        row,
+        verdict: 'not-found',
+        why: [
+          'no class, collection, detached, pending or listener population on this ladder has this name',
+        ],
+      };
+    }
+    const why = contradictions(claim.claims, row);
+    return {claim, row, verdict: why.length > 0 ? 'contradiction' : 'ok', why};
+  });
+  return {rows, claims: claims.length, labels, settleLabel};
+}
+
+export function registerReportLint(server: McpServer): void {
+  server.tool(
+    'memlab_report_lint',
+    'Check a written leak report (markdown) against its ladder before it is filed. Reads each claim — a population named in backticks (a class, a collection key such as `Logger.logs`, as memlab_verdict_table prints it) with a classification on the same line or under a heading that names it: "production leak", "unbounded", "dev-only", "bounded" / "plateau" / "one-time", "transient", "not a leak" — recomputes that population with the leak gate on the ladder (`run_dir`, or `paths` / `handles` oldest first with the settle rung), and flags every contradiction: "claims unbounded, but the last-interval Δ is 0", "claims dev-only, but a production path survives the dev cut", "claims a production leak, but the leak gate FAILs <class>", "claims bounded, but the gate PASSes". The last step of a ladder report: fix every CONTRADICTION row (or name the evidence that overturns the gate) before filing.',
+    {
+      path: z.string().describe('The markdown report to check.'),
+      run_dir: z
+        .string()
+        .optional()
+        .describe(
+          'Round directory with run.json (driven rungs and settle rung).',
+        ),
+      paths: z
+        .array(z.string())
+        .optional()
+        .describe(
+          'Rung files or resident handles, oldest first; a file named `*settle*` is the settle rung.',
+        ),
+      handles: z
+        .array(z.string())
+        .optional()
+        .describe('Resident snapshot handles, oldest first.'),
+      segment: z
+        .number()
+        .int()
+        .optional()
+        .describe('The segment of a split run_dir.'),
+      families: z
+        .string()
+        .optional()
+        .describe(
+          'Known-families JSON file (default: run.json `families_file`, else the `MEMLAB_FAMILIES_DIR` file whose app matches).',
+        ),
+      include_settle: z
+        .boolean()
+        .default(true)
+        .describe('Read the settle rung named in run.json (default true).'),
+      timeout_ms: z
+        .number()
+        .int()
+        .optional()
+        .describe('Scan budget per rung (default scaled from its size).'),
+    },
+    async params => {
+      try {
+        if (!fs.existsSync(params.path)) {
+          return errorResult(
+            new Error(`\`path\`: no such report: ${params.path}`),
+          );
+        }
+        if (
+          (params.run_dir == null || params.run_dir === '') &&
+          (params.paths ?? []).length + (params.handles ?? []).length === 0
+        ) {
+          return errorResult(
+            new Error(
+              'memlab_report_lint reads a ladder: pass `run_dir` or `paths` / `handles` (oldest first, with the settle rung).',
+            ),
+          );
+        }
+        const res = await lintReport(params);
+        if (res.claims === 0) {
+          return structuredResult(
+            '## Report lint\n\nNo claims found: no line names a population in backticks next to a classification ("production leak", "unbounded", "dev-only", "bounded", "transient", "not a leak").',
+            {claims: 0, rows: []},
+          );
+        }
+        const bad = res.rows.filter(r => r.verdict === 'contradiction');
+        const missing = res.rows.filter(r => r.verdict === 'not-found');
+        const lines = [
+          `## Report lint: ${formatNumber(res.claims)} claim(s), ${formatNumber(bad.length)} contradiction(s)${missing.length > 0 ? `, ${formatNumber(missing.length)} not on the ladder` : ''}`,
+          '',
+          `Ladder: ${res.labels.length} rungs (${res.labels[0] ?? '?'} → ${res.labels[res.labels.length - 1] ?? '?'})${res.settleLabel != null ? `, settle \`${res.settleLabel}\`` : ', no settle rung'}. Each claim is recomputed with the leak gate (memlab_validate_finding).`,
+          '',
+          ...lintTable(res.rows),
+        ];
+        if (bad.length > 0) {
+          lines.push(
+            '',
+            `**Fix before filing:** ${bad.map(r => `line ${r.claim.line} \`${clampLabel(r.claim.key, 60)}\``).join(', ')}. Change the claim to the gate's class, or name the evidence (tool call and reading) that overturns it; \`memlab_counterevidence\` gives the strongest reason against a leak claim.`,
+          );
+        }
+        if (missing.length > 0) {
+          lines.push(
+            '',
+            '_Not on the ladder: the name matched no verdict row; copy the Key from memlab_verdict_table, or gate the population with memlab_validate_finding._',
+          );
+        }
+        return structuredResult(lines.join('\n'), {
+          claims: res.claims,
+          contradictions: bad.length,
+          rows: res.rows.map(r => ({
+            line: r.claim.line,
+            key: r.claim.key,
+            claims: r.claim.claims,
+            verdict: r.verdict,
+            why: r.why,
+            matched: r.row?.key ?? null,
+            shape: r.row?.shape.shape ?? null,
+            last_delta: r.row?.shape.lastDelta ?? null,
+            owner_kind: r.row?.ownerKind ?? null,
+            gate:
+              r.row == null
+                ? null
+                : r.row.gate.pass
+                  ? 'PASS'
+                  : `FAIL ${r.row.gate.classification}`,
+          })),
+        });
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+}
