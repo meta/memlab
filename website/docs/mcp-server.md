@@ -116,7 +116,8 @@ assistant to load it.
   the steps of a typical investigation, and how to work with several
   snapshots.
 - <a id="what-the-tools-can-answer"></a>[Tool Reference](./mcp-server/tools.md):
-  every tool, grouped by the question it answers.
+  every tool, grouped by the question it answers, and how to expose fewer
+  (`MEMLAB_TOOLSET=analysis` keeps the 25 snapshot-analysis tools).
 - <a id="snapshot-ladders"></a>[Snapshot Ladders](./mcp-server/snapshot-ladders.md):
   measure growth over a series of snapshots, and run long analyses.
 - [Advanced Analysis](./mcp-server/advanced-analysis.md): closures and scope

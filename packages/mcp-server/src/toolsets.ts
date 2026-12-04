@@ -13,7 +13,8 @@
  *
  * Every registered tool costs schema tokens in every session, and most
  * investigations use a few dozen. `MEMLAB_TOOLSETS=core,growth` exposes only
- * those groups (plus the session essentials); `memlab_tools({enable})` turns
+ * those groups (plus the session essentials), `MEMLAB_TOOLSET=analysis` the
+ * snapshot-analysis profile; `memlab_tools({enable})` turns
  * more on mid-session, and the client is told the tool list changed. Unset,
  * every tool is exposed as before.
  */
@@ -71,6 +72,51 @@ export const CORE_TOOLS = new Set([
   'memlab_finding_note',
 ]);
 
+/**
+ * The snapshot-analysis profile (`MEMLAB_TOOLSET=analysis`): about 25 tools
+ * with the session essentials, for a session that reads snapshots and drives
+ * no browser or harness. Every registered tool costs schema tokens and, under
+ * deferred loading, a search to fetch; the ladder questions are answered by
+ * these, and `memlab_tools` lists and enables the rest.
+ */
+export const ANALYSIS_TOOLS = new Set([
+  'memlab_verdict_table',
+  'memlab_validate_finding',
+  'memlab_bound_evidence',
+  'memlab_sweep',
+  'memlab_app_heap',
+  'memlab_eval',
+  'memlab_eval_across',
+  'memlab_retainer_trace',
+  'memlab_retainer_summary',
+  'memlab_trace_all',
+  'memlab_what_if',
+  'memlab_residual',
+  'memlab_island_doors',
+  'memlab_detached_dom',
+  'memlab_pending_promises',
+  'memlab_collection_diff',
+  'memlab_finding_index',
+  'memlab_growth_check',
+  'memlab_coverage_check',
+]);
+
+/** Named profiles: a toolset key that stands for a fixed tool list. */
+const PROFILES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['core', CORE_TOOLS],
+  ['analysis', ANALYSIS_TOOLS],
+]);
+
+/** The tools a profile key exposes (besides the always-on ones), or null. */
+export function profileTools(key: string): ReadonlySet<string> | null {
+  return PROFILES.get(key) ?? null;
+}
+
+/** The tools exposed whatever the selection. */
+export function alwaysTools(): string[] {
+  return [...ALWAYS].sort();
+}
+
 function parseSelection(raw: string | undefined): Set<string> | null {
   if (raw == null || raw.trim() === '' || raw.trim() === 'all') return null;
   return new Set(
@@ -81,7 +127,14 @@ function parseSelection(raw: string | undefined): Set<string> | null {
   );
 }
 
-let selected = parseSelection(process.env.MEMLAB_TOOLSETS);
+// `MEMLAB_TOOLSET` (one profile, e.g. `analysis`) and `MEMLAB_TOOLSETS` (a
+// comma list) select the same way; given both, both apply.
+let selected = parseSelection(
+  [process.env.MEMLAB_TOOLSETS, process.env.MEMLAB_TOOLSET]
+    .filter(v => v != null && v.trim() !== '' && v.trim() !== 'all')
+    .join(',') ||
+    (process.env.MEMLAB_TOOLSETS ?? process.env.MEMLAB_TOOLSET),
+);
 
 /**
  * `MEMLAB_DISABLE_CODE_TOOLS=1` turns off every tool that runs caller-supplied
@@ -114,7 +167,11 @@ function wanted(
 ): boolean {
   if (codeToolsDisabled && runsCode(name, params)) return false;
   if (selected == null || ALWAYS.has(name)) return true;
-  if (selected.has('core') && CORE_TOOLS.has(name)) return true;
+  // One tool enabled by name (`memlab_tools({enable: "memlab_timers"})`).
+  if (selected.has(name)) return true;
+  for (const [key, tools] of PROFILES) {
+    if (selected.has(key) && tools.has(name)) return true;
+  }
   return toolsets.some(t => selected?.has(t));
 }
 

@@ -835,7 +835,7 @@ export function toolsetsOf(name: string): string[] {
   return GROUPS.filter(g => g.tools.some(([n]) => n === name)).map(g => g.key);
 }
 
-const TOOLSET_KEYS = ['core', ...GROUPS.map(g => g.key)];
+const TOOLSET_KEYS = ['core', 'analysis', ...GROUPS.map(g => g.key)];
 
 /**
  * Render a registered tool's input schema from the zod shape captured at
@@ -891,7 +891,7 @@ export function registerToolsIndex(server: McpServer): void {
         .string()
         .optional()
         .describe(
-          'Expose more toolsets this session, comma-separated: core, composition, growth, retention, artifacts, dom, collections, strings, inspect, ask, sharing, session, or "all". Only matters when the server was started with MEMLAB_TOOLSETS.',
+          'Expose more toolsets this session, comma-separated: core, analysis, composition, growth, retention, artifacts, dom, collections, strings, inspect, ask, sharing, session, or "all"; a tool name (`memlab_timers`, or `timers`) enables that one tool. Only matters when the server was started with MEMLAB_TOOLSET / MEMLAB_TOOLSETS.',
         ),
       schema: z
         .boolean()
@@ -906,17 +906,23 @@ export function registerToolsIndex(server: McpServer): void {
     async ({question, tool, enable, schema}) => {
       try {
         if (enable != null) {
+          const names = new Set(listToolNames());
           const keys = enable
             .split(',')
             .map(k => k.trim().toLowerCase())
-            .filter(Boolean);
+            .filter(Boolean)
+            .map(k =>
+              !TOOLSET_KEYS.includes(k) && names.has(`memlab_${k}`)
+                ? `memlab_${k}`
+                : k,
+            );
           const unknown = keys.filter(
-            k => k !== 'all' && !TOOLSET_KEYS.includes(k),
+            k => k !== 'all' && !TOOLSET_KEYS.includes(k) && !names.has(k),
           );
           if (unknown.length > 0) {
             return errorResult(
               new Error(
-                `Unknown toolset(s): ${unknown.join(', ')}. Toolsets: ${TOOLSET_KEYS.join(', ')}, all.`,
+                `Unknown toolset(s) or tool(s): ${unknown.join(', ')}. Toolsets: ${TOOLSET_KEYS.join(', ')}, all; or a tool name.`,
               ),
             );
           }
@@ -988,7 +994,7 @@ export function registerToolsIndex(server: McpServer): void {
             : []),
           ...(sets != null
             ? [
-                `Toolsets exposed: ${sets.join(', ')} (MEMLAB_TOOLSETS). ${formatNumber(hidden.size)} tool(s) marked _(hidden)_ below are off; \`memlab_tools({enable: "<toolset>"})\` turns a group on. Toolsets: ${TOOLSET_KEYS.join(', ')}.`,
+                `Toolsets exposed: ${sets.join(', ')} (MEMLAB_TOOLSET / MEMLAB_TOOLSETS). ${formatNumber(hidden.size)} tool(s) marked _(hidden)_ below are off; \`memlab_tools({enable: "<toolset>"})\` turns a group on, \`enable: "<tool name>"\` one tool. Toolsets: ${TOOLSET_KEYS.join(', ')}.`,
                 '',
               ]
             : []),

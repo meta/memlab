@@ -1,0 +1,124 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+/**
+ * Toolsets (src/toolsets.ts): `MEMLAB_TOOLSET=analysis` exposes the
+ * snapshot-analysis profile plus the session essentials, `memlab_tools`
+ * still lists every tool and enables one by name, and an unset selection
+ * exposes everything.
+ *
+ *   npm run build-pkg && node scripts/check-toolsets.mjs
+ */
+import './test-isolation.mjs';
+import assert from 'assert/strict';
+import {spawn} from 'child_process';
+import fs from 'fs';
+import path from 'path';
+import readline from 'readline';
+import {test} from 'node:test';
+import {fileURLToPath} from 'url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const entry = path.join(here, '..', 'dist', 'index.js');
+if (!fs.existsSync(entry)) {
+  console.error('check-toolsets: dist/index.js is missing; build first.');
+  process.exit(1);
+}
+
+async function session(env, fn) {
+  const childEnv = {...process.env, ...env};
+  for (const k of ['MEMLAB_TOOLSET', 'MEMLAB_TOOLSETS']) {
+    if (!(k in env)) delete childEnv[k];
+  }
+  const child = spawn(process.execPath, [entry], {
+    env: childEnv,
+    stdio: ['pipe', 'pipe', 'ignore'],
+  });
+  const lines = readline.createInterface({input: child.stdout});
+  const waiting = new Map();
+  lines.on('line', l => {
+    let m;
+    try {
+      m = JSON.parse(l);
+    } catch {
+      return;
+    }
+    waiting.get(m.id)?.(m);
+  });
+  let id = 0;
+  const rpc = (method, params) =>
+    new Promise(resolve => {
+      const n = ++id;
+      waiting.set(n, resolve);
+      child.stdin.write(
+        JSON.stringify({jsonrpc: '2.0', id: n, method, params}) + '\n',
+      );
+    });
+  await rpc('initialize', {
+    protocolVersion: '2024-11-05',
+    capabilities: {},
+    clientInfo: {name: 'check-toolsets', version: '1'},
+  });
+  child.stdin.write(
+    JSON.stringify({jsonrpc: '2.0', method: 'notifications/initialized'}) +
+      '\n',
+  );
+  const list = async () =>
+    (await rpc('tools/list', {})).result.tools.map(t => t.name);
+  const call = async (name, args = {}) => {
+    const r = await rpc('tools/call', {name, arguments: args});
+    return (r.result.content ?? []).map(c => c.text).join('\n');
+  };
+  try {
+    return await fn({list, call});
+  } finally {
+    child.kill();
+  }
+}
+
+test('MEMLAB_TOOLSET=analysis exposes about 25 tools with the router', async () => {
+  await session({MEMLAB_TOOLSET: 'analysis'}, async ({list, call}) => {
+    const names = await list();
+    assert.ok(names.length >= 20 && names.length <= 30, `${names.length}`);
+    for (const t of [
+      'memlab_tools',
+      'memlab_load_snapshot',
+      'memlab_verdict_table',
+      'memlab_validate_finding',
+      'memlab_bound_evidence',
+      'memlab_eval',
+      'memlab_eval_across',
+      'memlab_retainer_trace',
+      'memlab_retainer_summary',
+      'memlab_detached_dom',
+      'memlab_pending_promises',
+      'memlab_collection_diff',
+      'memlab_finding_index',
+      'memlab_sweep',
+    ]) {
+      assert.ok(names.includes(t), t);
+    }
+    assert.ok(!names.includes('memlab_timers'));
+    const index = await call('memlab_tools');
+    assert.match(index, /Toolsets exposed: analysis/);
+    assert.match(index, /memlab_timers/);
+    const enabled = await call('memlab_tools', {enable: 'timers'});
+    assert.match(enabled, /Enabled 1 tool\(s\): `memlab_timers`/);
+    assert.ok((await list()).includes('memlab_timers'));
+    const bad = await call('memlab_tools', {enable: 'no_such_thing'});
+    assert.match(bad, /Unknown toolset\(s\) or tool\(s\): no_such_thing/);
+  });
+});
+
+test('no selection exposes every tool', async () => {
+  await session({}, async ({list}) => {
+    assert.ok((await list()).length > 150);
+  });
+});

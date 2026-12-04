@@ -54,6 +54,17 @@ a session.
 objects, references and referrers, retainer traces, detached DOM, snapshot
 diffs and `memlab_eval`. The other group names are on each group's page.
 
+For a session that only reads snapshots (no browser, no harness), start the
+server with `MEMLAB_TOOLSET=analysis`. It exposes 25 tools: the verdict
+table, `memlab_validate_finding` and `memlab_bound_evidence`, the sweep,
+`memlab_eval` and `memlab_eval_across`, the retainer, cut and island tools,
+detached DOM, pending promises, the collection diff, the finding index, the
+growth and coverage checks, and the session tools. That is about a quarter
+of the full tool list's schema size (about 140 KB instead of 590 KB).
+`memlab_tools` still lists every tool by question, and
+`memlab_tools({enable: "memlab_timers"})` turns one more tool on (a group
+name turns on the group).
+
 ## What Every Tool Accepts
 
 These conventions hold across the tools:
