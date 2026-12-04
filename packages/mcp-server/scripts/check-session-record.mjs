@@ -527,6 +527,33 @@ test('code_head hashes quoted values and comments, keeps code names, and is cut 
   );
 });
 
+test('code_head hashes host names, regexps, search terms and nested template text', () => {
+  const head = code => evalCodeFields(code).code_head;
+  const host = head(
+    "result = helpers.byClass('Foo').filter(n => n.name === 'www.examplebank.com' || n.name === 'a:b')",
+  );
+  assert.doesNotMatch(host, /examplebank|'a:b'/);
+  assert.match(host, /helpers\.byClass\('Foo'\)/);
+  const terms = head(
+    "result = [/diabetes/.test(s), s.includes('diabetes'), helpers.countStrings(/x/, {prefix: 'clinic'}), helpers.edgeTarget(n, 'next')]",
+  );
+  assert.doesNotMatch(terms, /diabetes|clinic/);
+  assert.match(
+    terms,
+    /^result = \[\(regexp [0-9a-f]{12}\)\.test\(s\), s\.includes\(\(string [0-9a-f]{12}\)\)/,
+  );
+  assert.match(terms, /helpers\.edgeTarget\(n, 'next'\)\]$/);
+  const nested = head(
+    'result = `${`secret search term`}`; const k = `a${{b: `c`}.b}d`; x = 1;',
+  );
+  assert.doesNotMatch(nested, /secret|search|term/);
+  assert.match(
+    nested,
+    /^result = \(string [0-9a-f]{12}\); const k = \(string [0-9a-f]{12}\); x = 1;$/,
+  );
+  assert.equal(head('const t = `Foo`;'), 'const t = `Foo`;');
+});
+
 test('normalizeEvalCode reads regular expression literals whole', () => {
   const hash = code => evalCodeFields(code).code_hash;
   assert.notEqual(

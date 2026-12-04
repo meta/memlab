@@ -77,6 +77,61 @@ function regexpEnd(code: string, i: number): number {
   return -1;
 }
 
+/** Index just past the `'` or `"` string opening at `i`. */
+function quotedEnd(code: string, i: number): number {
+  let j = i + 1;
+  while (j < code.length && code[j] !== code[i]) {
+    j += code[j] === '\\' ? 2 : 1;
+  }
+  return Math.min(j + 1, code.length);
+}
+
+/**
+ * Index just past the template literal opening at `i`. A `${…}` substitution
+ * is read to its matching `}`, so a string or template nested inside it
+ * stays part of this one literal.
+ */
+function templateEnd(code: string, i: number): number {
+  let j = i + 1;
+  while (j < code.length) {
+    const c = code[j];
+    if (c === '\\') {
+      j += 2;
+    } else if (c === '`') {
+      return j + 1;
+    } else if (c === '$' && code[j + 1] === '{') {
+      j = substitutionEnd(code, j + 2);
+    } else {
+      j++;
+    }
+  }
+  return code.length;
+}
+
+/** Index just past the `}` closing a template substitution whose body starts at `i`. */
+function substitutionEnd(code: string, i: number): number {
+  let depth = 0;
+  let j = i;
+  while (j < code.length) {
+    const c = code[j];
+    if (c === '"' || c === "'") {
+      j = quotedEnd(code, j);
+    } else if (c === '`') {
+      j = templateEnd(code, j);
+    } else if (c === '{') {
+      depth++;
+      j++;
+    } else if (c === '}') {
+      if (depth === 0) return j + 1;
+      depth--;
+      j++;
+    } else {
+      j++;
+    }
+  }
+  return code.length;
+}
+
 /** Index just past the comment, string or regexp opening at `i`, or -1. */
 function literalEnd(
   code: string,
@@ -93,11 +148,8 @@ function literalEnd(
     const end = code.indexOf('*/', i + 2);
     return {kind: 'comment', end: end < 0 ? code.length : end + 2};
   }
-  if (c === '"' || c === "'" || c === '`') {
-    let j = i + 1;
-    while (j < code.length && code[j] !== c) j += code[j] === '\\' ? 2 : 1;
-    return {kind: 'string', end: Math.min(j + 1, code.length)};
-  }
+  if (c === '"' || c === "'") return {kind: 'string', end: quotedEnd(code, i)};
+  if (c === '`') return {kind: 'string', end: templateEnd(code, i)};
   if (c === '/' && regexpAllowed(prev)) {
     const end = regexpEnd(code, i);
     if (end > 0) return {kind: 'regexp', end};
@@ -175,36 +227,71 @@ const shortHash = (text: string): string =>
   createHash('sha256').update(text).digest('hex').slice(0, 12);
 
 /**
- * A literal's body that is a code name (a class, edge or helper name) and so
- * stays readable: one word-like token, no digit run that reads as an id.
+ * A string literal's body that is a code name (a class, edge or helper name)
+ * and so stays readable: one identifier-like token, no `.` or `:` (a host
+ * name or URL), no digit run that reads as an id.
  */
 const isCodeName = (body: string): boolean =>
-  /^[A-Za-z_$#][\w$#.:-]{0,79}$/.test(body) && !/\d{4,}/.test(body);
+  /^[A-Za-z_$#][\w$#-]{0,79}$/.test(body) && !/\d{4,}/.test(body);
+
+/** Calls whose first argument is text searched for, not a code name. */
+const SEARCH_CALLS = new Set([
+  'includes',
+  'indexOf',
+  'lastIndexOf',
+  'startsWith',
+  'endsWith',
+  'match',
+  'matchAll',
+  'search',
+  'replace',
+  'replaceAll',
+  'split',
+  'localeCompare',
+  'countStrings',
+  'RegExp',
+]);
 
 /**
- * The code fit to leave the host: a string, template or regular expression
- * literal that is not a plain code name, every comment, and any number of
- * nine or more digits are replaced by a short hash. Eval code quotes what
- * it searches for (a URL, a message, an id), and that is snapshot content.
+ * Whether a string literal after these tokens is a search term: the first
+ * argument of a string-search call, or a `prefix:` option value.
+ */
+function isSearchArgument(before: Token[]): boolean {
+  const [a, b] = [before[before.length - 2], before[before.length - 1]];
+  if (a?.kind !== 'word' || b?.kind !== 'punct') return false;
+  return (
+    (b.text === '(' && SEARCH_CALLS.has(a.text)) ||
+    (b.text === ':' && a.text === 'prefix')
+  );
+}
+
+const hashed = (t: Token): string =>
+  `(${t.kind === 'regexp' ? 'regexp' : 'string'} ${shortHash(t.text)})`;
+
+/**
+ * The code fit to leave the host: every comment and regular expression
+ * literal, every string or template literal that is not a plain code name or
+ * that is a search term, and any number of nine or more digits are replaced
+ * by a short hash. Eval code quotes what it searches for (a URL, a message,
+ * an id), and that is snapshot content.
  */
 export function scrubEvalCode(code: string): string {
   let out = '';
+  const before: Token[] = [];
   for (const t of tokenize(code)) {
     if (t.kind === 'comment') {
       out += `/* (comment ${shortHash(t.text)}) */`;
-    } else if (t.kind === 'string' || t.kind === 'regexp') {
-      const body =
-        t.kind === 'string'
-          ? t.text.slice(1, -1)
-          : t.text.slice(1, t.text.lastIndexOf('/'));
-      out += isCodeName(body)
-        ? t.text
-        : `(${t.kind === 'string' ? 'string' : 'regexp'} ${shortHash(t.text)})`;
+    } else if (t.kind === 'regexp') {
+      out += hashed(t);
+    } else if (t.kind === 'string') {
+      const keep = isCodeName(t.text.slice(1, -1)) && !isSearchArgument(before);
+      out += keep ? t.text : hashed(t);
     } else if (t.kind === 'number' && /\d{9,}/.test(t.text)) {
       out += `(number ${shortHash(t.text)})`;
     } else {
       out += t.text;
     }
+    if (t.kind !== 'comment' && t.kind !== 'space') before.push(t);
   }
   return out;
 }
