@@ -855,6 +855,8 @@ function idsRow(o: {
   cycles: Array<number | null> | null;
   annotator: FamilyAnnotator | null;
   renumbered: number;
+  /** Driven rungs with no reading: the series has a gap. */
+  unread?: number;
 }): VerdictRow {
   const {seed, series, settle, annotator} = o;
   const {type, name} = splitClassKey(seed.top);
@@ -862,9 +864,9 @@ function idsRow(o: {
   const k = classifyArtifact(name);
   const artifact = k != null ? artifactLabel(k) : null;
   const family = annotator?.match(name) ?? null;
-  // Ids from two id spaces say nothing about growth.
+  // Ids from two id spaces, or a series with a gap, say nothing about growth.
   const ownShape =
-    o.renumbered > 0
+    o.renumbered > 0 || (o.unread ?? 0) > 0
       ? {...shape, shape: 'unknown' as const, leakCandidate: false}
       : shape;
   const gate = leakGate({
@@ -1003,6 +1005,8 @@ export interface PopulationLadder {
     file: string | null;
     ids: readonly number[];
   }>;
+  /** Rungs with no node-id list (the code failed, or returned no list). */
+  missing?: readonly string[];
 }
 
 /**
@@ -1019,14 +1023,16 @@ export async function computePopulationVerdict(
     r.file ?? r.handle ?? r.label;
   const isSettle = (r: PopulationLadder['rungs'][number]) =>
     isSettleLabel(r.label) || isSettleLabel(path.basename(refOf(r)));
-  const settleIdx = pop.rungs.map(isSettle).lastIndexOf(true);
-  const drivenPop = pop.rungs.filter((_, i) => i !== settleIdx);
+  const {
+    driven: drivenPop,
+    settle: settlePop,
+    skipped,
+  } = splitSettle(pop.rungs, isSettle);
   if (drivenPop.length < 2) {
     throw new Error(
       `saved population "${pop.name}" has ${drivenPop.length} driven rung(s); the gate needs two or more (save it with memlab_eval_across over the ladder).`,
     );
   }
-  const settlePop = settleIdx >= 0 ? pop.rungs[settleIdx] : null;
   const files = [...drivenPop, ...(settlePop != null ? [settlePop] : [])].map(
     refOf,
   );
@@ -1035,6 +1041,11 @@ export async function computePopulationVerdict(
   const settleRung = settlePop != null ? rungs[drivenPop.length] : null;
   const last = drivenRungs[drivenRungs.length - 1];
   const lastIds = drivenPop[drivenPop.length - 1].ids;
+  if (lastIds.length === 0) {
+    throw new Error(
+      `saved population "${pop.name}" is empty on its last driven rung (${drivenPop[drivenPop.length - 1].label}): nothing there to gate.`,
+    );
+  }
   armScanBudgetFor(scaledTimeoutMs(last.sizeMB, opts.timeout_ms));
   const seed = await withSnapshotAt(last.localPath, snap =>
     seedOf(snap, lastIds),
@@ -1059,6 +1070,7 @@ export async function computePopulationVerdict(
     cycles,
     annotator,
     renumbered: 0,
+    unread: (pop.missing ?? []).filter(l => !isSettleLabel(l)).length,
   });
   return {
     row,
@@ -1069,6 +1081,7 @@ export async function computePopulationVerdict(
       settleLabel: settleRung?.label.replace(/^.*\//, '') ?? null,
       settleNote:
         settleRung == null ? 'no saved rung is a settle capture' : null,
+      settleSkipped: skipped.map(r => r.label),
       lastPath: last.localPath,
       rungPaths: rungs.map(r => r.localPath),
       settlePath: settleRung?.localPath ?? null,

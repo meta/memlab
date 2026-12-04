@@ -942,9 +942,12 @@ async function runEvalAcross({
   }
 }
 
-/** One rung's result as a population rung, or null when it holds no node ids. */
+/**
+ * One rung's result as a population rung (an empty list is a rung with no
+ * member), or null when it is not a node-id list.
+ */
 function populationRungOf(target: Target, v: unknown): PopulationRung | null {
-  const ids = idsOfValue(v);
+  const ids = idsOfValue(v, {allowEmpty: true});
   if (ids == null) return null;
   const handle = getCurrentHandle();
   return {
@@ -967,19 +970,20 @@ export function savePopulationOf(
   savedAt: ReadonlyArray<PopulationRung | null>,
 ): string[] {
   const rungs = savedAt.filter((r): r is PopulationRung => r != null);
-  const missing = targets
+  const missingLabels = targets
     .filter((_, i) => savedAt[i] == null)
-    .map(t => `\`${t.label.replace(/ — .*$/, '')}\``);
+    .map(t => t.label.replace(/ — .*$/, ''));
+  const missing = missingLabels.map(l => `\`${l}\``);
   if (rungs.length === 0) {
     return [
       `_Not saved as "${name}": no rung's \`result\` was a list of node ids (an array or Set of ids or nodes, or \`{ids: [...]}\`)._`,
     ];
   }
-  savePopulationAcross(name, rungs);
+  savePopulationAcross(name, rungs, missingLabels);
   return [
     `**Saved population \`${name}\`: ${rungs.map(r => formatNumber(r.ids.length)).join(' → ')} node id(s)** over ${rungs.length} rung(s) (${rungs.map(r => `\`${r.label}\``).join(' → ')}).` +
       (missing.length > 0
-        ? ` Not saved on ${missing.join(', ')} (no node-id list).`
+        ? ` Not saved on ${missing.join(', ')} (no node-id list, or the code failed there): the leak gate reads its Shape as \`unknown\`.`
         : ''),
     `Pass \`population: "${name}"\` to memlab_validate_finding to gate these per-rung counts, or with \`snapshot\` naming one rung to memlab_retainer_summary / memlab_trace_all / memlab_what_if / memlab_island_doors.`,
   ];

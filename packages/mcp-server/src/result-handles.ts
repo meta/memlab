@@ -51,9 +51,13 @@ export function fromResultParam() {
 /**
  * The node ids in a saved value: an array (or Set) of ids or of objects with a
  * numeric `id`, or an object whose `ids` / `node_ids` / `nodes` is one. Null
- * when the value has no such list or the list names no id.
+ * when the value has no such list or the list names no id; with `allowEmpty`,
+ * an empty list is `[]` (a rung where the population has no member).
  */
-export function idsOfValue(raw: unknown): number[] | null {
+export function idsOfValue(
+  raw: unknown,
+  opts: {allowEmpty?: boolean} = {},
+): number[] | null {
   const isSet = Object.prototype.toString.call(raw) === '[object Set]';
   let list: unknown[] | null = Array.isArray(raw)
     ? raw
@@ -66,6 +70,7 @@ export function idsOfValue(raw: unknown): number[] | null {
     list = (inner as unknown[] | undefined) ?? null;
   }
   if (list == null) return null;
+  if (list.length === 0) return opts.allowEmpty === true ? [] : null;
   const ids: number[] = [];
   for (const item of list) {
     if (typeof item === 'number' && Number.isInteger(item)) {
@@ -92,6 +97,8 @@ export interface SavedPopulation {
   name: string;
   source: 'memlab_eval' | 'memlab_eval_across';
   rungs: PopulationRung[];
+  /** Rungs whose result was not a node-id list (or whose code failed). */
+  missing?: string[];
 }
 
 // `memlab_eval_across({save_as})` sets: one id list per rung. A single
@@ -103,9 +110,15 @@ const acrossPopulations = new Map<string, SavedPopulation>();
 export function savePopulationAcross(
   name: string,
   rungs: PopulationRung[],
+  missing: string[] = [],
 ): SavedPopulation {
   deleteSavedResult(name);
-  const pop: SavedPopulation = {name, source: 'memlab_eval_across', rungs};
+  const pop: SavedPopulation = {
+    name,
+    source: 'memlab_eval_across',
+    rungs,
+    missing,
+  };
   acrossPopulations.set(name, pop);
   return pop;
 }

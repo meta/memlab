@@ -598,7 +598,9 @@ named population when it is a list of node ids (an array or Set of ids or of
 nodes, or `{ids: [...]}`): one id list per rung, with the rung it came from.
 The reply prints the count at each rung, for example
 ``**Saved population `drafts`: 40 → 80 → 120 → 120 node id(s)** over 4
-rung(s)``. A rung whose result holds no ids is left out and named.
+rung(s)``. An empty list counts as 0 at that rung. A rung whose result is not
+a list of node ids, or whose code failed, is named, and the leak gate then
+reads the population's Shape as `unknown` (the series has a gap).
 
 `memlab_validate_finding({population: "drafts"})` gates the per-rung counts
 on those rungs, with no ladder to pass: a rung named like a settle capture is

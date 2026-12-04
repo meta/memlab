@@ -420,12 +420,13 @@ const saveAcross = async (name, cls) => {
 
 test('eval_across save_as saves one id list per rung and prints the counts', async () => {
   const t = await saveAcross('leakItems', 'LeakItemFixture');
+  // The rung where the code found no instance is an empty list: 0 there.
   assert.match(
     t,
-    /\*\*Saved population `leakItems`: 40 → 80 → 120 → 120 node id\(s\)\*\* over 4 rung\(s\)/,
+    /\*\*Saved population `leakItems`: 0 → 40 → 80 → 120 → 120 node id\(s\)\*\* over 5 rung\(s\)/,
     t.slice(-1500),
   );
-  assert.match(t, /Not saved on `rung_00_c0\.heapsnapshot`/);
+  assert.doesNotMatch(t, /Not saved on/);
   assert.match(t, /Pass `population: "leakItems"` to memlab_validate_finding/);
 });
 
@@ -439,9 +440,7 @@ test('validate_finding gates a per-rung saved population on its own rungs', asyn
   assert.equal(out.isError, undefined, t);
   assert.match(t, /## Leak gate: saved population `leakItems2`/);
   const r = out.structuredContent.rows[0];
-  // The rung where the code found no instance has no id list, so it is
-  // not a rung of the population.
-  assert.deepEqual(r.series, [40, 80, 120], t);
+  assert.deepEqual(r.series, [0, 40, 80, 120], t);
   assert.equal(r.settle, 120);
   assert.equal(out.structuredContent.verdict, 'PASS', t);
   const step = await saveAcross('stepItems', 'StepItemFixture');
@@ -452,6 +451,53 @@ test('validate_finding gates a per-rung saved population on its own rungs', asyn
   );
   assert.equal(s.structuredContent.verdict, 'FAIL');
   assert.match(s.content[0].text, /report it as (one-time|flat)/);
+});
+
+test('a rung with no node-id list leaves a gap: the gate reads the Shape as unknown', async () => {
+  const code =
+    "const ids = []; snapshot.nodes.forEach(n => { if (n.type === 'object' && n.name === 'LeakItemFixture') ids.push(n.id); }); result = helpers.rung.label === 'rung_02_c20' ? 'not ids' : {ids};";
+  const saved = await evalAcross(
+    z.object(eShape).parse({paths: [...rungs, settle], code, save_as: 'gappy'}),
+    {},
+  );
+  const st = saved.content.map(c => c.text).join('\n');
+  assert.match(st, /Not saved on `rung_02_c20\.heapsnapshot`/, st.slice(-1500));
+  const out = await validate(
+    z.object(vShape).parse({population: 'gappy', families}),
+    {},
+  );
+  const t = out.content.map(c => c.text).join('\n');
+  const r = out.structuredContent.rows[0];
+  assert.deepEqual(r.series, [0, 40, 120], t);
+  assert.equal(r.shape, 'unknown', t);
+  assert.equal(out.structuredContent.verdict, 'FAIL', t);
+  assert.match(t, /No node-id list on `rung_02_c20\.heapsnapshot`/);
+});
+
+test('a saved population with two settle-named rungs gates the driven ones only', async () => {
+  const early = path.join(dir, 'rung_98_settle.heapsnapshot');
+  if (!fs.existsSync(early)) fs.copyFileSync(settle, early);
+  await evalAcross(
+    z.object(eShape).parse({
+      paths: [...rungs, early, settle],
+      code: idsOf('LeakItemFixture'),
+      save_as: 'twoSettles',
+    }),
+    {},
+  );
+  const out = await validate(
+    z.object(vShape).parse({population: 'twoSettles', families}),
+    {},
+  );
+  const t = out.content.map(c => c.text).join('\n');
+  const r = out.structuredContent.rows[0];
+  assert.deepEqual(r.series, [0, 40, 80, 120], t);
+  assert.equal(r.settle, 120);
+  assert.equal(out.structuredContent.verdict, 'PASS', t);
+  assert.match(
+    t,
+    /`rung_98_settle\.heapsnapshot` is neither a driven rung nor read/,
+  );
 });
 
 test('a saved name that is not a node-id list is refused with what is saved', async () => {

@@ -265,6 +265,12 @@ async function savedPopulationGate(
       `Ladder: the ${t.labels.length} rungs it was saved on (${t.labels[0]} → ${t.labels[t.labels.length - 1]})${hasSettle ? `, settle \`${t.settleLabel}\`` : `, no settle rung (${t.settleNote ?? 'none saved'})`}.`,
       `_${GATE_RULE}_`,
       '_Each rung counts the node ids the saved code returned there; class, owner and bound are read on the last driven rung._',
+      ...((pop.missing ?? []).length > 0
+        ? [
+            `> ⚠️ No node-id list on ${(pop.missing ?? []).map(l => `\`${l}\``).join(', ')} (the code failed there, or returned something else): the series has a gap, so its Shape is \`unknown\`. Fix the code for that rung and save it again.`,
+          ]
+        : []),
+      ...(settleSkippedNote(t) != null ? [settleSkippedNote(t) as string] : []),
       ...(given
         ? [
             '_The ladder passed with this call was not read: a per-rung population is gated on the rungs it was saved on._',
