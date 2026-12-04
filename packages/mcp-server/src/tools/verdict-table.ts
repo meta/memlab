@@ -10,9 +10,11 @@
 
 import type {IHeapNode, IHeapSnapshot} from '@memlab/core';
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
+import fs from 'fs';
 import path from 'path';
 import {z} from 'zod';
 import {annotatorFor, type FamilyAnnotator} from '../app-families.js';
+import {registerScanCache} from '../auto-job.js';
 import {
   artifactLabel,
   classifyArtifact,
@@ -20,6 +22,13 @@ import {
 } from '../artifact-classes.js';
 import {devRouteOf, shortestPathAvoidingDevEdges} from '../dev-edges.js';
 import type {KnownFamily} from '../known-families.js';
+import {
+  gateCell,
+  gateJson,
+  type GateResult,
+  leakGate,
+  type OwnerKind,
+} from '../leak-gate.js';
 import {
   growthShape,
   type GrowthShapeResult,
@@ -80,7 +89,7 @@ import {
  */
 
 export type VerdictKind =
-  'class' | 'collection' | 'detached' | 'pending' | 'listener';
+  'class' | 'collection' | 'detached' | 'pending' | 'listener' | 'nodes';
 
 interface RungCensus {
   classes: Map<string, {count: number; selfSize: number}>;
@@ -103,19 +112,27 @@ export interface VerdictRow {
   /** settle − first driven rung, when there is a settle rung. */
   settleResidual: number | null;
   owner: string;
-  ownerKind: 'production' | 'production-dev-shortest' | 'dev-only' | 'unknown';
+  ownerKind: OwnerKind;
   artifact: string | null;
   family: KnownFamily | null;
   knownFamily: string | null;
+  /** The leak gate (`leakGate`); a candidate is a PASS. */
+  gate: GateResult;
   candidate: boolean;
   exampleId: number | null;
 }
 
 /** The rule printed above the table. */
 export const VERDICT_RULE =
-  '_Leak candidate (`yes`) = Shape `linear` with a non-zero last-interval Δ that is kept at settle, a production owner after the dev cut, no artifact class, and no known family that is bounded, transient or dev-only. Every other row is not a leak on this evidence; its columns say why._';
+  '_Leak candidate (`yes`) = the `Validate` gate PASSes: Shape `linear` with a non-zero last-interval Δ that is kept at settle, a production owner after the dev cut, no artifact class, not an aggregate engine class, and no known family that is bounded, transient or dev-only. Every other row FAILs with the class to report it as (one-time, transient, bounded, dev, flat, aggregate, artifact, unknown) and its first reason._';
 
-interface Candidate {
+/** Restricts the rows to the populations named by one key (any growth). */
+export interface VerdictSelect {
+  kind?: VerdictKind;
+  key: string;
+}
+
+export interface Candidate {
   kind: VerdictKind;
   key: string;
   label: string;
@@ -124,32 +141,57 @@ interface Candidate {
   exampleId: number | null;
 }
 
-/** Keys of one kind that grew first → last, largest Δ first. */
+/**
+ * Keys of one kind that grew first → last, largest Δ first. With `keep`, the
+ * keys it accepts whatever their growth: a population named on purpose is
+ * judged even when it did not grow.
+ */
 function topKeys(
   keys: Iterable<string>,
   valueAt: (r: RungCensus, k: string) => number,
   rungs: readonly RungCensus[],
   top: number,
+  keep?: ((key: string) => boolean) | null,
 ): Array<{key: string; driven: number[]}> {
   const out: Array<{key: string; driven: number[]; delta: number}> = [];
   for (const key of keys) {
+    if (keep != null && !keep(key)) continue;
     const driven = rungs.map(r => valueAt(r, key));
     const delta = driven[driven.length - 1] - driven[0];
-    if (delta > 0) out.push({key, driven, delta});
+    if (delta > 0 || keep != null) out.push({key, driven, delta});
   }
   out.sort((a, b) => b.delta - a.delta);
   return out.slice(0, top);
+}
+
+type KeyMatch = (kind: VerdictKind, ...names: Array<string | null>) => boolean;
+
+/** Exact match on any of a row's names, or (`loose`) a case-blind substring. */
+function keyMatcher(select: VerdictSelect, loose: boolean): KeyMatch {
+  const want = select.key.trim();
+  const low = want.toLowerCase();
+  return (kind, ...names) =>
+    (select.kind == null || select.kind === kind) &&
+    names.some(
+      n =>
+        n != null &&
+        n !== '' &&
+        (loose ? n.toLowerCase().includes(low) : n === want),
+    );
 }
 
 function candidatesOf(
   rungs: readonly RungCensus[],
   settle: RungCensus | null,
   top: number,
+  match: KeyMatch | null = null,
 ): Candidate[] {
   const last = rungs[rungs.length - 1];
   const out: Candidate[] = [];
   const union = <T>(pick: (r: RungCensus) => Map<string, T>) =>
     new Set(rungs.flatMap(r => [...pick(r).keys()]));
+  const keepIf = (kind: VerdictKind, names: (k: string) => string[]) =>
+    match != null ? (k: string) => match(kind, k, ...names(k)) : null;
 
   // V8 machinery (code, feedback, maps) grows with every new code path and
   // would fill the class rows; it is not app memory.
@@ -158,10 +200,11 @@ function candidatesOf(
     return !isEngineClass(name, type);
   });
   const classRows = topKeys(
-    appClasses,
+    match != null ? union(r => r.classes) : appClasses,
     (r, k) => r.classes.get(k)?.count ?? 0,
     rungs,
     top,
+    keepIf('class', k => [splitClassKey(k).name]),
   );
   const names = classRows.map(c => splitClassKey(c.key).name);
   for (const {key, driven} of classRows) {
@@ -178,13 +221,21 @@ function candidatesOf(
       exampleId: null,
     });
   }
+  const statOf = (k: string) =>
+    last.collections.get(k) ??
+    rungs.find(r => r.collections.has(k))?.collections.get(k);
   for (const {key, driven} of topKeys(
     union(r => r.collections),
     (r, k) => r.collections.get(k)?.entries ?? 0,
     rungs,
     top,
+    keepIf('collection', k =>
+      [statOf(k)?.moduleLabel ?? null, statOf(k)?.locator ?? null].filter(
+        (x): x is string => x != null,
+      ),
+    ),
   )) {
-    const stat = last.collections.get(key);
+    const stat = statOf(key);
     out.push({
       kind: 'collection',
       key,
@@ -200,6 +251,7 @@ function candidatesOf(
     (r, k) => r.detached.counts.get(k) ?? 0,
     rungs,
     top,
+    keepIf('detached', () => []),
   )) {
     out.push({
       kind: 'detached',
@@ -210,13 +262,19 @@ function candidatesOf(
       exampleId: null,
     });
   }
+  const pendingOf = (k: string) =>
+    last.pending.get(k) ?? rungs.find(r => r.pending.has(k))?.pending.get(k);
   for (const {key, driven} of topKeys(
     union(r => r.pending),
     (r, k) => r.pending.get(k)?.promises ?? 0,
     rungs,
     top,
+    keepIf('pending', k => [
+      pendingOf(k)?.owner ?? '',
+      pendingOf(k)?.creator ?? '',
+    ]),
   )) {
-    const row = last.pending.get(key);
+    const row = pendingOf(key);
     out.push({
       kind: 'pending',
       key,
@@ -231,6 +289,7 @@ function candidatesOf(
     (r, k) => r.listeners.counts.get(k) ?? 0,
     rungs,
     top,
+    keepIf('listener', () => []),
   )) {
     out.push({
       kind: 'listener',
@@ -357,6 +416,17 @@ export function verdictRows(
         : {owner: '—', kind: 'unknown' as const};
     const artifact = artifactOf(c);
     const family = annotator?.match(...familyKeys(c)) ?? null;
+    const {type, name} = splitClassKey(c.key);
+    const gate = leakGate({
+      kind: c.kind,
+      type,
+      name,
+      shape,
+      settle: c.settle,
+      ownerKind,
+      artifact,
+      family,
+    });
     return {
       kind: c.kind,
       key: c.label,
@@ -370,13 +440,8 @@ export function verdictRows(
       family,
       knownFamily:
         family != null ? (annotator?.note(...familyKeys(c)) ?? null) : null,
-      candidate:
-        shape.leakCandidate &&
-        c.settle != null &&
-        ownerKind !== 'dev-only' &&
-        ownerKind !== 'unknown' &&
-        artifact == null &&
-        !familyRulesOut(family),
+      gate,
+      candidate: gate.pass,
       exampleId: c.exampleId,
     };
   });
@@ -424,11 +489,58 @@ export function verdictTable(rows: readonly VerdictRow[]): string {
       r.artifact ?? '—',
       r.knownFamily ?? '—',
       r.candidate ? '**yes**' : '—',
-      '—',
+      gateCell(r.gate).replace(/\|/g, '\\|'),
       '—',
     ]),
     new Set([4, 5]),
   );
+}
+
+function scanCensus(snap: IHeapSnapshot): Omit<RungCensus, 'classes'> {
+  const pending = new Map<
+    string,
+    {owner: string; creator: string; promises: number; root: number}
+  >();
+  for (const [k, r] of chainRows(snap)) {
+    pending.set(k, {
+      owner: r.owner,
+      creator: r.creator,
+      promises: r.promises,
+      root: r.root,
+    });
+  }
+  return {
+    collections: censusCollections(snap),
+    detached: censusDetached(snap),
+    listeners: censusListeners(snap),
+    pending,
+  };
+}
+
+// The last few rung censuses, by file and its size and mtime: a
+// memlab_validate_finding call after the table reads the same rungs again.
+const CENSUS_CACHE_MAX = 12;
+const censusCache = new Map<string, RungCensus>();
+
+for (const tool of ['memlab_verdict_table', 'memlab_validate_finding']) {
+  registerScanCache(tool, f => {
+    const key = censusCacheKey(f);
+    return key != null && censusCache.has(key);
+  });
+}
+
+function censusCacheKey(localPath: string): string | null {
+  try {
+    const st = fs.statSync(localPath);
+    return `${localPath}\0${st.size}\0${st.mtimeMs}`;
+  } catch {
+    return null;
+  }
+}
+
+/** A census whose collections map is the caller's own (reconciling rewrites it). */
+function copyCensus(c: RungCensus): RungCensus {
+  return {...c, collections: new Map(c.collections)};
 }
 
 async function rungCensus(
@@ -436,36 +548,359 @@ async function rungCensus(
   sizeMB: number,
   timeoutMs?: number,
 ): Promise<RungCensus> {
+  const key = censusCacheKey(localPath);
+  const hit = key != null ? censusCache.get(key) : undefined;
+  if (hit != null) {
+    censusCache.delete(key as string);
+    censusCache.set(key as string, hit);
+    return copyCensus(hit);
+  }
   armScanBudgetFor(scaledTimeoutMs(sizeMB, timeoutMs));
   const sidecar = await readSidecarAsync(localPath);
-  return withSnapshotAt(localPath, snap => {
-    const pending = new Map<
-      string,
-      {owner: string; creator: string; promises: number; root: number}
-    >();
-    for (const [k, r] of chainRows(snap)) {
-      pending.set(k, {
-        owner: r.owner,
-        creator: r.creator,
-        promises: r.promises,
-        root: r.root,
-      });
+  const census = await withSnapshotAt(localPath, snap => ({
+    classes: sidecar != null ? classMapOf(sidecar) : buildHistogram(snap).hist,
+    ...scanCensus(snap),
+  }));
+  if (key != null) {
+    censusCache.set(key, census);
+    while (censusCache.size > CENSUS_CACHE_MAX) {
+      censusCache.delete(censusCache.keys().next().value as string);
     }
-    return {
-      classes:
-        sidecar != null ? classMapOf(sidecar) : buildHistogram(snap).hist,
-      collections: censusCollections(snap),
-      detached: censusDetached(snap),
-      listeners: censusListeners(snap),
-      pending,
-    };
+  }
+  return copyCensus(census);
+}
+
+export interface VerdictTableInput {
+  run_dir?: string;
+  paths?: string[];
+  handles?: string[];
+  segment?: number;
+  top: number;
+  families?: string;
+  include_settle: boolean;
+  timeout_ms?: number;
+}
+
+export interface VerdictTableResult {
+  rows: VerdictRow[];
+  /** With a key: rows that only contain it (`kind:label`), not gated. */
+  alsoMatching: string[];
+  /** Driven rung file names, oldest first. */
+  labels: string[];
+  settleLabel: string | null;
+  settleNote: string | null;
+  /** The last driven rung (owners and examples are read there). */
+  lastPath: string;
+  /** Driven and settle rung files. */
+  rungPaths: string[];
+  settlePath: string | null;
+  cycles: Array<number | null> | null;
+}
+
+/** The ladder's driven rungs, settle rung and cycle axis. */
+function ladderOf(input: VerdictTableInput): {
+  driven: string[];
+  settlePath: string | null;
+  settleNote: string | null;
+  cycles: Array<number | null> | null;
+} {
+  const given = [...(input.paths ?? []), ...(input.handles ?? [])];
+  if (input.run_dir != null && input.run_dir !== '') {
+    const inputs = resolveLadderInputs({
+      run_dir: input.run_dir,
+      segment: input.segment,
+    });
+    const driven = inputs.paths;
+    const cycles =
+      inputs.cyclesPerRung != null &&
+      inputs.cyclesPerRung.length === driven.length
+        ? inputs.cyclesPerRung
+        : null;
+    if (!input.include_settle || inputs.manifest == null) {
+      return {driven, settlePath: null, settleNote: null, cycles};
+    }
+    const st = settleFor(inputs.manifest, inputs.segment, inputs.segmentCount);
+    return {driven, settlePath: st.path, settleNote: st.note, cycles};
+  }
+  const settleIdx = given.findIndex(p => isSettleLabel(path.basename(p)));
+  const driven = given.filter((_, i) => i !== settleIdx);
+  const named = rungCycles(driven);
+  return {
+    driven,
+    settlePath: settleIdx >= 0 ? given[settleIdx] : null,
+    settleNote: null,
+    cycles: named.every(c => c != null) ? named : null,
+  };
+}
+
+/**
+ * The verdict rows of a ladder. With `select`, only the populations that key
+ * names (exactly, else as a case-blind substring), whatever their growth.
+ */
+export async function computeVerdictTable(
+  input: VerdictTableInput,
+  select: VerdictSelect | null = null,
+): Promise<VerdictTableResult> {
+  const {driven, settlePath, settleNote, cycles} = ladderOf(input);
+  if (driven.length < 2) {
+    throw new Error(
+      'needs at least two driven rungs (`run_dir`, or `paths` oldest first).',
+    );
+  }
+  const {rungs} = resolveRungs(
+    settlePath != null ? [...driven, settlePath] : driven,
+  );
+  const drivenRungs = rungs.slice(0, driven.length);
+  const settleRung = settlePath != null ? (rungs[driven.length] ?? null) : null;
+  const censuses: RungCensus[] = [];
+  for (const r of drivenRungs) {
+    censuses.push(await rungCensus(r.localPath, r.sizeMB, input.timeout_ms));
+  }
+  const settleCensus =
+    settleRung != null
+      ? await rungCensus(
+          settleRung.localPath,
+          settleRung.sizeMB,
+          input.timeout_ms,
+        )
+      : null;
+  reconcileModuleKeys(
+    [...censuses, ...(settleCensus != null ? [settleCensus] : [])].map(
+      c => c.collections,
+    ),
+  );
+  let cands =
+    select != null
+      ? candidatesOf(
+          censuses,
+          settleCensus,
+          input.top,
+          keyMatcher(select, false),
+        )
+      : candidatesOf(censuses, settleCensus, input.top);
+  // With an exact match, the rows that only contain the key are named, not
+  // gated: `FontLoader` the class is not the pending chain its module owns.
+  let alsoMatching: string[] = [];
+  if (select != null) {
+    const loose = candidatesOf(
+      censuses,
+      settleCensus,
+      input.top,
+      keyMatcher(select, true),
+    );
+    if (cands.length === 0) cands = loose;
+    else {
+      const exact = new Set(cands.map(c => `${c.kind}\0${c.key}`));
+      // Growing rows first, then a named population before a class.
+      const grew = (c: Candidate) =>
+        c.driven[c.driven.length - 1] - c.driven[0];
+      alsoMatching = loose
+        .filter(c => !exact.has(`${c.kind}\0${c.key}`))
+        .sort(
+          (a, b) =>
+            Number(grew(b) > 0) - Number(grew(a) > 0) ||
+            Number(a.kind === 'class') - Number(b.kind === 'class') ||
+            grew(b) - grew(a),
+        )
+        .map(c => `${c.kind}:${c.label}`);
+    }
+  }
+  const last = drivenRungs[drivenRungs.length - 1];
+  armScanBudgetFor(scaledTimeoutMs(last.sizeMB, input.timeout_ms));
+  const annotator = await annotatorFor({
+    file: input.families,
+    runDir: input.run_dir,
+    paths: drivenRungs.map(r => r.localPath),
   });
+  const rows =
+    cands.length === 0
+      ? []
+      : await withSnapshotAt(last.localPath, snap => {
+          findExamples(snap, cands);
+          return verdictRows(cands, cycles, snap, annotator);
+        });
+  return {
+    rows,
+    alsoMatching,
+    labels: drivenRungs.map(r => r.label.replace(/^.*\//, '')),
+    settleLabel: settleRung?.label.replace(/^.*\//, '') ?? null,
+    settleNote,
+    lastPath: last.localPath,
+    rungPaths: rungs.map(r => r.localPath),
+    settlePath: settleRung?.localPath ?? null,
+    cycles,
+  };
+}
+
+/** The owner of the first production-reachable of a few ids. */
+function ownerOfAny(
+  snapshot: IHeapSnapshot,
+  ids: readonly number[],
+): {owner: string; kind: OwnerKind} {
+  let devOnly = 0;
+  let first: {owner: string; kind: OwnerKind} | null = null;
+  for (const id of ids.slice(0, 5)) {
+    const o = ownerOf(snapshot, id);
+    if (o.kind === 'production' || o.kind === 'production-dev-shortest') {
+      return o;
+    }
+    if (o.kind === 'dev-only') devOnly++;
+    first ??= o;
+  }
+  return devOnly > 0 && first != null
+    ? {owner: 'dev-only (no path after the cut)', kind: 'dev-only'}
+    : (first ?? {owner: '—', kind: 'unknown'});
+}
+
+/**
+ * One verdict row for a set of node ids, read at every rung: how many of them
+ * exist there (same id, same class). Heap ids hold for one object across the
+ * rungs of one session, so ids taken from the last rung count up as they were
+ * allocated, and the settle reading is how many survived. `renumbered` counts
+ * ids found under a different class: the rungs do not share an id space.
+ */
+export async function computeIdsVerdict(
+  input: VerdictTableInput,
+  ids: readonly number[],
+  snapshotRef: string | null,
+): Promise<{row: VerdictRow; renumbered: number; t: VerdictTableResult}> {
+  const {driven, settlePath, settleNote, cycles} = ladderOf(input);
+  if (driven.length < 2) {
+    throw new Error(
+      'needs at least two driven rungs (`run_dir`, or `paths` oldest first).',
+    );
+  }
+  const {rungs} = resolveRungs(
+    settlePath != null ? [...driven, settlePath] : driven,
+  );
+  const drivenRungs = rungs.slice(0, driven.length);
+  const settleRung = settlePath != null ? (rungs[driven.length] ?? null) : null;
+  const source =
+    snapshotRef != null
+      ? resolveRungs([snapshotRef]).rungs[0]
+      : drivenRungs[drivenRungs.length - 1];
+  armScanBudgetFor(scaledTimeoutMs(source.sizeMB, input.timeout_ms));
+  const seed = await withSnapshotAt(source.localPath, snap => {
+    const classOf = new Map<number, string>();
+    const votes = new Map<string, number>();
+    for (const id of ids) {
+      const n = snap.getNodeById(id);
+      if (n == null) continue;
+      const k = `${n.type}::${normalizeClassName(n.name)}`;
+      classOf.set(id, k);
+      votes.set(k, (votes.get(k) ?? 0) + 1);
+    }
+    const top = [...votes].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+    return {classOf, top, owner: ownerOfAny(snap, [...classOf.keys()])};
+  });
+  if (seed.top == null) {
+    throw new Error(
+      `none of the ${ids.length} node id(s) is in ${source.label.replace(/^.*\//, '')}; pass \`snapshot\` (the rung they come from) or a \`key\`.`,
+    );
+  }
+  let renumbered = 0;
+  const countAt = (localPath: string) =>
+    localPath === source.localPath
+      ? seed.classOf.size
+      : withSnapshotAt(localPath, snap => {
+          let n = 0;
+          for (const [id, k] of seed.classOf) {
+            const node = snap.getNodeById(id);
+            if (node == null) continue;
+            if (`${node.type}::${normalizeClassName(node.name)}` === k) n++;
+            else renumbered++;
+          }
+          return n;
+        });
+  const series: number[] = [];
+  for (const r of drivenRungs) series.push(await countAt(r.localPath));
+  const settle =
+    settleRung != null ? await countAt(settleRung.localPath) : null;
+  const {type, name} = splitClassKey(seed.top);
+  const annotator = await annotatorFor({
+    file: input.families,
+    runDir: input.run_dir,
+    paths: drivenRungs.map(r => r.localPath),
+  });
+  const shape = growthShape(series, {cycles, settle});
+  const k = classifyArtifact(name);
+  const artifact = k != null ? artifactLabel(k) : null;
+  const family = annotator?.match(name) ?? null;
+  // Ids from two id spaces say nothing about growth.
+  const ownShape =
+    renumbered > 0
+      ? {...shape, shape: 'unknown' as const, leakCandidate: false}
+      : shape;
+  const gate = leakGate({
+    kind: 'nodes',
+    type,
+    name,
+    shape: ownShape,
+    settle,
+    ownerKind: seed.owner.kind,
+    artifact,
+    family,
+  });
+  const row: VerdictRow = {
+    kind: 'nodes',
+    key: `${formatNumber(seed.classOf.size)} node(s), mostly ${name || `(${type})`}`,
+    series,
+    settle,
+    shape: ownShape,
+    settleResidual: settle != null ? settle - series[0] : null,
+    owner: seed.owner.owner,
+    ownerKind: seed.owner.kind,
+    artifact,
+    family,
+    knownFamily: family != null ? (annotator?.note(name) ?? null) : null,
+    gate,
+    candidate: gate.pass,
+    exampleId: [...seed.classOf.keys()][0] ?? null,
+  };
+  return {
+    row,
+    renumbered,
+    t: {
+      rows: [row],
+      alsoMatching: [],
+      labels: drivenRungs.map(r => r.label.replace(/^.*\//, '')),
+      settleLabel: settleRung?.label.replace(/^.*\//, '') ?? null,
+      settleNote,
+      lastPath: drivenRungs[drivenRungs.length - 1].localPath,
+      rungPaths: rungs.map(r => r.localPath),
+      settlePath: settleRung?.localPath ?? null,
+      cycles,
+    },
+  };
+}
+
+/** One row as JSON, for `structuredContent.rows`. */
+export function verdictRowJson(r: VerdictRow): Record<string, unknown> {
+  return {
+    kind: r.kind,
+    key: r.key,
+    series: r.series,
+    settle: r.settle,
+    shape: r.shape.shape,
+    last_interval_delta: r.shape.lastDelta,
+    settle_residual: r.settleResidual,
+    settle_kept: r.shape.settleKept,
+    production_owner: r.owner,
+    owner_kind: r.ownerKind,
+    artifact: r.artifact,
+    known_family: r.family != null ? r.family.id : null,
+    known_family_note: r.knownFamily,
+    candidate: r.candidate,
+    validate: gateJson(r.gate),
+    bound: null,
+    example_id: r.exampleId,
+  };
 }
 
 export function registerVerdictTable(server: McpServer): void {
   server.tool(
     'memlab_verdict_table',
-    'One verdict row per candidate population of a ladder: the top growing classes (V8 engine classes left out), collections, detached DOM element types, pending-promise chains and listener groups (`top` of each kind, by growth). Each row has its counts per rung and at settle, the growth Shape, the last-interval Δ, the settle residual, the owner on the production path once every dev edge is cut (or dev-only), the artifact class, the known family and its verdict, and whether it is a leak candidate. `Validate` and `Bound` columns are placeholders. Also returned as JSON (`structuredContent.rows`). Pass `run_dir` (the settle rung is read from run.json) or `paths` (oldest first; a file named `*settle*` is the settle rung; resident handles work too).',
+    'One verdict row per candidate population of a ladder: the top growing classes (V8 engine classes left out), collections, detached DOM element types, pending-promise chains and listener groups (`top` of each kind, by growth). Each row has its counts per rung and at settle, the growth Shape, the last-interval Δ, the settle residual, the owner on the production path once every dev edge is cut (or dev-only), the artifact class, the known family and its verdict, and the leak gate (`Validate`: PASS, or FAIL with the class to report the row as — one-time, transient, bounded, dev, flat, aggregate, artifact, unknown — and its first reason; the same gate as memlab_validate_finding). A candidate is a PASS. `Bound` is a placeholder. Also returned as JSON (`structuredContent.rows`). Pass `run_dir` (the settle rung is read from run.json) or `paths` (oldest first; a file named `*settle*` is the settle rung; resident handles work too).',
     {
       run_dir: z
         .string()
@@ -525,88 +960,25 @@ export function registerVerdictTable(server: McpServer): void {
     }) => {
       try {
         const started = Date.now();
-        const given = [...(paths ?? []), ...(handles ?? [])];
-        let driven: string[];
-        let settlePath: string | null = null;
-        let settleNote: string | null = null;
-        let cycles: Array<number | null> | null = null;
-        if (run_dir != null && run_dir !== '') {
-          const inputs = resolveLadderInputs({run_dir, segment});
-          driven = inputs.paths;
-          cycles =
-            inputs.cyclesPerRung != null &&
-            inputs.cyclesPerRung.length === driven.length
-              ? inputs.cyclesPerRung
-              : null;
-          if (include_settle && inputs.manifest != null) {
-            const s = settleFor(
-              inputs.manifest,
-              inputs.segment,
-              inputs.segmentCount,
-            );
-            settlePath = s.path;
-            settleNote = s.note;
-          }
-        } else {
-          const settleIdx = given.findIndex(p =>
-            isSettleLabel(path.basename(p)),
-          );
-          driven = given.filter((_, i) => i !== settleIdx);
-          settlePath = settleIdx >= 0 ? given[settleIdx] : null;
-          const named = rungCycles(driven);
-          cycles = named.every(c => c != null) ? named : null;
-        }
-        if (driven.length < 2) {
-          return errorResult(
-            new Error(
-              'memlab_verdict_table needs at least two driven rungs (`run_dir`, or `paths` oldest first).',
-            ),
-          );
-        }
-        const {rungs} = resolveRungs(
-          settlePath != null ? [...driven, settlePath] : driven,
-        );
-        const drivenRungs = rungs.slice(0, driven.length);
-        const settleRung =
-          settlePath != null ? (rungs[driven.length] ?? null) : null;
-        const censuses: RungCensus[] = [];
-        for (const r of drivenRungs) {
-          censuses.push(await rungCensus(r.localPath, r.sizeMB, timeout_ms));
-        }
-        const settleCensus =
-          settleRung != null
-            ? await rungCensus(
-                settleRung.localPath,
-                settleRung.sizeMB,
-                timeout_ms,
-              )
-            : null;
-        reconcileModuleKeys(
-          [...censuses, ...(settleCensus != null ? [settleCensus] : [])].map(
-            c => c.collections,
-          ),
-        );
-        const cands = candidatesOf(censuses, settleCensus, top);
-        const last = drivenRungs[drivenRungs.length - 1];
-        armScanBudgetFor(scaledTimeoutMs(last.sizeMB, timeout_ms));
-        const annotator = await annotatorFor({
-          file: families,
-          runDir: run_dir,
-          paths: drivenRungs.map(r => r.localPath),
+        const t = await computeVerdictTable({
+          run_dir,
+          paths,
+          handles,
+          segment,
+          top,
+          families,
+          include_settle,
+          timeout_ms,
         });
-        const rows = await withSnapshotAt(last.localPath, snap => {
-          findExamples(snap, cands);
-          return verdictRows(cands, cycles, snap, annotator);
-        });
-        const labels = drivenRungs.map(r => r.label.replace(/^.*\//, ''));
+        const {rows, labels} = t;
         const candidates = rows.filter(r => r.candidate).length;
         const text = [
-          `## Verdict table (${labels.length} rungs: ${labels[0]} → ${labels[labels.length - 1]}${settleRung != null ? `, settle \`${settleRung.label.replace(/^.*\//, '')}\`` : ', no settle rung'})`,
+          `## Verdict table (${labels.length} rungs: ${labels[0]} → ${labels[labels.length - 1]}${t.settleLabel != null ? `, settle \`${t.settleLabel}\`` : ', no settle rung'})`,
           '',
           VERDICT_RULE,
-          `**${formatNumber(candidates)} leak candidate(s)** of ${formatNumber(rows.length)} rows (top ${formatNumber(top)} per kind by growth). \`*\` before an owner: the shortest path crosses a dev edge, and this production path survives the cut. \`Validate\` and \`Bound\` are placeholders (—) that later versions fill.` +
-            (settleRung == null
-              ? ` No settle rung${settleNote != null ? ` (${settleNote})` : ''}, so nothing is a candidate: survival is unknown.`
+          `**${formatNumber(candidates)} leak candidate(s)** of ${formatNumber(rows.length)} rows (top ${formatNumber(top)} per kind by growth). \`*\` before an owner: the shortest path crosses a dev edge, and this production path survives the cut. \`Validate\` is the leak gate \`memlab_validate_finding\` applies to one population (FAIL <class>: first reason, (+N) more); only a PASS row may be written up as a production leak or "unbounded". \`Bound\` is a placeholder (—).` +
+            (t.settleLabel == null
+              ? ` No settle rung${t.settleNote != null ? ` (${t.settleNote})` : ''}, so nothing is a candidate: survival is unknown.`
               : ''),
           '',
           verdictTable(rows),
@@ -616,26 +988,8 @@ export function registerVerdictTable(server: McpServer): void {
         return structuredResult(text, {
           rule: VERDICT_RULE,
           rungs: labels,
-          settle: settleRung?.label ?? null,
-          rows: rows.map(r => ({
-            kind: r.kind,
-            key: r.key,
-            series: r.series,
-            settle: r.settle,
-            shape: r.shape.shape,
-            last_interval_delta: r.shape.lastDelta,
-            settle_residual: r.settleResidual,
-            settle_kept: r.shape.settleKept,
-            production_owner: r.owner,
-            owner_kind: r.ownerKind,
-            artifact: r.artifact,
-            known_family: r.family != null ? r.family.id : null,
-            known_family_note: r.knownFamily,
-            candidate: r.candidate,
-            validate: null,
-            bound: null,
-            example_id: r.exampleId,
-          })),
+          settle: t.settleLabel,
+          rows: rows.map(verdictRowJson),
         });
       } catch (error) {
         return errorResult(

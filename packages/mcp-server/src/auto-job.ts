@@ -40,6 +40,7 @@ export const AUTO_JOB_TOOLS = new Set([
   'memlab_detached_dom',
   'memlab_growth_atlas',
   'memlab_verdict_table',
+  'memlab_validate_finding',
 ]);
 
 /** Parse plus a first pass, per MB of snapshot file not already in memory. */
@@ -58,6 +59,8 @@ export const SCAN_MS_PER_NODE: Readonly<Record<string, number>> = {
   memlab_collection_diff: 0.005,
   // Collections, detached DOM, listeners and promise chains: four scans.
   memlab_verdict_table: 0.02,
+  // The leak gate reads the same censuses (cached after a verdict table).
+  memlab_validate_finding: 0.02,
 };
 
 export function autoJobThresholdMs(): number {
@@ -139,9 +142,23 @@ export function rungFilesOf(params: Record<string, unknown>): string[] {
   return out;
 }
 
+/**
+ * Per tool, whether a resident rung's scan result is already cached (and so
+ * costs no scan). Registered by the tool that owns the cache.
+ */
+const scanCached = new Map<string, (file: string) => boolean>();
+
+export function registerScanCache(
+  name: string,
+  cached: (file: string) => boolean,
+): void {
+  scanCached.set(name, cached);
+}
+
 export function estimateRungReads(
   files: readonly string[],
   scanMsPerNode = 0,
+  isCached: ((file: string) => boolean) | null = null,
 ): RungEstimate {
   let ms = 0;
   let toParse = 0;
@@ -151,7 +168,9 @@ export function estimateRungReads(
     const resident = findResidentByPath(f);
     if (resident != null) {
       cached++;
-      scanMs += resident.nodeCount * scanMsPerNode;
+      if (isCached == null || !isCached(resident.filePath)) {
+        scanMs += resident.nodeCount * scanMsPerNode;
+      }
       continue;
     }
     const mb = sizeMB(f);
@@ -181,7 +200,11 @@ export function shouldAutoJob(
   if (p.background === false || p.async === false) return null;
   // A tool with its own `async` starts its own job.
   if (p.async === true) return null;
-  const est = estimateRungReads(rungFilesOf(p), SCAN_MS_PER_NODE[name] ?? 0);
+  const est = estimateRungReads(
+    rungFilesOf(p),
+    SCAN_MS_PER_NODE[name] ?? 0,
+    scanCached.get(name) ?? null,
+  );
   if (p.background === true) return est;
   const threshold = autoJobThresholdMs();
   return threshold > 0 && est.ms > threshold ? est : null;

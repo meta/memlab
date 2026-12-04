@@ -182,7 +182,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_coverage_check',
-        'Before the final report: the leads tools surfaced this session that the draft never names, largest first, and not_problems whose "bounded"/"expected" reason the lead contradicts.',
+        'Before the final report: the leads tools surfaced this session that the draft never names, largest first, and not_problems whose "bounded"/"expected" reason the lead contradicts. A not_problem citing a leak-gate FAIL (`not_problem: FAIL <class>: <reason>`) closes its lead.',
       ],
       [
         'memlab_app_config',
@@ -236,7 +236,7 @@ const GROUPS: Group[] = [
     tools: [
       [
         'memlab_verdict_table',
-        'START HERE on a ladder: one verdict row per candidate population (the top growing classes, collections, detached DOM element types, pending-promise chains and listener groups), with counts per rung and at settle, the Shape, the last-interval Δ, the settle residual, the owner on the production path once every dev edge is cut (or dev-only), the artifact class, the known family and its verdict, and a leak-candidate flag from one stated rule. The same rows as JSON in `structuredContent.rows`.',
+        'START HERE on a ladder: one verdict row per candidate population (the top growing classes, collections, detached DOM element types, pending-promise chains and listener groups), with counts per rung and at settle, the Shape, the last-interval Δ, the settle residual, the owner on the production path once every dev edge is cut (or dev-only), the artifact class, the known family and its verdict, and the leak gate (`Validate`: PASS, or FAIL with the class to report the row as and its first reason; aggregate engine classes fail). The same rows as JSON in `structuredContent.rows`.',
       ],
       [
         'memlab_ladder_probe',
@@ -814,7 +814,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_validate_finding',
-        'Before filing: does the write-up declare every check (reproduced, at rest, production-like, retainer path, per-cycle rate, not a known artifact, and the fix verdict for a fix) with evidence or a reason, and were the checks its claim rests on actually measured? VALID or INVALID with each problem.',
+        'Before calling anything a leak: the LEAK GATE on one population (`key`, `population: "<kind>:<key>"` or `node_ids`) of a ladder — PASS only for linear growth with a non-zero last-interval Δ, kept at settle, production-reachable after the dev cut, and no bounded / transient / dev-only family; a FAIL names what to report it as (one-time, transient, bounded, dev, flat, aggregate, artifact, unknown). Also checks a write-up declares every check (reproduced, at rest, production-like, retainer path, per-cycle rate, not a known artifact, the fix verdict for a fix) with evidence or a reason: VALID or INVALID.',
       ],
       ['memlab_reports', 'Render the findings.'],
       ['memlab_hunt_report', 'Render a leak-hunt run.'],

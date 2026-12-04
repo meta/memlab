@@ -9,7 +9,8 @@
  */
 
 /**
- * Does a finding write-up carry the evidence its claim needs?
+ * Does a finding write-up carry the evidence its claim needs, and does the
+ * ladder let the population be called a leak at all?
  *
  * Findings have been filed, and later withdrawn, on a single run, on a dev
  * build, on a population that was still draining, or on a fix nobody measured.
@@ -17,12 +18,36 @@
  * This makes every check an explicit entry with a status, and refuses a claim
  * whose required checks were not actually measured. It validates what the
  * write-up declares; it does not re-run the measurements.
+ *
+ * Given a population (`key`, `node_ids` or `population`) and its ladder, it
+ * also runs the leak gate (`leakGate`) on the ladder itself: PASS only when the
+ * growth is linear, still rising in the last interval, kept at settle, held on
+ * a production path after the dev cut, and not explained by a bounded, dev or
+ * transient family. `memlab_verdict_table`'s `Validate` column is the same
+ * gate on every row.
  */
 
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import fs from 'fs';
 import {z} from 'zod';
-import {errorResult, toolResult} from '../utils.js';
+import {GATE_RULE, type GateResult} from '../leak-gate.js';
+import {lastDeltaCell, shapeCell} from '../ladder-shape.js';
+import {structuredResult} from '../structured.js';
+import {
+  clampLabel,
+  errorResult,
+  formatNumber,
+  markdownTable,
+  toolResult,
+} from '../utils.js';
+import {
+  computeIdsVerdict,
+  computeVerdictTable,
+  type VerdictKind,
+  type VerdictRow,
+  verdictRowJson,
+  type VerdictTableResult,
+} from './verdict-table.js';
 
 const STATUSES = ['measured', 'unavailable', 'not_applicable', 'blocked'];
 
@@ -145,17 +170,163 @@ export function validateFinding(finding: unknown): string[] {
   return problems;
 }
 
+const KINDS = [
+  'class',
+  'collection',
+  'detached',
+  'pending',
+  'listener',
+] as const;
+
+/** `collection:LoggerImpl.logs` → kind + key; a bare string is a key. */
+export function parsePopulation(p: string): {kind?: VerdictKind; key: string} {
+  const m = /^(class|collection|detached|pending|listener)\s*:\s*(.+)$/s.exec(
+    p.trim(),
+  );
+  return m != null
+    ? {kind: m[1] as VerdictKind, key: m[2].trim()}
+    : {key: p.trim()};
+}
+
+const MAX_GATE_ROWS = 6;
+
+function verdictLine(g: GateResult): string {
+  if (g.pass) {
+    return '✅ **PASS** — the ladder supports calling this a production leak: it grows at one rate through the last interval, survives settle, is held on a production path once every dev edge is cut, and nothing known bounds it. Still trace the retainer path before filing.';
+  }
+  return `❌ **FAIL — report it as ${g.classification}**, not as a production leak or "unbounded": ${g.reasons.map(r => r.detail).join('; ')}.`;
+}
+
+/** One population's gate: its ladder line, the checks, the verdict. */
+export function gateSection(r: VerdictRow, hasSettle: boolean): string[] {
+  const g = r.gate;
+  return [
+    `### \`${clampLabel(r.key, 100)}\` (${r.kind})`,
+    '',
+    `Per rung${hasSettle ? ' (→ settle)' : ''}: ${r.series.map(formatNumber).join(' → ')}${r.settle != null ? ` → ${formatNumber(r.settle)}` : ''} · Shape ${shapeCell(r.shape, hasSettle)} · last-interval Δ ${lastDeltaCell(r.shape)}`,
+    `Production owner (dev cut): ${r.owner}${r.exampleId != null ? ` (example @${r.exampleId})` : ''}`,
+    '',
+    markdownTable(
+      ['Check', '', 'Detail'],
+      g.checks.map(c => [c.label, c.ok ? '✅' : '❌', c.detail]),
+    ),
+    '',
+    verdictLine(g),
+  ];
+}
+
+interface GateParams {
+  key?: string;
+  kind?: VerdictKind;
+  node_ids?: number[];
+  population?: string;
+  snapshot?: string;
+  run_dir?: string;
+  paths?: string[];
+  handles?: string[];
+  segment?: number;
+  families?: string;
+  include_settle: boolean;
+  timeout_ms?: number;
+}
+
+async function evidenceGate(p: GateParams): Promise<{
+  lines: string[];
+  rows: VerdictRow[];
+  pass: boolean;
+}> {
+  if (
+    (p.run_dir == null || p.run_dir === '') &&
+    (p.paths ?? []).length + (p.handles ?? []).length === 0
+  ) {
+    throw new Error(
+      'the leak gate reads a ladder: pass `run_dir` or `paths` / `handles` (oldest first, with the settle rung).',
+    );
+  }
+  const input = {
+    run_dir: p.run_dir,
+    paths: p.paths,
+    handles: p.handles,
+    segment: p.segment,
+    families: p.families,
+    include_settle: p.include_settle,
+    timeout_ms: p.timeout_ms,
+    top: 20,
+  };
+  let t: VerdictTableResult;
+  const notes: string[] = [];
+  let title: string;
+  if (p.node_ids != null && p.node_ids.length > 0) {
+    const res = await computeIdsVerdict(input, p.node_ids, p.snapshot ?? null);
+    t = res.t;
+    title = `${formatNumber(p.node_ids.length)} node id(s)`;
+    notes.push(
+      '_For node ids, each rung counts how many of these ids exist there with the same class; ids taken from the last rung count up as they were allocated, and settle is how many survived._',
+    );
+    if (res.renumbered > 0) {
+      notes.push(
+        `> ⚠️ ${formatNumber(res.renumbered)} id reading(s) found a different class under the same id: these rungs do not share an id space, so the shape is unknown. Pass \`key\` instead.`,
+      );
+    }
+  } else {
+    const sel =
+      p.population != null
+        ? parsePopulation(p.population)
+        : {kind: p.kind, key: p.key as string};
+    t = await computeVerdictTable(input, sel);
+    title = `\`${sel.key}\`${sel.kind != null ? ` (${sel.kind})` : ''}`;
+    if (t.rows.length === 0) {
+      return {
+        lines: [
+          `## Leak gate: ${title}`,
+          '',
+          `No ${sel.kind ?? 'class, collection, detached, pending or listener'} population on this ladder is named \`${sel.key}\` (exactly or as a substring). Copy a Key from \`memlab_verdict_table\`, or pass \`node_ids\`.`,
+        ],
+        rows: [],
+        pass: false,
+      };
+    }
+  }
+  const rows = t.rows.slice(0, MAX_GATE_ROWS);
+  const hasSettle = t.settleLabel != null;
+  const lines = [
+    `## Leak gate: ${title}`,
+    '',
+    `Ladder: ${t.labels.length} rungs (${t.labels[0]} → ${t.labels[t.labels.length - 1]})${hasSettle ? `, settle \`${t.settleLabel}\`` : `, no settle rung${t.settleNote != null ? ` (${t.settleNote})` : ''}`}.`,
+    `_${GATE_RULE}_`,
+    ...notes,
+  ];
+  if (t.rows.length > 1) {
+    lines.push(
+      '',
+      `${formatNumber(t.rows.length)} populations match${t.rows.length > MAX_GATE_ROWS ? ` (the ${MAX_GATE_ROWS} that grew most shown)` : ''}; each is gated on its own.`,
+    );
+  }
+  for (const r of rows) lines.push('', ...gateSection(r, hasSettle));
+  if (t.alsoMatching.length > 0) {
+    const shown = t.alsoMatching
+      .slice(0, 5)
+      .map(m => `\`${clampLabel(m, 90)}\``);
+    lines.push(
+      '',
+      `_Also containing the key, not gated: ${shown.join(', ')}${t.alsoMatching.length > 5 ? `, … (${formatNumber(t.alsoMatching.length - 5)} more)` : ''}. Pass \`population: "<kind>:<key>"\` with the full key to gate one._`,
+    );
+  }
+  return {lines, rows, pass: rows.some(r => r.gate.pass)};
+}
+
 export function registerValidateFinding(server: McpServer): void {
   server.tool(
     'memlab_validate_finding',
-    'Check a finding write-up against the evidence its claim needs, BEFORE it is filed. The finding is JSON: `claim` ("leak", "fixed" or "not_a_leak") and `checks`, one entry per check with `status` ("measured", "unavailable", "not_applicable" or "blocked"); a measured check gives `evidence` (the tool call, run directory or snapshot) and `result`, any other status gives a `reason`. ' +
+    'Two checks before a finding is filed. (1) The LEAK GATE on the ladder: pass a population (`key` — a Key from memlab_verdict_table, a class name, a collection label, a pending-chain owner or creator; or `population: "<kind>:<key>"`; or `node_ids` from one rung) with its ladder (`run_dir`, or `paths` / `handles` oldest first with the settle rung). It returns PASS only when the last-interval Δ > 0, the population survives settle, its Shape is `linear`, it is production-reachable after the dev cut, no known family says bounded / transient / dev-only, it has no artifact class and (for a class row) it is not an aggregate engine class. A FAIL lists every failed check and the class to report the population as (one-time, transient, bounded, dev, flat, aggregate, artifact, unknown). Only a PASS may be written up as a "production leak" or "unbounded"; memlab_verdict_table\'s Validate column is the same gate. ' +
+      '(2) The WRITE-UP check: pass the finding JSON (`finding` or `path`): `claim` ("leak", "fixed" or "not_a_leak") and `checks`, one entry per check with `status` ("measured", "unavailable", "not_applicable" or "blocked"); a measured check gives `evidence` (the tool call, run directory or snapshot) and `result`, any other status gives a `reason`. ' +
       `Every finding declares: ${Object.entries(FINDING_CHECKS)
         .map(([id, what]) => `\`${id}\` (${what})`)
         .join(
           '; ',
         )}; a "fixed" claim also declares \`fix_verdict\`, whose result must say FIX CONFIRMED. ` +
       'A "leak" or "fixed" claim needs reproduced, at_rest, retainer_path and per_cycle_rate MEASURED, and production_like measured or not applicable with a reason. An empty query result is unavailable, not a negative. ' +
-      'Returns VALID or INVALID with each problem. It checks what the write-up declares, not whether the measurements are right. Pass the finding inline (`finding`) or as a file (`path`).',
+      'That part returns VALID or INVALID with each problem; it checks what the write-up declares, not whether the measurements are right. Pass either part or both.',
     {
       finding: z
         .record(z.string(), z.unknown())
@@ -165,30 +336,129 @@ export function registerValidateFinding(server: McpServer): void {
         .string()
         .optional()
         .describe('A JSON file holding the finding, instead of `finding`.'),
+      key: z
+        .string()
+        .optional()
+        .describe(
+          'Leak gate: the population to gate, as memlab_verdict_table prints its Key (exact match first, else a case-blind substring). Any growth, not only the top rows.',
+        ),
+      kind: z
+        .enum(KINDS)
+        .optional()
+        .describe('Leak gate: only rows of this kind match `key`.'),
+      population: z
+        .string()
+        .optional()
+        .describe(
+          'Leak gate: `<kind>:<key>` (e.g. `collection:Logger.logs`), the same as `kind` + `key`.',
+        ),
+      node_ids: z
+        .array(z.number().int())
+        .optional()
+        .describe(
+          'Leak gate: node ids of one rung (`snapshot`, default the last driven rung); each rung counts how many of them it holds.',
+        ),
+      snapshot: z
+        .string()
+        .optional()
+        .describe('With `node_ids`: the rung (path or handle) they come from.'),
+      run_dir: z
+        .string()
+        .optional()
+        .describe(
+          'Leak gate: round directory with run.json (driven rungs and settle rung).',
+        ),
+      paths: z
+        .array(z.string())
+        .optional()
+        .describe(
+          'Leak gate: rung files or resident handles, oldest first; a file named `*settle*` is the settle rung.',
+        ),
+      handles: z
+        .array(z.string())
+        .optional()
+        .describe('Leak gate: resident snapshot handles, oldest first.'),
+      segment: z
+        .number()
+        .int()
+        .optional()
+        .describe('Leak gate: the segment of a split run_dir.'),
+      families: z
+        .string()
+        .optional()
+        .describe(
+          'Leak gate: known-families JSON file (default: run.json `families_file`, else the `MEMLAB_FAMILIES_DIR` file whose app matches).',
+        ),
+      include_settle: z
+        .boolean()
+        .default(true)
+        .describe(
+          'Leak gate: read the settle rung named in run.json (default true).',
+        ),
+      timeout_ms: z
+        .number()
+        .int()
+        .optional()
+        .describe(
+          'Leak gate: scan budget per rung (default scaled from its size).',
+        ),
     },
-    async ({finding, path}) => {
+    async params => {
       try {
-        if ((finding == null) === (path == null)) {
-          return errorResult('Pass exactly one of `finding` or `path`.');
+        const {finding, path} = params;
+        const gated =
+          (params.key != null && params.key.trim() !== '') ||
+          (params.population != null && params.population.trim() !== '') ||
+          (params.node_ids != null && params.node_ids.length > 0);
+        const declared = finding != null || path != null;
+        if (finding != null && path != null) {
+          return errorResult('Pass at most one of `finding` or `path`.');
         }
-        const value: unknown =
-          finding ?? JSON.parse(fs.readFileSync(path as string, 'utf8'));
-        const problems = validateFinding(value);
-        const title =
-          typeof (value as {title?: unknown})?.title === 'string'
-            ? ` — ${(value as {title: string}).title}`
-            : '';
-        return toolResult(
-          problems.length === 0
-            ? `## Finding check${title}\n\n✅ **VALID** — every required check is declared with its evidence or reason, and the claim's required checks were measured. This checks declarations, not the numbers behind them.`
-            : [
-                `## Finding check${title}`,
-                '',
-                `❌ **INVALID** — ${problems.length} problem(s):`,
-                '',
-                ...problems.map(p => `- ${p}`),
-              ].join('\n'),
-        );
+        if (!gated && !declared) {
+          return errorResult(
+            'Pass a population to gate (`key`, `population` or `node_ids`, with `run_dir` or `paths`), a finding to check (`finding` or `path`), or both.',
+          );
+        }
+        const out: string[] = [];
+        let gate: Awaited<ReturnType<typeof evidenceGate>> | null = null;
+        if (gated) {
+          gate = await evidenceGate(params);
+          out.push(...gate.lines);
+        }
+        let problems: string[] | null = null;
+        if (declared) {
+          const value: unknown =
+            finding ?? JSON.parse(fs.readFileSync(path as string, 'utf8'));
+          problems = validateFinding(value);
+          const title =
+            typeof (value as {title?: unknown})?.title === 'string'
+              ? ` — ${(value as {title: string}).title}`
+              : '';
+          if (out.length > 0) out.push('');
+          out.push(
+            ...(problems.length === 0
+              ? [
+                  `## Finding check${title}`,
+                  '',
+                  "✅ **VALID** — every required check is declared with its evidence or reason, and the claim's required checks were measured. This checks declarations, not the numbers behind them.",
+                ]
+              : [
+                  `## Finding check${title}`,
+                  '',
+                  `❌ **INVALID** — ${problems.length} problem(s):`,
+                  '',
+                  ...problems.map(p => `- ${p}`),
+                ]),
+          );
+        }
+        if (gate == null) return toolResult(out.join('\n'));
+        return structuredResult(out.join('\n'), {
+          verdict: gate.pass ? 'PASS' : 'FAIL',
+          rows: gate.rows.map(verdictRowJson),
+          ...(problems != null
+            ? {finding: problems.length === 0 ? 'VALID' : 'INVALID', problems}
+            : {}),
+        });
       } catch (err) {
         return errorResult(err);
       }

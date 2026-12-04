@@ -38,6 +38,7 @@ const {
   leadTerms,
   itemFor,
   isQuestionable,
+  citesGateFail,
   checkCall,
   coverageReport,
   dedupe,
@@ -162,6 +163,34 @@ test('questionable: a soft reason against dead/duplicate/finished/growing eviden
   assert.equal(isQuestionable(lead({kind: 'growing'}), np1), true);
   assert.equal(isQuestionable(lead({kind: 'large'}), np1), false);
   assert.equal(isQuestionable(lead({kind: 'dead'}), np2), false);
+});
+
+test('a not_problem citing a leak-gate FAIL closes a growing lead', () => {
+  const md = [
+    '# Findings',
+    '',
+    '## F1 Logger.logs grows',
+    'details',
+    '- `StepItemFixture` — not_problem: FAIL one-time: Shape `step→flat`, it is bounded by design',
+    '- more about F1',
+  ].join('\n');
+  const items = parseDraft(md);
+  const np = items.find(i => i.kind === 'not_problem');
+  assert.ok(np != null, JSON.stringify(items));
+  assert.match(np.text, /StepItemFixture/);
+  assert.doesNotMatch(np.text, /more about F1/);
+  assert.equal(items.at(-1).kind, 'finding');
+  assert.equal(citesGateFail(np), true);
+  assert.equal(isQuestionable(lead({kind: 'growing'}), np), false);
+  const soft = parseDraft('# Not problems\n- StepItemFixture is bounded').at(
+    -1,
+  );
+  assert.equal(citesGateFail(soft), false);
+  assert.equal(isQuestionable(lead({kind: 'growing'}), soft), true);
+  const named = parseDraft(
+    '# Not problems\n- StepItemFixture: memlab_validate_finding returned FAIL',
+  ).at(-1);
+  assert.equal(citesGateFail(named), true);
 });
 
 test('check calls per lead kind', () => {

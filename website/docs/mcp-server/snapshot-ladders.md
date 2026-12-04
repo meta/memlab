@@ -53,17 +53,33 @@ at every rung and at settle, the growth Shape, the last-interval Δ, the
 settle residual (settle minus the first rung, with the share of the growth
 kept), the owner on the production path once every development-only edge is
 cut (or `dev-only` when no such path exists), the artifact class, and the
-known family with its verdict. A row is a leak candidate (`yes`) only when its
-Shape is `linear` with a non-zero last-interval Δ that is kept at settle, it
-has a production owner, no artifact class, and no known family that is
-bounded, transient or development-only. The `Validate` and `Bound` columns are
-placeholders for now. The same rows are in `structuredContent.rows`.
+known family with its verdict. The `Validate` column is the leak gate:
+`PASS` only when the Shape is `linear` with a non-zero last-interval Δ that is
+kept at settle, the row has a production owner, no artifact class, no known
+family that is bounded, transient or development-only, and (for a class row)
+it is not an aggregate engine class such as `system / PropertyArray`, a string
+class or `Object`, whose growth sums many unrelated owners. Every other row
+reads `FAIL <class>: <first reason>`, where the class is what to report it as:
+one-time, transient, bounded, dev, flat, aggregate, artifact or unknown. A row
+is a leak candidate (`yes`) exactly when it passes. The `Bound` column is a
+placeholder for now. The same rows are in `structuredContent.rows`, with the
+gate's verdict, class and every failed check under `validate`.
 
-| Kind | Key | Per rung (→ settle) | Shape | Last-interval Δ | Settle residual | Production owner (dev cut) | Known family | Candidate |
-|---|---|---|---|--:|--:|---|---|---|
-| class | `LeakItem` | 0 → 40 → 80 → 120 → 120 | linear | +40 | +120 (100% kept) | `Object.leaks → Array.119` | — | **yes** |
-| class | `StepItem` | 0 → 200 → 200 → 200 → 200 | step→flat | 0 | +200 (100% kept) | `Object.steps → Array.199` | — | — |
-| class | `TracedItem` | 0 → 25 → 50 → 75 → 75 | linear | +25 | +75 (100% kept) | `Object.traced → Array.74` | known: traced items, time-bounded | — |
+| Kind | Key | Per rung (→ settle) | Shape | Last-interval Δ | Settle residual | Production owner (dev cut) | Known family | Candidate | Validate |
+|---|---|---|---|--:|--:|---|---|---|---|
+| class | `LeakItem` | 0 → 40 → 80 → 120 → 120 | linear | +40 | +120 (100% kept) | `Object.leaks → Array.119` | — | **yes** | **PASS** |
+| class | `StepItem` | 0 → 200 → 200 → 200 → 200 | step→flat | 0 | +200 (100% kept) | `Object.steps → Array.199` | — | — | FAIL one-time: Shape `step→flat` (+1) |
+| class | `TracedItem` | 0 → 25 → 50 → 75 → 75 | linear | +25 | +75 (100% kept) | `Object.traced → Array.74` | known: traced items, time-bounded | — | FAIL bounded: known family `traced items` |
+
+To gate one population that is not in the table (any growth), pass it to
+`memlab_validate_finding` with the same ladder: `key` (a Key the table
+prints, a class name or collection label; an exact match first, else a
+case-blind substring), `population: "<kind>:<key>"`, or `node_ids` from one
+rung (each rung then counts how many of those ids it holds). It prints every
+check with its reading and either PASS or the class to report the population
+as. Write "production leak" or "unbounded" only for a PASS; in a draft,
+`not_problem: FAIL <class>: <reason>` closes the lead for
+`memlab_coverage_check`.
 
 Then confirm each `yes` row with the tools below, and give every other row its
 one-line reason from its columns.

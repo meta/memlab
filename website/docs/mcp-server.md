@@ -45,8 +45,11 @@ The assistant picks the tools, runs them, and explains what it finds.
 - **Which of these is a leak?** One table with a row per growing class,
   collection, detached element type, pending promise chain and listener
   group, each with its growth shape, what is left after idle, the
-  production code that holds it, and whether it meets the leak-candidate
-  rule.
+  production code that holds it, and whether it passes the leak gate: a
+  population is called a leak only when it grows at one rate up to the last
+  snapshot, survives the idle snapshot, is held by production code, and
+  nothing known bounds it. Every other row says what to report it as
+  instead (one-time, transient, bounded, development-only).
 - **Has this growth been seen before?** A families file per app describes
   the populations earlier investigations already explained, with how to
   recognise the app from a snapshot's page address. When a snapshot matches,

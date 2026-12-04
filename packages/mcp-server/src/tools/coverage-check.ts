@@ -12,6 +12,7 @@ import fs from 'fs';
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {z} from 'zod';
 import {allLeads, type RecordedLead} from '../lead-registry.js';
+import {GATE_FAIL_RE} from '../leak-gate.js';
 import {
   errorResult,
   formatBytes,
@@ -32,7 +33,13 @@ export interface DraftItem {
 const NP_HEADING =
   /not[\s_-]*(a[\s_-]*)?problems?|ruled[\s_-]*out|non-issues|^[\W_]*ignored([\W_]+(leads?|items?))?[\W\d_]*$/i;
 
-/** report.json (`findings`, `not_problems`), else markdown split by heading. */
+// `- LoggerImpl.logs — not_problem: FAIL bounded: …` anywhere in the draft.
+const INLINE_NP = /\bnot[_ -]problem\s*:/i;
+
+/**
+ * report.json (`findings`, `not_problems`), else markdown split by heading. A
+ * line with `not_problem:` is a not_problem of its own, in any section.
+ */
 export function parseDraft(raw: string): DraftItem[] {
   try {
     const j = JSON.parse(raw) as {findings?: unknown; not_problems?: unknown};
@@ -56,13 +63,18 @@ export function parseDraft(raw: string): DraftItem[] {
   }
   const items: DraftItem[] = [];
   let np: number | null = null; // heading level of a not-problems section
+  let afterInline = false;
   for (const line of raw.split('\n')) {
     const h = /^(#{1,6})\s+(.*)/.exec(line);
     if (h != null && np != null && h[1].length <= np) np = null;
     if (h != null && np == null && NP_HEADING.test(h[2])) np = h[1].length;
-    const kind = np != null ? 'not_problem' : 'finding';
+    const inline = h == null && np == null && INLINE_NP.test(line);
+    const kind = np != null || inline ? 'not_problem' : 'finding';
     const bullet = np != null && /^\s{0,3}([-*]|\d+\.)\s/.test(line);
-    if (items.length === 0 || h != null || bullet) {
+    const start =
+      items.length === 0 || h != null || bullet || inline || afterInline;
+    afterInline = inline;
+    if (start) {
       const n = items.filter(x => x.kind === kind).length + 1;
       items.push({
         kind,
@@ -141,9 +153,16 @@ const SOFT_REASON =
   /\b(bounded|capped|expected|normal|by design|working set|steady|flat|legitimate|intended|necessary|time-windowed|baseline|structural)\b/i;
 const EVIDENCE = new Set(['dead', 'duplicate', 'finished', 'growing']);
 
-/** A not_problem whose reason the lead's own evidence contradicts. */
+/** A not_problem that cites a leak-gate FAIL (memlab_validate_finding). */
+export const citesGateFail = (np: DraftItem): boolean =>
+  GATE_FAIL_RE.test(np.text);
+
+/**
+ * A not_problem whose reason the lead's own evidence contradicts. One that
+ * cites a leak-gate FAIL rests on the ladder, so it closes the lead.
+ */
 export const isQuestionable = (l: RecordedLead, np: DraftItem): boolean =>
-  EVIDENCE.has(l.kind) && SOFT_REASON.test(np.text);
+  EVIDENCE.has(l.kind) && SOFT_REASON.test(np.text) && !citesGateFail(np);
 
 /** The call that checks a lead. */
 export function checkCall(l: RecordedLead, many: boolean): string {
@@ -233,7 +252,7 @@ export function coverageReport(
   const lines = [
     `## Coverage check: ${open.length} of ${all.length} leads (≥ ${formatBytes(minBytes)}) are not in the draft (${findings} findings, ${items.length - findings} not_problems)`,
     '',
-    '- Leads to check, not issues: each is a row a tool printed this session, including bottom-up ones (shape clusters, shapes that grew by count, duplicate subscriptions). Drill it, then account for it: a finding, a not_problem with evidence, or `ignored: <reason>` under an Ignored heading.',
+    '- Leads to check, not issues: each is a row a tool printed this session, including bottom-up ones (shape clusters, shapes that grew by count, duplicate subscriptions). Drill it, then account for it: a finding (only a memlab_validate_finding PASS may be called a production leak), a not_problem with evidence (`not_problem: FAIL <class>: <reason>` from memlab_validate_finding closes it), or `ignored: <reason>` under an Ignored heading.',
   ];
   // A lead with evidence (dead, copies, growth) before one that is only big.
   const signal = named.filter(l => EVIDENCE.has(l.kind));
@@ -287,14 +306,14 @@ export function coverageReport(
   if (npOnly.length > 0) {
     lines.push(
       '',
-      `### Covered only in not_problems (${npOnly.length}; ⚠ = the reason says bounded/expected/normal but the lead says dead, duplicate, finished or growing: re-check with memlab_what_if)`,
+      `### Covered only in not_problems (${npOnly.length}; ⚠ = the reason says bounded/expected/normal but the lead says dead, duplicate, finished or growing: re-check with memlab_what_if, or cite the memlab_validate_finding FAIL; ✓ gate = closed by a cited leak-gate FAIL)`,
       '',
       markdownTable(
         ['', 'Lead', 'Node', 'Bytes', 'Lead says', 'Draft item'],
         npOnly
           .slice(0, limit)
           .map(([l, it]) => [
-            isQuestionable(l, it) ? '⚠' : '',
+            isQuestionable(l, it) ? '⚠' : citesGateFail(it) ? '✓ gate' : '',
             what(l, 44),
             node(l),
             formatBytes(l.bytes),

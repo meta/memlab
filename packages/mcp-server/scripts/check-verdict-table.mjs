@@ -43,6 +43,9 @@ if (!fs.existsSync(path.join(dist, 'tools', 'verdict-table.js'))) {
 const {registerVerdictTable, familyRulesOut} = await import(
   pathToFileURL(path.join(dist, 'tools', 'verdict-table.js')).href
 );
+const {registerValidateFinding} = await import(
+  pathToFileURL(path.join(dist, 'tools', 'validate-finding.js')).href
+);
 const {z} = await import('zod');
 const core = (await import('@memlab/core')).default;
 core.config.errorHandling = core.ErrorHandling.Throw;
@@ -138,12 +141,12 @@ const row = (kind, key) =>
       (key instanceof RegExp ? key.test(r.key) : r.key === key),
   );
 
-test('the header states the rule and the placeholders', () => {
+test('the header states the rule and the columns', () => {
   assert.equal(res.isError, undefined, text.slice(0, 800));
   assert.match(text, /## Verdict table \(4 rungs/);
   assert.match(text, /settle `rung_99_settle\.heapsnapshot`/);
-  assert.match(text, /Leak candidate \(`yes`\) = Shape `linear`/);
-  assert.match(text, /\| Validate \| Bound +\|/);
+  assert.match(text, /Leak candidate \(`yes`\) = the `Validate` gate PASSes/);
+  assert.match(text, /\| Validate +\| Bound +\|/);
 });
 
 test('steady growth that survives settle in production is a candidate', () => {
@@ -155,8 +158,32 @@ test('steady growth that survives settle in production is a candidate', () => {
   assert.notEqual(r.owner_kind, 'dev-only');
   assert.notEqual(r.production_owner, '—');
   assert.equal(r.candidate, true);
-  assert.equal(r.validate, null);
+  assert.deepEqual(r.validate, {
+    verdict: 'PASS',
+    classification: 'leak',
+    reasons: [],
+  });
   assert.equal(r.bound, null);
+});
+
+test('every candidate is a Validate PASS and every other row a FAIL', () => {
+  for (const r of rows) {
+    assert.equal(r.validate.verdict === 'PASS', r.candidate, r.key);
+    if (!r.candidate) assert.ok(r.validate.reasons.length > 0, r.key);
+  }
+  assert.match(text, /\*\*PASS\*\*/);
+});
+
+test('an aggregate engine class row fails the gate', () => {
+  const agg = rows.filter(
+    r => r.kind === 'class' && /^(system \/ |\()|^Object$|^Array$/.test(r.key),
+  );
+  for (const r of agg) {
+    assert.equal(r.candidate, false, r.key);
+    if (r.validate.reasons.every(x => x.id === 'aggregate')) {
+      assert.equal(r.validate.classification, 'aggregate', r.key);
+    }
+  }
 });
 
 test('V8 engine classes are left out of the class rows', () => {
@@ -167,6 +194,9 @@ test('a step then flat is not a candidate', () => {
   const r = row('class', 'StepItemFixture');
   assert.equal(r?.shape, 'step→flat');
   assert.equal(r.candidate, false);
+  assert.equal(r.validate.classification, 'one-time');
+  assert.ok(r.validate.reasons.some(x => x.id === 'shape'));
+  assert.ok(r.validate.reasons.some(x => x.id === 'last_interval'));
 });
 
 test('a time-bounded known family is not a candidate', () => {
@@ -175,6 +205,7 @@ test('a time-bounded known family is not a candidate', () => {
   assert.equal(r.known_family, 'traced');
   assert.match(r.known_family_note, /known: traced items, time-bounded/);
   assert.equal(r.candidate, false);
+  assert.equal(r.validate.classification, 'bounded');
   assert.ok(
     familyRulesOut({id: 'x', label: 'x', shapes: [], kind: 'dev_only'}),
   );
@@ -187,6 +218,7 @@ test('drained at settle is not a candidate', () => {
   const r = row('class', 'TransientItemFixture');
   assert.equal(r?.shape, 'drains-at-settle');
   assert.equal(r.candidate, false);
+  assert.equal(r.validate.classification, 'transient');
 });
 
 test('collections, pending chains and listener groups get rows too', () => {
@@ -204,4 +236,94 @@ test('collections, pending chains and listener groups get rows too', () => {
   assert.ok(p.series.at(-1) > p.series[0]);
   const l = row('listener', 'onFixtureEvent');
   assert.deepEqual(l?.series, [0, 15, 30, 45]);
+});
+
+let vShape;
+let validate;
+registerValidateFinding({
+  tool: (...a) => {
+    vShape = a[2];
+    validate = a.at(-1);
+  },
+});
+const gate = async args => {
+  const out = await validate(
+    z.object(vShape).parse({paths: [...rungs, settle], families, ...args}),
+    {},
+  );
+  return {out, text: out.content.map(c => c.text).join('\n')};
+};
+
+test('validate_finding gates one population by key: PASS', async () => {
+  const {out, text: t} = await gate({key: 'LeakItemFixture'});
+  assert.equal(out.isError, undefined, t);
+  assert.equal(out.structuredContent.verdict, 'PASS', t);
+  assert.match(t, /## Leak gate: `LeakItemFixture`/);
+  assert.match(t, /✅ \*\*PASS\*\*/);
+  assert.match(t, /\| last-interval Δ > 0 +\| ✅/);
+});
+
+test('validate_finding names the class a FAIL is reported as', async () => {
+  const step = await gate({key: 'StepItemFixture', kind: 'class'});
+  assert.equal(step.out.structuredContent.verdict, 'FAIL');
+  assert.match(
+    step.text,
+    /FAIL — report it as one-time\*\*, not as a production leak/,
+  );
+  const traced = await gate({population: 'class:TracedItemFixture'});
+  assert.match(traced.text, /report it as bounded/);
+  const gone = await gate({key: 'transientitem'});
+  assert.match(gone.text, /report it as transient/, gone.text);
+});
+
+test('validate_finding names rows that only contain an exact key', async () => {
+  const {text: t} = await gate({key: 'StepItemFixture', kind: 'class'});
+  assert.doesNotMatch(t, /Also containing the key/);
+  const loose = await gate({key: 'ItemFixture'});
+  assert.ok(loose.out.structuredContent.rows.length >= 4, loose.text);
+});
+
+test('validate_finding gates a population that did not grow', async () => {
+  const {out, text: t} = await gate({key: 'StepItemFixture'});
+  assert.equal(out.structuredContent.rows[0].kind, 'class');
+  assert.match(t, /last-interval Δ 0/);
+});
+
+test('validate_finding gates node ids by their presence at each rung', async () => {
+  const snap = await core.utils.getSnapshotFromFile(rungs[3], {
+    buildNodeIdIndex: true,
+  });
+  const ids = [];
+  snap.nodes.forEach(n => {
+    if (n.type === 'object' && n.name === 'LeakItemFixture') ids.push(n.id);
+  });
+  assert.equal(ids.length, 120);
+  const {out, text: t} = await gate({node_ids: ids});
+  const r = out.structuredContent.rows[0];
+  assert.deepEqual(r.series, [0, 40, 80, 120], t);
+  assert.equal(r.settle, 120);
+  assert.equal(out.structuredContent.verdict, 'PASS', t);
+});
+
+test('validate_finding says when no population has that key', async () => {
+  const {out, text: t} = await gate({key: 'NoSuchPopulationAnywhere'});
+  assert.equal(out.structuredContent.verdict, 'FAIL');
+  assert.match(
+    t,
+    /No class, collection, detached, pending or listener population/,
+  );
+});
+
+test('validate_finding still checks a write-up, alone or with the gate', async () => {
+  const alone = await validate(
+    z.object(vShape).parse({finding: {claim: 'leak', checks: {}}}),
+    {},
+  );
+  assert.match(alone.content[0].text, /INVALID/);
+  const both = await gate({
+    key: 'LeakItemFixture',
+    finding: {claim: 'not_a_leak', checks: {}},
+  });
+  assert.match(both.text, /## Leak gate[\s\S]*## Finding check/);
+  assert.equal(both.out.structuredContent.finding, 'INVALID');
 });
