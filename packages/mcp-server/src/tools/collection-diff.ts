@@ -507,14 +507,18 @@ function censusEntryFor(
 }
 
 // `include_objects` parses every rung whatever the cache holds, and a ladder
-// over the cache limit misses on every rung.
-registerScanCache(
-  'memlab_collection_diff',
-  (f, p) =>
-    p.include_objects !== true &&
-    rungFilesOf(p).length <= CENSUS_CACHE_LIMIT &&
-    hasCachedCollectionCensus(f),
-);
+// over the cache limit misses on every rung. The estimate asks once per rung
+// file, so whether the ladder fits is read once per call's params.
+const ladderFits = new WeakMap<object, boolean>();
+registerScanCache('memlab_collection_diff', (f, p) => {
+  if (p.include_objects === true) return false;
+  let fits = ladderFits.get(p);
+  if (fits == null) {
+    fits = rungFilesOf(p).length <= CENSUS_CACHE_LIMIT;
+    ladderFits.set(p, fits);
+  }
+  return fits && hasCachedCollectionCensus(f);
+});
 
 /** What a key profile is a function of: the instances it samples. */
 function profileKey(stat: CollectionStat): string {

@@ -166,6 +166,21 @@ test('include_objects parses every rung, so the estimate does not price a cached
   assert.ok(objects.ms > 0);
 });
 
+test('the estimate reads the ladder once per call, not once per rung', () => {
+  const files = Array.from({length: 8}, (_, i) =>
+    path.join(dir, `unread_${i}_c${i}.heapsnapshot`),
+  );
+  let reads = 0;
+  shouldAutoJob('memlab_collection_diff', {
+    get paths() {
+      reads++;
+      return files;
+    },
+    background: true,
+  });
+  assert.ok(reads <= 2, `paths read ${reads} times for 8 rung files`);
+});
+
 test('a ladder longer than 12 rungs stays cached for a repeat call', async () => {
   const long = Array.from({length: 14}, (_, i) => {
     const p = path.join(
