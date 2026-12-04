@@ -586,13 +586,30 @@ async function chainLadder(
       series[series.length - 1],
       settled,
     );
-    const grows = series[series.length - 1] > series[0] && slope > 0;
-    if (grows && verdict === 'DRAINED') drained++;
+    // The chain LENGTH too: a root whose depth stays 2 while its chain goes
+    // 6 → 102 → 174 → 225 grows, and the header said no chain did.
+    const lens = perRung.map(m => m.get(k)?.length ?? 0);
+    const lenSlope = linearFit(xs, lens).slope;
+    const settledLen = atSettle != null ? (atSettle.get(k)?.length ?? 0) : null;
+    const depthGrows = series[series.length - 1] > series[0] && slope > 0;
+    const lengthGrows = lens[lens.length - 1] > lens[0] && lenSlope > 0;
+    const grows = depthGrows || lengthGrows;
+    const drainedNow = depthGrows
+      ? verdict === 'DRAINED'
+      : settleVerdict(lens[0], lens[lens.length - 1], settledLen) === 'DRAINED';
+    if (grows && drainedNow) drained++;
     else if (grows) {
       growing++;
       flagged.push(
-        `\`${r.owner}\` ⟵ ${r.creator}: depth ${series.map(formatNumber).join(' → ')}` +
-          (settled != null ? ` → ${formatNumber(settled)} at settle` : '') +
+        `\`${r.owner}\` ⟵ ${r.creator}: ` +
+          (depthGrows
+            ? `depth ${series.map(formatNumber).join(' → ')}` +
+              (settled != null ? ` → ${formatNumber(settled)} at settle` : '')
+            : `chain length ${lens.map(formatNumber).join(' → ')}` +
+              (settledLen != null
+                ? ` → ${formatNumber(settledLen)} at settle`
+                : '') +
+              ` (depth ${formatNumber(series[series.length - 1])})`) +
           ` (root @${r.root})`,
       );
     }
@@ -646,8 +663,8 @@ async function chainLadder(
     )),
     '',
     growing > 0
-      ? `**${growing} chain(s) grow every ${unit}${atSettle != null ? ' and survive settle' : ''}** — the recursive retry/poll loop signature:\n${flagged.map(f => `- ${f}`).join('\n')}`
-      : '_No chain grows across the ladder' +
+      ? `**${growing} chain(s) grow every ${unit} in depth or length${atSettle != null ? ' and survive settle' : ''}** — the recursive retry/poll loop signature:\n${flagged.map(f => `- ${f}`).join('\n')}`
+      : '_No chain grows in depth or length across the ladder' +
         (drained > 0 ? ' and survives settle' : '') +
         '._',
     ...(drained > 0

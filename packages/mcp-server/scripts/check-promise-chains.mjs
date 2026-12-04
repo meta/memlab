@@ -130,7 +130,10 @@ test('a .then chain and a thenable resolution are chains with their depth', asyn
 test('group_by chain flags a chain that deepens and survives settle', async () => {
   const run = handlerOf(registerPendingPromises);
   const text = textOf(await run({run_dir: dir, group_by: 'chain'}));
-  assert.match(text, /chain\(s\) grow every cycle and survive settle/);
+  assert.match(
+    text,
+    /chain\(s\) grow every cycle in depth or length and survive settle/,
+  );
   assert.match(text, /depth 5 → 15 → 25 → 25 at settle/);
   const row = text.split('\n').find(l => l.includes('retryStepFixture'));
   assert.ok(row, text);

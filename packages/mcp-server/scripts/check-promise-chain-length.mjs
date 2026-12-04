@@ -185,6 +185,22 @@ test('the creator ladder carries the chain of its root too', async () => {
   );
 });
 
+test('the chain view counts a chain that grows in length at a flat depth', async () => {
+  const run = handlerOf(registerPendingPromises);
+  const text = textOf(await run({run_dir: dir, group_by: 'chain', top: 5}));
+  assert.doesNotMatch(text, /_No chain grows across the ladder\._/, text);
+  // 33 → 2,232 → 2,232, back to 56 at settle: grew, then drained.
+  assert.match(
+    text,
+    /No chain grows in depth or length across the ladder and survives settle/,
+    text.slice(0, 3000),
+  );
+  assert.match(
+    text,
+    /\*\*\d+ chain\(s\) grew while driven but DRAINED at settle\*\*/,
+  );
+});
+
 test('the baseline is the last rung before the fault window', () => {
   assert.equal(chainBaselineIndex([0, 25, 40], [25, 40]), 1);
   assert.equal(chainBaselineIndex([0, 10, 40], [25, 40]), 1);
