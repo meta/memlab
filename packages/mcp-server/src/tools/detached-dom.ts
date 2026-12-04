@@ -532,10 +532,29 @@ async function detachedLadder(args: {
 }
 import type {OutputMode} from '../utils.js';
 import {
+  cachedDevCutGraph,
   cachedDevReach,
   classifyDevOnly,
   summarizeDevRoots,
+  type DevRoots,
 } from './dev-artifacts.js';
+
+/**
+ * The dev roots and the dev-cut reachability a census classifies with. The
+ * cut graph is read even on a snapshot with no dev signal: a `_debugOwner`
+ * edge is cut there too, and `cachedDevReach().reached` is null on it, so a
+ * node held only through one would count as production while its printed
+ * route reads dev-only.
+ */
+export function detachedDevReach(snapshot: IHeapSnapshot): {
+  devRoots: DevRoots;
+  reached: Uint8Array;
+} {
+  return {
+    devRoots: cachedDevReach(snapshot).devRoots,
+    reached: cachedDevCutGraph(snapshot).reached,
+  };
+}
 
 export function isDetachedDOMNode(node: IHeapNode): boolean {
   if (node.id <= 3) return false;
@@ -1075,7 +1094,7 @@ export function registerDetachedDom(server: McpServer): void {
         // Reachability pass (dev roots as sinks) so co-retention via multiple
         // dev roots — e.g. detached DOM held by BOTH the DevTools console and
         // the a11y cache — is correctly counted as a dev/automation artifact.
-        const devReach = classify_dev_only ? cachedDevReach(snapshot) : null;
+        const devReach = classify_dev_only ? detachedDevReach(snapshot) : null;
         const devRoots = devReach?.devRoots ?? null;
         const reached = devReach?.reached ?? undefined;
 
@@ -1536,14 +1555,14 @@ export function registerDetachedDom(server: McpServer): void {
 
           lines.push(...devOnlyEvidence(snapshot, sorted));
 
-          if (devRoots && devRoots.byId.size > 0 && devOnlyRetained > 0) {
+          if (devRoots != null && devOnlyRetained > 0) {
             const pct =
               totalRetainedAll > 0
                 ? ((devOnlyRetained / totalRetainedAll) * 100).toFixed(0)
                 : '0';
             lines.push(
               '',
-              `⚠ **${formatBytes(devOnlyRetained)} (${pct}%) of this detached DOM is retained ONLY via dev/automation artifacts** (${summarizeDevRoots(devRoots)}) — dev-global retention would be GC'd in production, and a11y/CDP-cache retention is automation-inflated (not present at that scale in a normal session). Exclude it from leak totals; run \`memlab_dev_artifacts\` for the breakdown. The rest is app-held and needs its own explanation; \`memlab_dev_artifacts({node_ids: [<owner>]})\` splits one owner into its tooling-only and app-held bytes.`,
+              `⚠ **${formatBytes(devOnlyRetained)} (${pct}%) of this detached DOM is retained ONLY via dev/automation artifacts** (${devRoots.byId.size > 0 ? summarizeDevRoots(devRoots) : 'dev-only edges such as `_debugOwner`'}) — dev-global retention would be GC'd in production, and a11y/CDP-cache retention is automation-inflated (not present at that scale in a normal session). Exclude it from leak totals; run \`memlab_dev_artifacts\` for the breakdown. The rest is app-held and needs its own explanation; \`memlab_dev_artifacts({node_ids: [<owner>]})\` splits one owner into its tooling-only and app-held bytes.`,
             );
           }
 

@@ -50,7 +50,8 @@ const {
 } = await load('dev-edges.js');
 const {artifactFamilyOf} = await load('heap-budget.js');
 const {census} = await load('tools/dev-subtracted-delta.js');
-const {devOnlyEvidence} = await load('tools/detached-dom.js');
+const {detachedDevReach, devOnlyEvidence} = await load('tools/detached-dom.js');
+const {classifyDevOnly} = await load('tools/dev-artifacts.js');
 const {withSnapshotAt} = await load('snapshot-borrow.js');
 const {helperHelp, runEval} = await load('tools/eval.js');
 
@@ -383,6 +384,25 @@ test('dev_subtracted_delta cuts dev edges on a snapshot with no dev root', () =>
   assert.ok(!t.prod.has('object::HeldByDebugOwnerFixture'), 'not production');
   assert.ok(t.prod.has('object::AppHolderFixture'));
   assert.equal(devRouteOf(g.snapshot, held).kind, 'dev-only');
+});
+
+test('detached_dom classifies a member held only via _debugOwner as dev-only without a dev root', () => {
+  const g = graph();
+  const root = g.node(1, '', 'synthetic');
+  const win = g.node(5, 'Window / https://example.test');
+  const el = g.node(7, 'Object');
+  const devDiv = g.node(9, 'Detached HTMLDivElement', 'native');
+  const prodDiv = g.node(11, 'Detached HTMLDivElement', 'native');
+  g.edge(root, win, '1', 'element');
+  g.edge(win, el, 'el');
+  g.edge(el, devDiv, '_debugOwner');
+  g.edge(win, prodDiv, 'kept');
+  g.finish();
+  assert.equal(cachedDevReach(g.snapshot).reached, null, 'no dev signal');
+  const {devRoots, reached} = detachedDevReach(g.snapshot);
+  assert.equal(classifyDevOnly(devDiv, devRoots, reached).devOnly, true);
+  assert.equal(classifyDevOnly(prodDiv, devRoots, reached).devOnly, false);
+  assert.equal(devRouteOf(g.snapshot, devDiv).kind, 'dev-only');
 });
 
 test('detached-DOM evidence counts only the pinned production members', () => {
