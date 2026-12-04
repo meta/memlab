@@ -188,7 +188,8 @@ export const SHAPE_RULE =
 const QUIET_SHARE = 0.1;
 // Highest-to-lowest per-cycle rate a `linear` series may span.
 const LINEAR_RATE_SPAN = 4;
-// A rise at the settle rung under this share of the series' scale is noise.
+// On a row the driven rungs did not grow, a rise at the settle rung under
+// this share of the series' scale is noise.
 const SETTLE_NOISE_SHARE = 0.05;
 
 /**
@@ -248,7 +249,9 @@ function drivenShape(
  * Most of the growth arrived after the driving stopped: a step no driven
  * interval shows. Measured from the first rung, so a series that shrank or
  * stayed flat needs the settle rung to rise above where it started, and by
- * more than noise (a one-unit blip on an idle row is not growth).
+ * more than noise (a one-unit blip on an idle row is not growth). On a row
+ * that grew, the noise floor is at most its driven growth: +9,100 at settle
+ * after +900 driven is a settle step on a million-object row too.
  */
 function arrivesAtSettle(
   ys: readonly number[],
@@ -265,7 +268,9 @@ function arrivesAtSettle(
   );
   const settleRise = settle - lastY;
   const total = settle - first;
-  const noise = SETTLE_NOISE_SHARE * scale;
+  const drivenRise = lastY - first;
+  const floor = SETTLE_NOISE_SHARE * scale;
+  const noise = drivenRise > 0 ? Math.min(floor, drivenRise) : floor;
   return settleRise > noise && total > noise && settleRise >= 0.5 * total;
 }
 

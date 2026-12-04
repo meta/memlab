@@ -128,6 +128,21 @@ test('growth that appears only at the settle rung is a late step', () => {
   assert.equal(growthShape([0, 10, 20, 30], {settle: 31}).shape, 'linear');
 });
 
+test('a settle step on a large growing row is a late step, not hidden by the noise floor', () => {
+  const r = growthShape([1_000_000, 1_000_300, 1_000_600, 1_000_900], {
+    settle: 1_010_000,
+  });
+  assert.equal(r.shape, 'late-step');
+  assert.equal(r.leakCandidate, false);
+  // The same row with a settle rung that keeps its rate stays linear.
+  assert.equal(
+    growthShape([1_000_000, 1_000_300, 1_000_600, 1_000_900], {
+      settle: 1_001_200,
+    }).shape,
+    'linear',
+  );
+});
+
 test('a one-unit settle blip on a flat or shrinking row is not a late step', () => {
   assert.equal(growthShape([427, 427, 427, 427], {settle: 428}).shape, 'flat');
   assert.equal(growthShape([40, 30, 20, 10], {settle: 11}).shape, 'transient');
