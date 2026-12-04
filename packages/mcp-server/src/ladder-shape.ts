@@ -250,12 +250,15 @@ function drivenShape(
  * interval shows. Measured from the first rung, so a series that shrank or
  * stayed flat needs the settle rung to rise above where it started, and by
  * more than noise (a one-unit blip on an idle row is not growth). On a row
- * that grew, the noise floor is at most its driven growth: +9,100 at settle
- * after +900 driven is a settle step on a million-object row too.
+ * whose driven rungs grew (a driven shape other than `flat`), the noise floor
+ * is at most that growth: +9,100 at settle after +900 driven is a settle step
+ * on a million-object row too. A driven `flat` row keeps the whole floor, so
+ * one unit of drift does not remove it.
  */
 function arrivesAtSettle(
   ys: readonly number[],
   settle: number | null | undefined,
+  driven: GrowthShape,
 ): boolean {
   if (settle == null || !Number.isFinite(settle)) return false;
   const first = ys[0];
@@ -270,7 +273,8 @@ function arrivesAtSettle(
   const total = settle - first;
   const drivenRise = lastY - first;
   const floor = SETTLE_NOISE_SHARE * scale;
-  const noise = drivenRise > 0 ? Math.min(floor, drivenRise) : floor;
+  const noise =
+    driven !== 'flat' && drivenRise > 0 ? Math.min(floor, drivenRise) : floor;
   return settleRise > noise && total > noise && settleRise >= 0.5 * total;
 }
 
@@ -320,7 +324,7 @@ export function growthShape(
       ? (settle - ys[0]) / grew
       : null;
   const drained = settleKept != null && settleKept <= SETTLE_DRAIN_THRESHOLD;
-  const lateAtSettle = arrivesAtSettle(ys, settle);
+  const lateAtSettle = arrivesAtSettle(ys, settle, shape);
   return {
     shape:
       drained && shape !== 'flat'

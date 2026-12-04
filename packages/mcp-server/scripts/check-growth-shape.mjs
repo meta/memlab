@@ -150,6 +150,21 @@ test('a one-unit settle blip on a flat or shrinking row is not a late step', () 
   assert.equal(growthShape([40, 30, 20, 10], {settle: 90}).shape, 'late-step');
 });
 
+test('drift on a large flat row keeps the whole settle noise floor', () => {
+  const r = growthShape([1_000_000, 1_000_000, 1_000_000, 1_000_001], {
+    settle: 1_000_003,
+  });
+  assert.equal(r.driven, 'flat');
+  assert.equal(r.shape, 'flat');
+  // A settle rise above the 5% floor on the same row still is a late step.
+  assert.equal(
+    growthShape([1_000_000, 1_000_000, 1_000_000, 1_000_001], {
+      settle: 1_100_000,
+    }).shape,
+    'late-step',
+  );
+});
+
 test('steady growth on a large population is linear, not flat', () => {
   const r = growthShape([1_000_000, 1_000_300, 1_000_600, 1_000_900], {
     settle: 1_000_900,
