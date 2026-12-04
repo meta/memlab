@@ -38,7 +38,11 @@ import {
   pathsHeader,
 } from '../utils.js';
 import {isCheckpointRef, resolveCheckpointRef} from '../checkpoints.js';
-import {isValueNamedStringClass, splitClassKey} from './sequence-analysis.js';
+import {
+  isValueNamedStringClass,
+  normalizeClassName,
+  splitClassKey,
+} from './sequence-analysis.js';
 import {
   churnObjects,
   classChurn,
@@ -58,7 +62,9 @@ function buildHistogram(snapshot: IHeapSnapshot): Map<string, ClassStats> {
   const map = new Map<string, ClassStats>();
   snapshot.nodes.forEach(node => {
     if (node.id <= 3) return;
-    const key = `${node.type}::${node.name}`;
+    // `system / Context / scope @620753`: the id differs per capture, so
+    // keyed raw, every scope read as a new class (0 → 25,849).
+    const key = `${node.type}::${normalizeClassName(node.name)}`;
     const entry = map.get(key);
     if (entry) {
       entry.count++;
