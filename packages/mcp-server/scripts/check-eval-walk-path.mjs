@@ -198,4 +198,16 @@ test('only a path walk is an edge-name lookup; a predicate walk is a raw walk', 
     'raw-walk',
   ]);
   assert.deepEqual(kinds("helpers.walk({names: ['a', 'b']})"), ['raw-walk']);
+  // A nested call in the first argument does not flip a path walk.
+  assert.deepEqual(
+    kinds("helpers.walk(nodes.find((n) => n.id === 5), 'a.b')"),
+    ['edge-name'],
+  );
+  assert.deepEqual(kinds("helpers.walk(helpers.byClass(name('X'))[0], 'a')"), [
+    'class',
+    'edge-name',
+  ]);
+  assert.deepEqual(kinds("helpers.walk(f(g(', ')), {collect: true})"), [
+    'raw-walk',
+  ]);
 });

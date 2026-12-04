@@ -233,15 +233,52 @@ export function linearFit(xs: number[], ys: number[]): LinearFit {
  * what it does. That is enough to catch the mismatch that matters, which is a
  * control written with a different helper family.
  */
-// `helpers.walk(<node or id>, <path>)`: a string, template or array path as
-// the second argument. Every other `helpers.walk(` call is the predicate walk
-// (`walk(preds, opts)`), whether `preds` is a literal, a variable or a call.
-const WALK_ARG = String.raw`(?:[^,(){}]|\([^()]*\))*`;
-const PATH_WALK = String.raw`\bhelpers\.walk\s*\(${WALK_ARG},\s*['"\`\[]`;
-const PATH_WALK_RE = new RegExp(PATH_WALK);
-const PREDICATE_WALK_RE = new RegExp(
-  String.raw`\bhelpers\.walk\s*\((?!${WALK_ARG},\s*['"\`\[])`,
-);
+const WALK_CALL = /\bhelpers\.walk\s*\(/g;
+const CLOSERS: Record<string, string> = {'(': ')', '[': ']', '{': '}'};
+
+/**
+ * Index of the `,` or `)` that ends the argument starting at `i`, at bracket
+ * depth 0 and outside strings; -1 when the code ends first.
+ */
+function argumentEnd(code: string, i: number): number {
+  const stack: string[] = [];
+  for (let j = i; j < code.length; j++) {
+    const c = code[j];
+    if (c === '"' || c === "'" || c === '`') {
+      let k = j + 1;
+      while (k < code.length && code[k] !== c) k += code[k] === '\\' ? 2 : 1;
+      j = k;
+    } else if (c in CLOSERS) {
+      stack.push(CLOSERS[c]);
+    } else if (stack.length === 0 && (c === ',' || c === ')')) {
+      return j;
+    } else if (c === stack[stack.length - 1]) {
+      stack.pop();
+    }
+  }
+  return -1;
+}
+
+/**
+ * The two `helpers.walk` forms the code calls. `helpers.walk(<node or id>,
+ * <path>)` has a string, template or array path as its second argument;
+ * every other call is the predicate walk (`walk(preds, opts)`), whether
+ * `preds` is a literal, a variable or a call, nested to any depth.
+ */
+export function walkForms(code: string): {path: boolean; predicate: boolean} {
+  const out = {path: false, predicate: false};
+  for (const m of code.matchAll(WALK_CALL)) {
+    const start = (m.index ?? 0) + m[0].length;
+    const end = argumentEnd(code, start);
+    const second = end >= 0 && code[end] === ',' ? code.slice(end + 1) : '';
+    if (/^\s*['"`[]/.test(second)) {
+      out.path = true;
+    } else {
+      out.predicate = true;
+    }
+  }
+  return out;
+}
 
 export const ACCESS_MECHANISMS: ReadonlyArray<{
   id: string;
@@ -253,8 +290,7 @@ export const ACCESS_MECHANISMS: ReadonlyArray<{
     label:
       'edge-name lookup (withProp / byEdgeName / edgeTarget / derefPath / walk(id, path))',
     pattern: new RegExp(
-      String.raw`\b(withProp|byEdgeName|edgeTarget|derefPath|findWithin|getProp)\s*\(|` +
-        PATH_WALK_RE.source,
+      String.raw`\b(withProp|byEdgeName|edgeTarget|derefPath|findWithin|getProp)\s*\(`,
     ),
   },
   {
@@ -302,8 +338,7 @@ export const ACCESS_MECHANISMS: ReadonlyArray<{
     id: 'raw-walk',
     label: 'raw graph walk (snapshot.nodes / .references)',
     pattern: new RegExp(
-      String.raw`\bsnapshot\s*\.\s*(nodes|edges)\b|\.references\b|` +
-        PREDICATE_WALK_RE.source,
+      String.raw`\bsnapshot\s*\.\s*(nodes|edges)\b|\.references\b`,
     ),
   },
 ];
@@ -311,6 +346,10 @@ export const ACCESS_MECHANISMS: ReadonlyArray<{
 export function accessMechanisms(code: string): Set<string> {
   const out = new Set<string>();
   for (const m of ACCESS_MECHANISMS) if (m.pattern.test(code)) out.add(m.id);
+  // A walk's form needs its first argument read whole, nested calls included.
+  const walk = walkForms(code);
+  if (walk.path) out.add('edge-name');
+  if (walk.predicate) out.add('raw-walk');
   return out;
 }
 
