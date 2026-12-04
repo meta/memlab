@@ -82,8 +82,8 @@ differ only in a number, such as a request counter), or `APPEND LOG`
 for an array of timestamped records of one shape. A memo keyed that way never
 hits twice for one key, so it grows until it is bounded or its keys are
 normalized. An append log is named apart: it needs a cap on its records, since
-its keys are only positions. Those rows are listed first among the ones that
-grew at every rung.
+its keys are only positions. Rows whose Shape is `linear` are listed first;
+the table prints each row's Shape and last-interval Δ.
 
 `memlab_growth_atlas({run_dir})` writes every growing cluster of a round to
 one file, `analysis/growth_atlas.md`, as a background job. It runs the same
@@ -401,9 +401,13 @@ memlab_eval_across({
 ```
 
 Each row shows the value at every rung, the change from first to last, the
-change per cycle (from run.json, or from a `_c<N>` in the rung file name) and
-whether every step moved the same way. A key that is missing from a rung
-counts as 0 there. Keyed by `helpers.stableKey(node)`, it shows which objects
+change per cycle (from run.json, or from a `_c<N>` in the rung file name), the
+last-interval Δ, the rate per cycle of each interval, and a Shape (see
+[How Growth Is Classified](reading-the-numbers.md#how-growth-is-classified)).
+With `include_settle: true` the settle rung is read as the end state rather
+than as another interval, so growth it gives back reads `drains-at-settle`.
+Only `linear` with a non-zero last-interval Δ that survives settle is a leak
+candidate. A key that is missing from a rung counts as 0 there. Keyed by `helpers.stableKey(node)`, it shows which objects
 grew, in one call.
 
 Both eval tools also take:

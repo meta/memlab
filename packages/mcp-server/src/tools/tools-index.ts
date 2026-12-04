@@ -738,7 +738,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_eval_across',
-        'The same eval program run against several snapshots at once — resident ones, or files and round rungs it loads one at a time — comparative questions without the switch-and-diff. `format: "table"` prints scalar results as one key × rung table with a Δ column; `compare: "growth"` ranks every key of a `{key: number}` result by its growth across the rungs (Δ, Δ/cycle, monotonic), e.g. per object with `helpers.stableKey`. `format: "json"` returns one `{rung: result}` object for results of any shape; `helpers.rung` / `helpers.isSettle` tell the code which rung it is on (`run_dir` + `include_settle` adds the settle rung).',
+        'The same eval program run against several snapshots at once — resident ones, or files and round rungs it loads one at a time — comparative questions without the switch-and-diff. `format: "table"` prints scalar results as one key × rung table with a Δ column; `compare: "growth"` ranks every key of a `{key: number}` result by its growth across the rungs (Δ, Δ/cycle, last-interval Δ, rate per interval and a Shape: only `linear` that survives settle is a leak candidate), e.g. per object with `helpers.stableKey`. `format: "json"` returns one `{rung: result}` object for results of any shape; `helpers.rung` / `helpers.isSettle` tell the code which rung it is on (`run_dir` + `include_settle` adds the settle rung).',
       ],
       [
         'memlab_auto_investigate',

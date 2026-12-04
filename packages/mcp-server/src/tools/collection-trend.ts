@@ -25,6 +25,14 @@ import {
 import {resolveRunOrPaths} from './ladder.js';
 import {segmentArg} from '../run-manifest.js';
 import {
+  growthShape,
+  type GrowthShapeResult,
+  isSettleLabel,
+  lastDeltaCell,
+  SHAPE_RULE,
+  shapeCell,
+} from '../ladder-shape.js';
+import {
   fileSizeRefusal,
   precheckFileSizes,
   resolveSnapshotPath,
@@ -249,17 +257,21 @@ export async function measureLadder(
   return {labels, perRung};
 }
 
-function trendOf(
+/** The shared ladder shape of one series, the settle rung read as its end state. */
+function shapeOf(
   series: number[],
-): 'up-every-rung' | 'grew-net' | 'flat-or-mixed' {
-  let up = true;
-  for (let i = 1; i < series.length; i++) {
-    if (series[i] <= series[i - 1]) up = false;
-  }
-  const net = series[series.length - 1] - series[0];
-  if (up && net > 0) return 'up-every-rung';
-  if (net > 0) return 'grew-net';
-  return 'flat-or-mixed';
+  settleAt: boolean[],
+  cycles: number[] | null,
+): GrowthShapeResult {
+  const driven = series.flatMap((_, i) => (settleAt[i] ? [] : [i]));
+  const settle = series.flatMap((_, i) => (settleAt[i] ? [i] : [])).at(-1);
+  return growthShape(
+    driven.map(i => series[i]),
+    {
+      cycles: cycles != null ? driven.map(i => cycles[i] ?? null) : null,
+      settle: settle != null ? series[settle] : null,
+    },
+  );
 }
 
 export function registerCollectionTrend(server: McpServer): void {
@@ -340,8 +352,16 @@ export function registerCollectionTrend(server: McpServer): void {
           ),
           'Δ total',
           ...(effectiveCycles ? ['Δ/cycle'] : []),
-          'Trend',
+          'Last-interval Δ',
+          'Shape',
         ];
+        const settleAt = labels.map(l => isSettleLabel(l));
+        const hasSettle = settleAt.some(Boolean);
+        const shapeCycles =
+          cyclesPerRung != null && cyclesPerRung.length === perRung.length
+            ? cyclesPerRung
+            : null;
+        const shapes = new Map<string, GrowthShapeResult>();
         const rows: string[][] = [];
         const notes: string[] = [];
         for (const loc of parsed) {
@@ -349,7 +369,8 @@ export function registerCollectionTrend(server: McpServer): void {
           const owners = perRung.map(m => m.get(loc.raw)?.owners ?? 0);
           const resolved = perRung.map(m => m.get(loc.raw)?.resolved ?? 0);
           const net = series[n - 1] - series[0];
-          const trend = trendOf(series);
+          const shape = shapeOf(series, settleAt, shapeCycles);
+          shapes.set(loc.raw, shape);
           rows.push([
             loc.raw,
             ...series.map(v => formatNumber(v)),
@@ -361,11 +382,8 @@ export function registerCollectionTrend(server: McpServer): void {
                   ),
                 ]
               : []),
-            trend === 'up-every-rung'
-              ? '↑ every rung'
-              : trend === 'grew-net'
-                ? '↑ net'
-                : 'flat/mixed',
+            lastDeltaCell(shape),
+            shapeCell(shape, hasSettle),
           ]);
 
           if (owners.every(o => o === 0)) {
@@ -400,6 +418,8 @@ export function registerCollectionTrend(server: McpServer): void {
         const lines: string[] = [
           `## Collection trend across ${n} rung(s)`,
           '',
+          SHAPE_RULE,
+          '',
           markdownTable(
             headers,
             rows,
@@ -422,15 +442,14 @@ export function registerCollectionTrend(server: McpServer): void {
           );
         }
         if (notes.length > 0) lines.push('', ...notes);
-        const growers = parsed.filter(loc => {
-          const series = perRung.map(m => m.get(loc.raw)?.entries ?? 0);
-          return trendOf(series) === 'up-every-rung';
-        });
+        const growers = parsed.filter(
+          loc => shapes.get(loc.raw)?.leakCandidate === true,
+        );
         lines.push(
           '',
           growers.length > 0
-            ? `**${formatNumber(growers.length)} collection(s) grew at EVERY rung** (${growers.map(g => `\`${g.raw}\``).join(', ')}) — monotonic growth under a repeated interaction is the signature of an unbounded collection. Confirm the entries are distinct (not one object re-added) with \`memlab_map_entries\`, then \`memlab_retainer_trace\` the owner.`
-            : '**No collection grew at every rung.** Net growth without monotonicity is usually a cache filling toward its cap; re-run with more rungs, or check `memlab_cache_analysis` for the cap.',
+            ? `**${formatNumber(growers.length)} collection(s) are \`linear\` leak candidates** (${growers.map(g => `\`${g.raw}\``).join(', ')}) — steady growth per cycle, still rising in the last interval${hasSettle ? ' and kept at settle' : '; no settle rung was read, so survival is unknown'}. Confirm the entries are distinct (not one object re-added) with \`memlab_map_entries\`, then \`memlab_retainer_trace\` the owner.`
+            : '**No collection is a `linear` leak candidate.** A step that then stays flat is a one-time fill; growth that slows is usually a cache filling toward its cap. Re-run with more rungs, or check `memlab_cache_analysis` for the cap.',
         );
         return toolResult(lines.join('\n'), pathsHeader(labels));
       } catch (err) {

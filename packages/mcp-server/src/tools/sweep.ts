@@ -12,6 +12,7 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {IHeapEdge, IHeapNode, IHeapSnapshot} from '@memlab/core';
 import fs from 'fs';
 import {z} from 'zod';
+import {growthShape, lastDeltaCell} from '../ladder-shape.js';
 import {ScanTimeoutError} from '../analysis-budget.js';
 import {
   getMetadataByHandle,
@@ -618,8 +619,9 @@ async function ladder(
       ids: [r.id],
       section: SEC.growth,
     });
+    const shape = growthShape(r.edges);
     growth.push(
-      `- @${r.id} ${clip(r.name, 30)} ${tick(r.holder)} edges ${r.edges.map(formatNumber).join('→')}, ` +
+      `- @${r.id} ${clip(r.name, 30)} ${tick(r.holder)} edges ${r.edges.map(formatNumber).join('→')} (shape \`${shape.shape}\`, last-interval Δ ${lastDeltaCell(shape)}), ` +
         `retained ${r.retained.map(formatBytes).join('→')} (+${formatBytes(delta)})` +
         `${r.chain != null ? `; chain ${r.chain}` : ''} → \`memlab_collection_trend\``,
     );
@@ -630,7 +632,7 @@ async function ladder(
     '',
     ...(growth.length > 0
       ? [
-          `**Same-id objects that grew at every rung** (${formatNumber(Math.min(rows.length, caps.growth))} of ${formatNumber(total)}) → \`memlab_collection_diff({include_objects:true})\``,
+          `**Same-id objects that grew at every rung** (${formatNumber(Math.min(rows.length, caps.growth))} of ${formatNumber(total)}) → \`memlab_collection_diff({include_objects:true})\`. Only shape \`linear\` with a non-zero last-interval Δ is a leak candidate; check it survives the settle rung.`,
           ...growth,
           '',
         ]

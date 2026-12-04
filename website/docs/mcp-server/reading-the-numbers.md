@@ -23,7 +23,34 @@ code, native and synthetic nodes). Ask for them by `node_type`.
 
 ## How Growth Is Classified
 
+Every ladder table (`memlab_eval_across` with `compare: "growth"`,
+`memlab_collection_diff`, `memlab_collection_trend`,
+`memlab_sequence_analysis`, `memlab_leak_report`, and the growth section of
+`memlab_sweep`) prints one **Shape** per row, computed the same way, beside
+the **last-interval Δ**:
+
+| Shape | Meaning |
+| --- | --- |
+| `linear` | Every interval grows, at a similar rate per cycle |
+| `step→flat` | All the growth is in the first interval, then nothing |
+| `late-step` | The growth is in one later interval |
+| `drains-at-settle` | The settle rung gives back at least 90% of the growth |
+| `transient` | Rose and fell back within the ladder, or shrank |
+| `flat` | No change |
+| `unknown` | Two readings, or growth that fits none of the above |
+
+Only `linear` with a non-zero last-interval Δ that survives the settle rung is
+a leak candidate. A step that stays flat for the rest of the ladder also
+"grew at every step" (it never fell), which is why that test is no longer
+printed. A ladder without a settle rung prints `linear (no settle)`: the rate
+is there, but whether it survives idle is unknown. `memlab_census_diff`
+compares two rungs only, so its rows have no shape.
+
 `memlab_leak_report` doesn't count every growing class as a leak:
+
+- **Not `linear`:** a class that grew at every step but whose Shape is
+  another one (a step then flat, a late step, or two rungs) reads `↑ every
+  step but <shape> — not a leak candidate`.
 
 - **`SATURATING`:** a class that grows at every rung, but by less each time
   (preloading, things loaded on first open). Once its last step adds under

@@ -382,6 +382,16 @@ export function registerCensusDiff(server: McpServer): void {
           lines.push('');
         }
 
+        if (anyMoved) {
+          // Two rungs cannot give the shared ladder Shape: a step that then
+          // stays flat and a steady leak have the same baseline → target Δ.
+          lines.push(
+            '_Shape: `unknown` — two rungs cannot tell a step that then stayed flat from a steady rate, so no row here is a leak candidate on its own. ' +
+              'For the Shape and the last-interval Δ of a moved row, count it at every rung with ' +
+              '`memlab_eval_across({compare: "growth", run_dir, include_settle: true})`; only `linear` with a non-zero last-interval Δ that survives settle is a candidate._',
+            '',
+          );
+        }
         lines.push(
           anyMoved
             ? '_A changed row is a population, not yet a leak. Trace a sample with `memlab_retainer_trace` and check ' +

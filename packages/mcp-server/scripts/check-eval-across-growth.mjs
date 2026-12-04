@@ -35,7 +35,7 @@ if (!fs.existsSync(built)) {
 const {growthInput, growthRows, rungCycles, perCycleText, rungWarnings} =
   await import(pathToFileURL(built).href);
 
-test('growthRows: largest |Δ| first, per cycle, monotonic, no key cap', () => {
+test('growthRows: largest |Δ| first, per cycle, shape, no key cap', () => {
   const rungs = [
     {a: 10, b: 5, c: 7},
     {a: 20, b: 4, c: 9, d: 1},
@@ -56,9 +56,12 @@ test('growthRows: largest |Δ| first, per cycle, monotonic, no key cap', () => {
   );
   const a = rows[0];
   assert.equal(a.perCycle, 0.3);
-  assert.equal(a.monotonic, true);
-  assert.equal(rows[1].monotonic, true); // falls every step
-  assert.equal(rows.find(r => r.key === 'c').monotonic, false);
+  // 10 → 20 → 40 over 0/50/100 cycles: every interval grows, rates 0.2/0.4.
+  assert.equal(a.shape.shape, 'linear');
+  assert.equal(a.shape.lastDelta, 20);
+  assert.deepEqual(a.shape.intervalRates, [0.2, 0.4]);
+  assert.equal(rows[1].shape.shape, 'transient'); // falls every step
+  assert.equal(rows.find(r => r.key === 'c').shape.leakCandidate, false);
   // A key missing from a rung counts as 0 there, and is shown as absent.
   assert.deepEqual(rows.find(r => r.key === 'd').values, [null, 1, 2]);
   const many = Object.fromEntries(
@@ -69,7 +72,7 @@ test('growthRows: largest |Δ| first, per cycle, monotonic, no key cap', () => {
   assert.equal(big.rows.length, 30);
   assert.equal(big.rows[0].key, 'k499');
   assert.equal(big.rows[0].perCycle, null);
-  assert.equal(big.rows[0].monotonic, null);
+  assert.equal(big.rows[0].shape.shape, 'unknown'); // two rungs
 });
 
 test('growthRows: an inherited name absent at a rung counts as 0, not NaN', () => {
@@ -82,6 +85,28 @@ test('growthRows: an inherited name absent at a rung counts as 0, not NaN', () =
   assert.deepEqual(c.values, [12, null]);
   assert.equal(c.delta, -12);
   assert.equal(rows[0].key, 'constructor');
+});
+
+test('growthRows: a step then flat is not a leak candidate; settle is the end state', () => {
+  const rungs = [{k: 327}, {k: 427}, {k: 427}, {k: 427}, {k: 427}];
+  const {rows} = growthRows(rungs, [0, 25, 50, 75, null], 30, [
+    false,
+    false,
+    false,
+    false,
+    true,
+  ]);
+  assert.equal(rows[0].shape.shape, 'step→flat');
+  assert.equal(rows[0].shape.lastDelta, 0);
+  assert.equal(rows[0].shape.leakCandidate, false);
+  const drained = growthRows(
+    [{k: 10}, {k: 20}, {k: 30}, {k: 11}],
+    [0, 10, 20, null],
+    30,
+    [false, false, false, true],
+  );
+  assert.equal(drained.rows[0].shape.shape, 'drains-at-settle');
+  assert.equal(drained.rows[0].shape.driven, 'linear');
 });
 
 test('growthInput: a number or {key: number}; anything else says why', () => {

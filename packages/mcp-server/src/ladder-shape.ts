@@ -146,3 +146,193 @@ export function shapeWithSettle(
   }
   return `DRAINS at settle (driven: ${shape})`;
 }
+
+/**
+ * The growth shape every ladder table prints, from one helper so the tools
+ * agree. "Monotonic" was true of a step that then went flat for the rest of
+ * the ladder (327 → 427 → 427 → 427 under an idle control), and a reader took
+ * the `yes` for a leak. The shape says which kind of growth it is, and only
+ * one kind is a leak candidate.
+ */
+export type GrowthShape =
+  | 'linear'
+  | 'step→flat'
+  | 'late-step'
+  | 'drains-at-settle'
+  | 'transient'
+  | 'flat'
+  | 'unknown';
+
+export interface GrowthShapeResult {
+  shape: GrowthShape;
+  /** For `drains-at-settle`: the shape of the driven rungs alone. */
+  driven: GrowthShape;
+  /** Δ over the last driven interval; null with fewer than two readings. */
+  lastDelta: number | null;
+  /** Δ per cycle of each driven interval (per interval when cycles are unknown). */
+  intervalRates: number[];
+  /** Whether `intervalRates` are per cycle. */
+  perCycle: boolean;
+  /** Share of the driven growth still there at settle; null without a settle reading or growth. */
+  settleKept: number | null;
+  /** `linear`, non-zero last-interval Δ, and not drained at settle. */
+  leakCandidate: boolean;
+}
+
+/** The rule printed above every table with a Shape column. */
+export const SHAPE_RULE =
+  '_Shape: only `linear` (every interval grows, at a similar rate per cycle) with a non-zero **last-interval Δ** that survives the settle rung is a leak candidate. `step→flat` (all growth in the first interval), `late-step`, `transient`, `drains-at-settle` and `flat` are not; `unknown` needs more rungs (two readings cannot tell a rate from a step)._';
+
+// An interval adding less than this share of an even split of the growth is
+// not growing.
+const QUIET_SHARE = 0.1;
+// Highest-to-lowest per-cycle rate a `linear` series may span.
+const LINEAR_RATE_SPAN = 4;
+
+function drivenShape(
+  ys: number[],
+  deltas: number[],
+  rates: number[],
+): GrowthShape {
+  const first = ys[0];
+  const last = ys[ys.length - 1];
+  const peak = Math.max(...ys);
+  const low = Math.min(...ys);
+  const scale = Math.max(Math.abs(first), Math.abs(peak), 1);
+  if (peak - low <= 1e-3 * scale) return 'flat';
+  const grew = last - first;
+  // Rose and gave back at least half of it, or ended below the start.
+  if (grew <= 0 || peak - last >= 0.5 * (peak - first)) return 'transient';
+  if (deltas.length < 2) return 'unknown';
+  const quiet = (QUIET_SHARE * grew) / deltas.length;
+  const growing = deltas.map(d => d > quiet);
+  if (growing.every(Boolean)) {
+    const pos = rates.filter(r => r > 0);
+    const span = Math.max(...pos) / Math.max(Math.min(...pos), 1e-12);
+    return span <= LINEAR_RATE_SPAN ? 'linear' : 'unknown';
+  }
+  const lastQuiet = Math.abs(deltas[deltas.length - 1]) <= quiet;
+  if (growing[0] && deltas[0] >= 0.8 * grew && lastQuiet) return 'step→flat';
+  const big = deltas.indexOf(Math.max(...deltas));
+  if (
+    big > 0 &&
+    deltas[big] >= 0.6 * grew &&
+    deltas.every((d, i) => i === big || Math.abs(d) <= quiet)
+  ) {
+    return 'late-step';
+  }
+  return 'unknown';
+}
+
+/**
+ * Shape of one row: its readings at the driven rungs (null = not read), the
+ * cycles at each (null or absent = use the rung position), and its settle
+ * reading when the ladder has one. A settle-less ladder gets the driven shape;
+ * a two-rung ladder that grew is `unknown`.
+ */
+export function growthShape(
+  driven: ReadonlyArray<number | null>,
+  opts: {
+    cycles?: ReadonlyArray<number | null> | null;
+    settle?: number | null;
+  } = {},
+): GrowthShapeResult {
+  const pts: Array<{x: number; y: number}> = [];
+  driven.forEach((y, i) => {
+    if (y != null && Number.isFinite(y)) {
+      pts.push({x: opts.cycles?.[i] ?? Number.NaN, y});
+    }
+  });
+  const perCycle = pts.length > 1 && pts.every(p => Number.isFinite(p.x));
+  if (!perCycle) pts.forEach((p, i) => (p.x = i));
+  const deltas = pts.slice(1).map((p, i) => p.y - pts[i].y);
+  const rates = pts
+    .slice(1)
+    .map((p, i) => (p.y - pts[i].y) / Math.max(p.x - pts[i].x, 1e-9));
+  const lastDelta = deltas.length > 0 ? deltas[deltas.length - 1] : null;
+  if (pts.length < 2) {
+    return {
+      shape: 'unknown',
+      driven: 'unknown',
+      lastDelta,
+      intervalRates: rates,
+      perCycle,
+      settleKept: null,
+      leakCandidate: false,
+    };
+  }
+  const ys = pts.map(p => p.y);
+  const shape = drivenShape(ys, deltas, rates);
+  const grew = ys[ys.length - 1] - ys[0];
+  const settle = opts.settle;
+  const settleKept =
+    settle != null && Number.isFinite(settle) && grew > 0
+      ? (settle - ys[0]) / grew
+      : null;
+  const drained = settleKept != null && settleKept <= SETTLE_DRAIN_THRESHOLD;
+  // Most of the growth arrived after the driving stopped: a step, and one
+  // no driven interval shows.
+  const lastY = ys[ys.length - 1];
+  const settleRise =
+    settle != null && Number.isFinite(settle) ? settle - lastY : 0;
+  const lateAtSettle =
+    settleRise > 0 &&
+    settleRise >= 0.5 * ((settle as number) - Math.min(ys[0], lastY));
+  return {
+    shape:
+      drained && shape !== 'flat'
+        ? 'drains-at-settle'
+        : lateAtSettle
+          ? 'late-step'
+          : shape,
+    driven: shape,
+    lastDelta,
+    intervalRates: rates,
+    perCycle,
+    settleKept,
+    leakCandidate:
+      shape === 'linear' &&
+      !lateAtSettle &&
+      lastDelta != null &&
+      lastDelta > 0 &&
+      !drained,
+  };
+}
+
+/** `linear`, `drains-at-settle (driven: step→flat)`, `linear (no settle)`. */
+export function shapeCell(r: GrowthShapeResult, hasSettle: boolean): string {
+  if (r.shape === 'drains-at-settle') {
+    return `drains-at-settle (driven: ${r.driven})`;
+  }
+  return r.shape === 'linear' && !hasSettle ? 'linear (no settle)' : r.shape;
+}
+
+function rateText(n: number): string {
+  const a = Math.abs(n);
+  const body =
+    a === 0
+      ? '0'
+      : a >= 100
+        ? Math.round(a).toLocaleString('en-US')
+        : a >= 0.01
+          ? a.toFixed(2).replace(/\.?0+$/, '')
+          : a.toPrecision(2);
+  return n > 0 ? `+${body}` : n < 0 ? `−${body}` : body;
+}
+
+/** Each driven interval's rate, `+3.03 · 0 · 0`. */
+export function intervalRatesCell(r: GrowthShapeResult): string {
+  return r.intervalRates.length === 0
+    ? '—'
+    : r.intervalRates.map(rateText).join(' · ');
+}
+
+/** The last driven interval's Δ, signed. */
+export function lastDeltaCell(r: GrowthShapeResult): string {
+  return r.lastDelta == null ? '—' : rateText(r.lastDelta);
+}
+
+/** A rung that is the idle + forced-GC capture after the driven ones. */
+export function isSettleLabel(label: string): boolean {
+  return /(^|[^a-z])settle([^a-z]|$)/i.test(label);
+}

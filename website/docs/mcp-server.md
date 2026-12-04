@@ -25,7 +25,10 @@ The assistant picks the tools, runs them, and explains what it finds.
 - **Is anything growing, and is it a leak?** Given a series of snapshots
   taken while an interaction repeats, which objects grow every time, whether
   the growth stops or keeps going, and whether it is still there once the app
-  has gone idle.
+  has gone idle. Every ladder table names the shape of each row's growth
+  (`linear`, `step→flat`, `drains-at-settle`, …) beside the change in the
+  last interval, and only steady growth that survives idle is a leak
+  candidate.
 - **Why is this object still in memory?** The chain of references that keeps
   it alive, and which reference to break. For a whole class, the paths of its
   newest instances, grouped, with how many follow each.

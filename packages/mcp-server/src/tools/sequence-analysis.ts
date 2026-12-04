@@ -57,6 +57,13 @@ import {
 } from '../artifact-classes.js';
 import {classifyNumericCapture, SMI_NUMBER_CLASS_KEY} from '../capture-mode.js';
 import {missingSnapshotMessage} from '../rung-select.js';
+import {
+  growthShape,
+  isSettleLabel,
+  lastDeltaCell,
+  SHAPE_RULE,
+  shapeCell,
+} from '../ladder-shape.js';
 
 interface ClassStats {
   count: number;
@@ -609,18 +616,45 @@ export function registerSequenceAnalysis(server: McpServer): void {
           'Δ count',
           ...(perCycle ? ['Δ/cycle'] : []),
           'Δ size',
+          'Last-interval Δ',
+          'Shape',
           'Verdict',
         ];
+        const settleAt = steps.map(st => isSettleLabel(st.label));
+        const hasSettle = settleAt.some(Boolean);
+        const drivenIdx = steps.flatMap((_, i) => (settleAt[i] ? [] : [i]));
+        const settleIdx = steps
+          .flatMap((_, i) => (settleAt[i] ? [i] : []))
+          .at(-1);
+        const shapeCycles =
+          inputs.cyclesPerRung != null &&
+          inputs.cyclesPerRung.length === steps.length
+            ? inputs.cyclesPerRung
+            : null;
         const rightCols = new Set<number>();
         for (let i = 2; i < headers.length - 1; i++) rightCols.add(i);
         const tableRows = top.map(r => {
           const {type, name} = r;
+          const shape = growthShape(
+            drivenIdx.map(i => r.counts[i]),
+            {
+              cycles:
+                shapeCycles != null
+                  ? drivenIdx.map(i => shapeCycles[i] ?? null)
+                  : null,
+              settle: settleIdx != null ? r.counts[settleIdx] : null,
+            },
+          );
+          // A leak candidate only when the shared shape says `linear`: a
+          // step that stays flat also grew "at every step" (it never fell).
           const verdict =
             r.artifact != null
               ? artifactLabel(r.artifact)
-              : r.trend === 'monotonic-up'
-                ? '↑ every step (LEAK candidate)'
-                : 'grew net (noisy)';
+              : r.trend === 'monotonic-up' && shape.leakCandidate
+                ? '↑ every step, linear (LEAK candidate)'
+                : r.trend === 'monotonic-up'
+                  ? `↑ every step but ${shape.shape} — not a leak candidate`
+                  : 'grew net (noisy)';
           return [
             name.length > 36 ? name.slice(0, 33) + '…' : name,
             type,
@@ -628,10 +662,17 @@ export function registerSequenceAnalysis(server: McpServer): void {
             `+${formatNumber(r.netCount)}`,
             ...(perCycle ? [(r.netCount / (cycles as number)).toFixed(2)] : []),
             `${r.netSize >= 0 ? '+' : ''}${formatBytes(r.netSize)}`,
+            lastDeltaCell(shape),
+            shapeCell(shape, hasSettle),
             verdict,
           ];
         });
-        lines.push(markdownTable(headers, tableRows, rightCols));
+        rightCols.delete(headers.indexOf('Shape'));
+        lines.push(
+          SHAPE_RULE,
+          '',
+          markdownTable(headers, tableRows, rightCols),
+        );
 
         // New-since-baseline classes (absent at step 1, present at step N).
         const newClasses: string[] = [];
@@ -748,7 +789,7 @@ export function registerSequenceAnalysis(server: McpServer): void {
         if (shouldEmitNote('seq:candidate-not-verdict')) {
           lines.push(
             '',
-            '_"↑ every step (LEAK candidate)" is the strong unbounded-growth signal — it is a candidate, not a verdict: confirm with `memlab_dev_artifacts` and a `memlab_retainer_trace` before calling it a leak; "grew net (noisy)" often reflects GC timing or navigation and warrants a closer look before treating as a leak. Between two captures of ONE isolate (one tab session, no reload), memlab_diff_snapshots matches objects by V8 id and lists the new ones still alive; across isolates ids do not match. To localize a specific growing collection, load the last snapshot and use `memlab_cache_analysis` / `memlab_event_listener_leaks` / `memlab_growth_signals`._',
+            '_"↑ every step, linear (LEAK candidate)" is the strong unbounded-growth signal — it is a candidate, not a verdict: confirm with `memlab_dev_artifacts` and a `memlab_retainer_trace` before calling it a leak; "grew net (noisy)" often reflects GC timing or navigation and warrants a closer look before treating as a leak. Between two captures of ONE isolate (one tab session, no reload), memlab_diff_snapshots matches objects by V8 id and lists the new ones still alive; across isolates ids do not match. To localize a specific growing collection, load the last snapshot and use `memlab_cache_analysis` / `memlab_event_listener_leaks` / `memlab_growth_signals`._',
           );
         } else {
           lines.push(

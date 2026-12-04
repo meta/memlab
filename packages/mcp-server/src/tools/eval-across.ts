@@ -32,6 +32,15 @@ import {
   runEval,
 } from './eval.js';
 import {loadRunManifest} from '../run-manifest.js';
+import {
+  growthShape,
+  type GrowthShapeResult,
+  intervalRatesCell,
+  isSettleLabel,
+  lastDeltaCell,
+  SHAPE_RULE,
+  shapeCell,
+} from '../ladder-shape.js';
 import path from 'path';
 import {startJob} from './jobs.js';
 import {runWithReadScope} from '../read-scope.js';
@@ -208,8 +217,8 @@ export interface GrowthRow {
   last: number;
   delta: number;
   perCycle: number | null;
-  /** True/false with 3+ rungs: every step moved the same way as `delta`. */
-  monotonic: boolean | null;
+  /** Growth shape of the driven rungs, read against the settle rung. */
+  shape: GrowthShapeResult;
 }
 
 /**
@@ -221,7 +230,14 @@ export function growthRows(
   rungs: ReadonlyArray<Record<string, number>>,
   cycles: ReadonlyArray<number | null>,
   limit: number,
+  // Which rungs are settle rungs: left out of the shape's driven series and
+  // read as its settle value (the last one).
+  settleAt: ReadonlyArray<boolean> = [],
 ): {rows: GrowthRow[]; total: number; grew: number; shrank: number} {
+  const drivenIdx = rungs.flatMap((_, i) => (settleAt[i] === true ? [] : [i]));
+  const settleIdx = rungs.flatMap((_, i) => (settleAt[i] === true ? [i] : []));
+  const lastSettle =
+    settleIdx.length > 0 ? settleIdx[settleIdx.length - 1] : null;
   const keys = new Set(rungs.flatMap(r => Object.keys(r)));
   const span =
     rungs.length > 1 &&
@@ -239,7 +255,6 @@ export function growthRows(
     const first = ys[0];
     const last = ys[ys.length - 1];
     const delta = last - first;
-    const steps = ys.slice(1).map((y, i) => y - ys[i]);
     return {
       key,
       values,
@@ -247,14 +262,13 @@ export function growthRows(
       last,
       delta,
       perCycle: span != null ? delta / span : null,
-      monotonic:
-        ys.length < 3
-          ? null
-          : delta > 0
-            ? steps.every(s => s >= 0)
-            : delta < 0
-              ? steps.every(s => s <= 0)
-              : steps.every(s => s === 0),
+      shape: growthShape(
+        drivenIdx.map(i => ys[i]),
+        {
+          cycles: drivenIdx.map(i => cycles[i] ?? null),
+          settle: lastSettle != null ? ys[lastSettle] : null,
+        },
+      ),
     };
   });
   return {
@@ -276,19 +290,34 @@ export function perCycleText(n: number): string {
   return `${n >= 0 ? '+' : '−'}${a === 0 || a >= 0.01 ? a.toFixed(2) : a.toPrecision(2)}`;
 }
 
-function growthTable(rows: GrowthRow[], labels: string[]): string {
+function growthTable(
+  rows: GrowthRow[],
+  labels: string[],
+  hasSettle: boolean,
+): string {
   const signed = (n: number) =>
     `${n >= 0 ? '+' : '−'}${formatNumber(Math.abs(n))}`;
+  const perCycle = rows.some(r => r.shape.perCycle);
   return markdownTable(
-    ['Key', `Per rung (${labels.join(' → ')})`, 'Δ', 'Δ/cycle', 'Monotonic'],
+    [
+      'Key',
+      `Per rung (${labels.join(' → ')})`,
+      'Δ',
+      'Δ/cycle',
+      'Last-interval Δ',
+      perCycle ? 'Rate/cycle per interval' : 'Δ per interval',
+      'Shape',
+    ],
     rows.map(r => [
       `\`${r.key.replace(/\|/g, '\\|').replace(/`/g, "'")}\``,
       r.values.map(v => (v == null ? '—' : formatNumber(v))).join(' → '),
       signed(r.delta),
       r.perCycle == null ? '—' : perCycleText(r.perCycle),
-      r.monotonic == null ? '—' : r.monotonic ? 'yes' : 'no',
+      lastDeltaCell(r.shape),
+      intervalRatesCell(r.shape),
+      shapeCell(r.shape, hasSettle),
     ]),
-    new Set([2, 3]),
+    new Set([2, 3, 4]),
   );
 }
 
@@ -401,7 +430,7 @@ export function registerEvalAcross(server: McpServer): void {
         .enum(['growth'])
         .optional()
         .describe(
-          '"growth": each rung\'s `result` is `{key: number}` (or a number), and the call returns ONE table of per-key growth across the rungs: the value per rung, Δ first → last, Δ/cycle (cycles from run.json or a `_c<N>` rung name) and whether every step moved the same way, largest |Δ| first, up to `limit` rows (no cap on keys). A key missing from a rung counts as 0. With `helpers.stableKey(node)` keys this is per-object growth in one call. Replaces the per-rung sections and `format`.',
+          '"growth": each rung\'s `result` is `{key: number}` (or a number), and the call returns ONE table of per-key growth across the rungs: the value per rung, Δ first → last, Δ/cycle (cycles from run.json or a `_c<N>` rung name), the last-interval Δ, the rate per cycle of each interval and a Shape (`linear`, `step→flat`, `late-step`, `drains-at-settle`, `transient`, `flat`, `unknown`; a settle rung is read as the end state, not an interval), largest |Δ| first, up to `limit` rows (no cap on keys). A key missing from a rung counts as 0. With `helpers.stableKey(node)` keys this is per-object growth in one call. Replaces the per-rung sections and `format`.',
         ),
       limit: z
         .number()
@@ -842,6 +871,13 @@ function growthReport(
       `- Not ranked, not a number at a rung: ${listed.map(([k, at]) => `\`${k}\` (${at})`).join(', ')}${nonNumeric.size > listed.length ? `, and ${nonNumeric.size - listed.length} more` : ''}.`,
     );
   }
+  // A settle rung by its rung selector or file name: the idle + GC capture.
+  const settleAt = used.map(i => {
+    const t = targets[i];
+    return (
+      isSettleLabel(labelOf(t)) || isSettleLabel(path.basename(t.path ?? ''))
+    );
+  });
   const {rows, total, grew, shrank} = growthRows(
     used.map(i => {
       const values = {
@@ -852,7 +888,10 @@ function growthReport(
     }),
     used.map(i => cyclesAll[i] ?? null),
     opts.limit,
+    settleAt,
   );
+  const hasSettle = settleAt.some(Boolean);
+  const candidates = rows.filter(r => r.shape.leakCandidate).length;
   return [
     ...head,
     `${formatNumber(total)} key(s): ${formatNumber(grew)} grew, ${formatNumber(shrank)} shrank, ${formatNumber(total - grew - shrank)} unchanged between ${labelOf(targets[used[0]])} and ${labelOf(targets[used[used.length - 1]])}` +
@@ -861,9 +900,16 @@ function growthReport(
         : '.') +
       ' A key missing from a rung counts as 0.',
     '',
+    SHAPE_RULE,
+    `${formatNumber(candidates)} of the ${formatNumber(rows.length)} shown ${candidates === 1 ? 'is' : 'are'} \`linear\` leak candidate(s).` +
+      (hasSettle
+        ? ' The settle rung is read as the end state, not as another interval.'
+        : ' No settle rung was read, so survival is unknown: add `include_settle: true` with `run_dir`.'),
+    '',
     growthTable(
       rows,
       used.map(i => labelOf(targets[i]).replace(/\.heapsnapshot$/, '')),
+      hasSettle,
     ),
     ...tail,
   ].join('\n');

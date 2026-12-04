@@ -53,7 +53,13 @@ import {
   toolResult,
 } from '../utils.js';
 import {artifactLabel} from '../artifact-classes.js';
-import {ladderShape} from '../ladder-shape.js';
+import {
+  growthShape,
+  ladderShape,
+  lastDeltaCell,
+  SHAPE_RULE,
+  shapeCell,
+} from '../ladder-shape.js';
 import {linearFit} from './ladder-probe.js';
 import {
   buildHistogram,
@@ -1468,15 +1474,20 @@ export function registerLeakReport(server: McpServer): void {
           ...(showSettled ? ['Settled'] : []),
           ...(showDevModule ? ['Dev module'] : []),
           ...(showIdleFloor ? ['Above idle floor?'] : []),
+          'Last-interval Δ',
+          'Shape',
           'Top retainer (newest instances)',
           'Verdict hint',
         ];
         const rightCols = new Set<number>();
-        for (let i = 2; i < headers.length - 2; i++) rightCols.add(i);
+        for (let i = 2; i < headers.length - 3; i++) rightCols.add(i);
 
         let leakCandidates = 0;
         let saturatingClasses = 0;
         let oneTimeClasses = 0;
+        // Grew at every step but not at a steady rate (a step then flat, a
+        // late step): the shared ladder shape says it is not a rate.
+        let notLinearClasses = 0;
         let devOnlyClasses = 0;
         let drainedClasses = 0;
         let heldClasses = 0;
@@ -1510,6 +1521,10 @@ export function registerLeakReport(server: McpServer): void {
           if (isDevOnly) devOnlyClasses++;
 
           const settle = settleVerdict(r);
+          const shape = growthShape(r.counts, {
+            cycles: ladderAxis,
+            settle: settle != null ? settle.idle : null,
+          });
           // At least 80% NON-PRODUCTION — dev-only and flag-gated together.
           //
           // Counting only `devModule` let a class that is 8/8 GATED fall
@@ -1673,6 +1688,12 @@ export function registerLeakReport(server: McpServer): void {
             saturatingClasses++;
             kind = 'saturating';
             verdict = `↑ every step but SATURATING — last step at ${lastStepShare(r.counts, ladderAxis)}% of the first; extend the ladder before filing`;
+          } else if (r.trend === 'monotonic-up' && !shape.leakCandidate) {
+            // Never fell is not a rate: 327 → 427 → 427 → 427 never fell
+            // either. Only the shared `linear` shape is a candidate.
+            notLinearClasses++;
+            kind = 'not_linear';
+            verdict = `↑ every step but ${shape.shape} (last-interval Δ ${lastDeltaCell(shape)}) — not a leak candidate`;
           } else if (r.trend === 'monotonic-up') {
             // "LEAK candidate" is the line that gets quoted out of this
             // table, so it must not appear when the evidence that would
@@ -1709,6 +1730,8 @@ export function registerLeakReport(server: McpServer): void {
             net_count: r.netCount,
             per_cycle: perCycle ? r.netCount / (cycles as number) : null,
             net_size: r.netSize,
+            shape: shape.shape,
+            last_interval_delta: shape.lastDelta,
             verdict: kind,
             settled:
               settle == null
@@ -1799,6 +1822,8 @@ export function registerLeakReport(server: McpServer): void {
                     : `${excess >= 0 ? '+' : ''}${excess.toFixed(2)}/cyc (idle +${(idleRate?.get(r.key) ?? 0).toFixed(2)})`,
                 ]
               : []),
+            lastDeltaCell(shape),
+            shapeCell(shape, settle != null),
             (() => {
               const g = growthRetainer(ev);
               if (g.populationLabel != null) {
@@ -2123,7 +2148,12 @@ export function registerLeakReport(server: McpServer): void {
             (oneTimeClasses > 0
               ? `; ${formatNumber(oneTimeClasses)} ONE-TIME (at least 80% of the growth in a single step, and the other steps together under \`min_growth_count\`)`
               : '') +
+            (notLinearClasses > 0
+              ? `; ${formatNumber(notLinearClasses)} grew every step but their Shape is not \`linear\` (a step then flat, a late step, or too few rungs to tell)`
+              : '') +
             '.',
+          '',
+          SHAPE_RULE,
         );
 
         if (!showDevOnly) {

@@ -30,6 +30,14 @@ import {moduleOfScope} from '../module-registry.js';
 import {resolveRunOrPaths} from './ladder.js';
 import {segmentEachArg} from '../run-manifest.js';
 import {
+  growthShape,
+  type GrowthShapeResult,
+  isSettleLabel,
+  lastDeltaCell,
+  SHAPE_RULE,
+  shapeCell,
+} from '../ladder-shape.js';
+import {
   fileSizeRefusal,
   precheckFileSizes,
   resolveSnapshotPath,
@@ -337,6 +345,8 @@ interface Row {
   delta: number;
   bytesDelta: number;
   monotonic: boolean;
+  /** Growth shape of the entry series, read against a settle rung. */
+  shape: GrowthShapeResult;
   moduleLabel: string | null;
   locator: string;
   // Module-scope, grew at every rung, never shrank: an unbounded module cache.
@@ -476,7 +486,15 @@ function buildRows(
   perRung: Map<string, CollectionStat>[],
   minGrowth: number,
   rankBy: 'bytes' | 'entries',
+  shapeOpts: {cycles: Array<number | null> | null; settleAt: boolean[]},
 ): Row[] {
+  const driven = perRung.flatMap((_, i) =>
+    shapeOpts.settleAt[i] === true ? [] : [i],
+  );
+  const settleIdx = perRung.flatMap((_, i) =>
+    shapeOpts.settleAt[i] === true ? [i] : [],
+  );
+  const lastSettle = settleIdx.length > 0 ? settleIdx.at(-1) : undefined;
   const sigs = new Set<string>();
   for (const m of perRung) for (const k of m.keys()) sigs.add(k);
   const rows: Row[] = [];
@@ -516,12 +534,25 @@ function buildRows(
       // can turn a growing collection's bytes negative.
       bytesDelta: Math.round(bytesPerEntryAtLast(perRung, sig) * delta),
       monotonic,
+      shape: growthShape(
+        driven.map(i => series[i]),
+        {
+          cycles:
+            shapeOpts.cycles != null
+              ? driven.map(i => shapeOpts.cycles?.[i] ?? null)
+              : null,
+          settle: lastSettle != null ? series[lastSettle] : null,
+        },
+      ),
       moduleLabel,
       locator,
       moduleCache,
     });
   }
   rows.sort((a, b) => {
+    if (a.shape.leakCandidate !== b.shape.leakCandidate) {
+      return a.shape.leakCandidate ? -1 : 1;
+    }
     if (a.monotonic !== b.monotonic) return a.monotonic ? -1 : 1;
     return rankBy === 'bytes' ? b.bytesDelta - a.bytesDelta : b.delta - a.delta;
   });
@@ -738,7 +769,15 @@ export function registerCollectionDiff(server: McpServer): void {
         }
 
         reconcileModuleKeys(perRung);
-        let rows = buildRows(perRung, min_growth, rank_by);
+        const settleAt = labels.map(l => isSettleLabel(l));
+        let rows = buildRows(perRung, min_growth, rank_by, {
+          cycles:
+            cyclesPerRung != null && cyclesPerRung.length === perRung.length
+              ? cyclesPerRung
+              : null,
+          settleAt,
+        });
+        const hasSettle = settleAt.some(Boolean);
         if (monotonic_only) rows = rows.filter(r => r.monotonic);
         const shown = rows.slice(0, limit);
         if (key_profile && lastSnapshot != null) {
@@ -757,7 +796,7 @@ export function registerCollectionDiff(server: McpServer): void {
             label: r.moduleLabel ?? r.sig,
             bytes: r.bytesDelta,
             kind: 'growing',
-            why: `entries ${r.series.map(v => formatNumber(v)).join('→')}${r.monotonic ? ', up every rung' : ''}`,
+            why: `entries ${r.series.map(v => formatNumber(v)).join('→')}, shape ${r.shape.shape}`,
             source: 'collection_diff',
             check: `memlab_collection_trend({locators:["${r.locator}"]})`,
           });
@@ -789,11 +828,14 @@ export function registerCollectionDiff(server: McpServer): void {
           'Instances',
           'Largest',
           ...(showKeys ? ['Keys'] : []),
+          'Last-interval Δ',
+          'Shape',
           'Trend',
         ];
         const right = new Set<number>();
         for (let i = 2; i < headers.length - 1; i++) right.add(i);
-        if (showKeys) right.delete(headers.length - 2);
+        right.delete(headers.indexOf('Keys'));
+        right.delete(headers.indexOf('Shape'));
         const clip = (t: string) => (t.length > 52 ? t.slice(0, 49) + '…' : t);
         const table = shown.map(r => [
           r.moduleLabel != null
@@ -810,13 +852,15 @@ export function registerCollectionDiff(server: McpServer): void {
           `${formatNumber(r.instances[0])} → ${formatNumber(r.instances[r.instances.length - 1])}`,
           formatNumber(r.maxEntries),
           ...(showKeys ? [r.keys ?? '—'] : []),
+          lastDeltaCell(r.shape),
+          shapeCell(r.shape, hasSettle),
           r.moduleCache
             ? '⚠ module cache, ↑ every rung'
             : r.monotonic
               ? '↑ every rung'
               : 'grew net',
         ]);
-        lines.push(markdownTable(headers, table, right));
+        lines.push(SHAPE_RULE, '', markdownTable(headers, table, right));
 
         // From every row, not just the shown ones: a small cache can rank
         // below `limit`, and this is the line that would name it.
@@ -834,10 +878,17 @@ export function registerCollectionDiff(server: McpServer): void {
           );
         }
         lines.push(...keyAdviceLines(shown));
-        const mono = shown.filter(r => r.monotonic);
+        const mono = shown.filter(r => r.shape.leakCandidate);
+        const byShape = new Map<string, number>();
+        for (const r of shown) {
+          byShape.set(r.shape.shape, (byShape.get(r.shape.shape) ?? 0) + 1);
+        }
         lines.push(
           '',
-          `**${formatNumber(mono.length)} of ${formatNumber(shown.length)} shown grew at EVERY rung** — monotonic growth under a repeated interaction is the signature of an unbounded collection.` +
+          `**${formatNumber(mono.length)} of ${formatNumber(shown.length)} shown are \`linear\` leak candidates** (${[...byShape].map(([k, n]) => `${k} ${formatNumber(n)}`).join(', ')}) — growth at a steady rate per cycle that is still rising in the last interval is the signature of an unbounded collection; a step that then stays flat is a one-time fill.` +
+            (hasSettle
+              ? ''
+              : ' No settle rung in this ladder, so survival is unknown: add the settle rung to `paths`.') +
             (rows.length > shown.length
               ? ` ${formatNumber(rows.length - shown.length)} more above the growth floor were not shown (raise \`limit\`).`
               : ''),
