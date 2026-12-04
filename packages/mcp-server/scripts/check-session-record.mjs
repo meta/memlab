@@ -554,6 +554,17 @@ test('code_head hashes host names, regexps, search terms and nested template tex
   assert.equal(head('const t = `Foo`;'), 'const t = `Foo`;');
 });
 
+test('an optional search call hashes its search term', () => {
+  const head = code => evalCodeFields(code).code_head;
+  const opt = head(
+    "result = [s.includes?.('diabetes'), t?.startsWith?.('clinic'), helpers.byClass?.('Foo')]",
+  );
+  assert.doesNotMatch(opt, /diabetes|clinic/);
+  assert.match(opt, /s\.includes\?\.\(\(string [0-9a-f]{12}\)\)/);
+  assert.match(opt, /t\?\.startsWith\?\.\(\(string [0-9a-f]{12}\)\)/);
+  assert.match(opt, /helpers\.byClass\?\.\('Foo'\)\]$/);
+});
+
 test('normalizeEvalCode reads regular expression literals whole', () => {
   const hash = code => evalCodeFields(code).code_hash;
   assert.notEqual(

@@ -287,15 +287,20 @@ const SEARCH_CALLS = new Set([
 
 /**
  * Whether a string literal after these tokens is a search term: the first
- * argument of a string-search call, or a `prefix:` option value.
+ * argument of a string-search call (`s.includes(`, or optional
+ * `s.includes?.(`), or a `prefix:` option value.
  */
 function isSearchArgument(before: Token[]): boolean {
-  const [a, b] = [before[before.length - 2], before[before.length - 1]];
-  if (a?.kind !== 'word' || b?.kind !== 'punct') return false;
-  return (
-    (b.text === '(' && SEARCH_CALLS.has(a.text)) ||
-    (b.text === ':' && a.text === 'prefix')
-  );
+  const n = before.length;
+  const b = before[n - 1];
+  if (b?.kind !== 'punct') return false;
+  if (b.text === ':') {
+    return before[n - 2]?.kind === 'word' && before[n - 2].text === 'prefix';
+  }
+  if (b.text !== '(') return false;
+  const optional = before[n - 2]?.text === '.' && before[n - 3]?.text === '?';
+  const callee = before[optional ? n - 4 : n - 2];
+  return callee?.kind === 'word' && SEARCH_CALLS.has(callee.text);
 }
 
 const hashed = (t: Token): string =>
