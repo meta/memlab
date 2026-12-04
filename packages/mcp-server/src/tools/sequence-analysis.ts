@@ -45,8 +45,11 @@ import {
   classMapOf,
   ensureSidecar,
   normalizeClassName,
+  NUMBER_VALUE_CLASS,
+  NumberValueStrings,
   readSidecarAsync,
 } from '../snapshot-index.js';
+import {isNumberNode} from '../numeric-values.js';
 import {prewarmSidecars} from '../sidecar-prewarm.js';
 import {resetEmittedNotes, shouldEmitNote} from '../heap-state.js';
 import {
@@ -119,10 +122,14 @@ export function buildHistogram(snapshot: IHeapSnapshot): {
   const hist = new Map<string, ClassStats>();
   let nodeCount = 0;
   let totalSize = 0;
+  const numberValues = new NumberValueStrings();
   snapshot.nodes.forEach(node => {
     nodeCount++;
     totalSize += node.self_size;
     if (node.id <= 3) return;
+    if (isNumberNode(node)) {
+      for (const e of node.references) numberValues.edge(node, e);
+    }
     const key = `${node.type}::${normalizeClassName(node.name)}`;
     const e = hist.get(key);
     if (e) {
@@ -131,6 +138,19 @@ export function buildHistogram(snapshot: IHeapSnapshot): {
     } else {
       hist.set(key, {count: 1, selfSize: node.self_size});
     }
+  });
+  numberValues.fold((key, count, size) => {
+    const from = hist.get(key);
+    if (from == null) return;
+    const n = Math.min(count, from.count);
+    const bytes = Math.min(size, from.selfSize);
+    from.count -= n;
+    from.selfSize -= bytes;
+    if (from.count <= 0) hist.delete(key);
+    const to = hist.get(NUMBER_VALUE_CLASS) ?? {count: 0, selfSize: 0};
+    to.count += n;
+    to.selfSize += bytes;
+    hist.set(NUMBER_VALUE_CLASS, to);
   });
   return {hist, nodeCount, totalSize};
 }

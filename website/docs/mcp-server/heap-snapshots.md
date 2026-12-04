@@ -70,6 +70,10 @@ counter and a timer's delay are numbers, so without them the server can tell
 neither a bounded collection from a leak nor how long a cleanup timer waits.
 `memlab_bound_evidence` then answers `numbers not captured`, and
 `helpers.value(id)` in `memlab_eval` and `memlab_get_value` return no value.
+In such a capture each number points at a string holding its text; class
+censuses (the class rows of `memlab_verdict_table`, the sidecar index and
+the class histograms) count those strings as one class, `(number value)`,
+not one class per value such as `0` or `0.025000005960464478`.
 
 ## From memlab
 

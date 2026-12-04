@@ -37,6 +37,7 @@ import fs from 'fs';
 import crypto from 'crypto';
 import {promisify} from 'util';
 import zlib from 'zlib';
+import {isNumberNode} from './numeric-values.js';
 
 const gzipAsync = promisify(zlib.gzip);
 const gunzipAsync = promisify(zlib.gunzip);
@@ -46,7 +47,8 @@ const gunzipAsync = promisify(zlib.gunzip);
  * rebuilt rather than misread — silently reading an old layout is the failure
  * mode a cache has that a recomputation does not.
  */
-const INDEX_VERSION = 2;
+// 3: strings that are a number node's captured `value` are one class.
+const INDEX_VERSION = 3;
 
 /** Every numeric array index collapses to this one key. */
 const INDEX_EDGE_NAME = '[i]';
@@ -502,6 +504,40 @@ export function normalizeClassName(name: string): string {
   return name.replace(/ @\d+$/, ' @…');
 }
 
+/**
+ * The class a string counts as when a number node points at it through its
+ * `value` edge. A capture with numeric values gives every number node such
+ * a string holding its text, so a class census keyed by name grew rows
+ * `0`, `0.025000005960464478`, … that are one population: number values.
+ */
+export const NUMBER_VALUE_CLASS = 'string::(number value)';
+
+/** Number-value strings seen in one pass, folded into NUMBER_VALUE_CLASS. */
+export class NumberValueStrings {
+  private readonly seen = new Map<number, {name: string; size: number}>();
+
+  /** Call for each edge of a number node. */
+  edge(from: IHeapNode, e: {name_or_index: unknown; toNode: IHeapNode}): void {
+    if (e.name_or_index !== 'value' || !isNumberNode(from)) return;
+    const t = e.toNode;
+    if (t.type === 'string')
+      this.seen.set(t.id, {name: t.name, size: t.self_size});
+  }
+
+  /** Move each seen string from its own class to NUMBER_VALUE_CLASS. */
+  fold(move: (key: string, count: number, size: number) => void): void {
+    const byKey = new Map<string, {count: number; size: number}>();
+    for (const {name, size} of this.seen.values()) {
+      const key = `string::${normalizeClassName(name)}`;
+      const k = byKey.get(key) ?? {count: 0, size: 0};
+      k.count++;
+      k.size += size;
+      byKey.set(key, k);
+    }
+    for (const [key, {count, size}] of byKey) move(key, count, size);
+  }
+}
+
 export function buildSnapshotIndex(
   snapshot: IHeapSnapshot,
   snapshotPath: string,
@@ -521,6 +557,7 @@ export function buildSnapshotIndex(
   let nodeCount = 0;
   let totalSelfSize = 0;
 
+  const numberValues = new NumberValueStrings();
   snapshot.nodes.forEach((node: IHeapNode) => {
     nodeCount++;
     totalSelfSize += node.self_size;
@@ -539,6 +576,7 @@ export function buildSnapshotIndex(
     const seenHere = new Set<string>();
     try {
       for (const e of node.references) {
+        numberValues.edge(node, e);
         const raw = String(e.name_or_index);
         if (node.type === 'object' && e.type === 'property') {
           if (raw !== '__proto__') props.push(raw);
@@ -581,6 +619,8 @@ export function buildSnapshotIndex(
     }
   });
 
+  numberValues.fold((key, count, size) => moveClass(classes, key, count, size));
+
   let stat: fs.Stats | null = null;
   try {
     stat = fs.existsSync(snapshotPath)
@@ -604,6 +644,25 @@ export function buildSnapshotIndex(
     detachedCount,
     unreadableNodes,
   };
+}
+
+function moveClass(
+  classes: Record<string, [number, number]>,
+  key: string,
+  count: number,
+  size: number,
+): void {
+  const from = classes[key];
+  if (from == null) return;
+  const n = Math.min(count, from[0]);
+  const bytes = Math.min(size, from[1]);
+  from[0] -= n;
+  from[1] -= bytes;
+  if (from[0] <= 0) delete classes[key];
+  const to = classes[NUMBER_VALUE_CLASS] ?? [0, 0];
+  to[0] += n;
+  to[1] += bytes;
+  classes[NUMBER_VALUE_CLASS] = to;
 }
 
 function countShape(
