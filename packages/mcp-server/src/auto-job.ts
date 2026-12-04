@@ -74,7 +74,7 @@ export function backgroundParam() {
     .boolean()
     .optional()
     .describe(
-      'Default: run as a background job when the rungs left to parse predict more than 90 s, and return a job id at once (collect with `memlab_job_status({job_id, wait_ms: 90000})`). `false` always runs in the foreground; `true` always starts a job.',
+      'Default: run as a background job when the rungs left to parse predict more than 90 s, and return a job id at once (collect with `memlab_job_status({job_id, wait_s: 90})`). `false` always runs in the foreground; `true` always starts a job.',
     );
 }
 
@@ -236,7 +236,7 @@ export function autoJobReply(
           : ' (`background: true`).'
         : `: ${est.toParse} rung(s) to parse${est.cached > 0 ? `, ${est.cached} cached${est.scanMs > 0 ? ` (~${Math.max(1, Math.round(est.scanMs / 1000))} s to scan)` : ''}` : ''}, predicted ~${eta} s, over the ${Math.round(autoJobThresholdMs() / 1000)} s foreground budget.`),
     '',
-    `Collect it with \`memlab_job_status({job_id: "${jobId}", wait_ms: 90000})\`, which also shows the progress notes the job has written so far. Pass \`background: false\` to run in the foreground instead.`,
+    `Collect it with \`memlab_job_status({job_id: "${jobId}", wait_s: 90})\`, which returns as soon as it finishes (while it runs, one \`{state, pct, eta_s}\` line). Pass \`background: false\` to run in the foreground instead.`,
     '',
     "_The job runs in this server's process: while it parses or scans, every other call to this server waits, including ones that read no snapshot; a call that waited says so._",
   ].join('\n');
@@ -252,6 +252,6 @@ export function attachedJobReply(
   return [
     `\`${name}\` with these arguments is already running as background job \`${jobId}\` (started ${ago} s ago); no second job was started.`,
     '',
-    `Collect it with \`memlab_job_status({job_id: "${jobId}", wait_ms: 90000})\`.`,
+    `Collect it with \`memlab_job_status({job_id: "${jobId}", wait_s: 90})\`.`,
   ].join('\n');
 }

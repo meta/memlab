@@ -294,7 +294,7 @@ export function translateAliases(
  * that encodes meaning, such as a fraction's `max(1)`, is not one of them.
  */
 const BUDGET_PARAM =
-  /^(wait_ms|limit|top|page_size|context_lines|around)$|^(max|top)_/;
+  /^(wait_ms|wait_s|limit|top|page_size|context_lines|around)$|^(max|top)_/;
 
 /** The inclusive `.max()` of a zod number, through optional/default/nullable. */
 function numberMax(raw: unknown): number | null {

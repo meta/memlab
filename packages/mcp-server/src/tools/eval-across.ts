@@ -52,7 +52,14 @@ import {
   shapeCell,
 } from '../ladder-shape.js';
 import path from 'path';
-import {startJob} from './jobs.js';
+import {
+  INLINE_JOB_BUDGET_MS,
+  predictEvalMs,
+  prependNote,
+  ranInlineNote,
+  startJob,
+} from './jobs.js';
+import {rungFilesOf} from '../auto-job.js';
 import {runWithReadScope} from '../read-scope.js';
 import {
   resolveRungSelectors,
@@ -485,7 +492,7 @@ export function registerEvalAcross(server: McpServer): void {
         .boolean()
         .optional()
         .describe(
-          'Run as a background job and return a job id at once; collect the result with `memlab_job_status({job_id, wait_ms})`. A full-heap walk over four multi-million-node rungs takes longer than the client tool timeout (~120 s), and a call that runs past it is backgrounded with no handle.',
+          'Run as a background job and return a job id at once; collect the result with `memlab_job_status({job_id, wait_s})`. A full-heap walk over four multi-million-node rungs takes longer than the client tool timeout (~120 s), and a call that runs past it is backgrounded with no handle.',
         ),
       compare: z
         .enum(['growth'])
@@ -525,18 +532,67 @@ export function registerEvalAcross(server: McpServer): void {
         return errorResult(new Error('Pass `code` or `code_file`.'));
       }
       if (args.async === true) {
-        const job = startJob('memlab_eval_across', () =>
-          runWithReadScope(() => runEvalAcross(args)),
+        // Every rung in memory and a short walk: a job would only cost the
+        // caller a second call to collect what is ready in seconds.
+        const predicted = residentWalkMs(args);
+        if (predicted != null && predicted < INLINE_JOB_BUDGET_MS) {
+          return prependNote(
+            await runEvalAcross(args),
+            ranInlineNote(predicted),
+          );
+        }
+        const job = startJob(
+          'memlab_eval_across',
+          () => runWithReadScope(() => runEvalAcross(args)),
+          null,
+          {predictedMs: predicted},
         );
         if (typeof job === 'string') return errorResult(new Error(job));
         return toolResult(
           `Started \`memlab_eval_across\` as job \`${job.id}\`. Collect it with ` +
-            `\`memlab_job_status({job_id: "${job.id}", wait_ms: 90000})\`.`,
+            `\`memlab_job_status({job_id: "${job.id}", wait_s: 90})\`.`,
         );
       }
       return runEvalAcross(args);
     },
   );
+}
+
+/**
+ * Predicted wall time of the eval walks when every rung the call reads is
+ * already resident, else null (a parse is due, and is priced by the auto-job
+ * estimate instead).
+ */
+export function residentWalkMs(args: {
+  handles?: string[];
+  paths?: string[];
+  run_dir?: string;
+  rungs?: RungSelector[];
+  include_settle?: boolean;
+}): number | null {
+  const files = rungFilesOf(args as Record<string, unknown>);
+  if (files.length > 0) {
+    let ms = 0;
+    for (const f of files) {
+      const hit = findResidentByPath(f);
+      if (hit == null) return null;
+      ms += predictEvalMs(hit.nodeCount);
+    }
+    return ms;
+  }
+  if (args.paths != null && args.paths.length > 0) return null;
+  if (args.run_dir != null && args.run_dir !== '') return null;
+  const handles =
+    args.handles != null && args.handles.length > 0
+      ? args.handles
+      : listSnapshots().map(m => m.handle);
+  let ms = 0;
+  for (const h of handles) {
+    const meta = getMetadataByHandle(h);
+    if (meta == null) return null;
+    ms += predictEvalMs(meta.nodeCount);
+  }
+  return ms;
 }
 
 async function runEvalAcross({

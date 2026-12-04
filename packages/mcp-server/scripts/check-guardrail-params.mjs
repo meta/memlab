@@ -305,6 +305,13 @@ test('job_status wait_ms over the cap is clamped, not refused', async () => {
     ),
   );
   assert.match(textOf(r), /no job `nope`/);
+  const s = await call('memlab_job_status', {job_id: 'nope', wait_s: 120});
+  assert.match(
+    textOf(s),
+    new RegExp(
+      `\`wait_s: 120\` as ${MAX_STATUS_WAIT_MS / 1000} \\(its maximum\\)`,
+    ),
+  );
 });
 
 const hs = await load('heap-state.js');

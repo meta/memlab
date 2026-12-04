@@ -721,6 +721,7 @@ export function installAnalysisGuardrail(server: McpServer): void {
                 return finish(result, stats, evicted, reparsed);
               },
               key,
+              {predictedMs: est.ms},
             );
             if (typeof job !== 'string') {
               return toolResult(

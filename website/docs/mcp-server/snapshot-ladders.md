@@ -584,7 +584,16 @@ Ladder analyses can take longer than the assistant waits for a tool call.
 - **Waiting.** `memlab_job_status` and `memlab_battery_status` take `wait_ms`,
   up to 90 seconds, so the call returns before a client gives up on it. A
   larger value is read as 90 seconds, with a note. A RUNNING reply says when
-  it was written, so a late reply reads as stale.
+  it was written, so a late reply reads as stale. `memlab_job_status` also
+  takes `wait_s` (the same wait in seconds) and returns the moment the job
+  finishes. Until then its reply is one line,
+  `{"state": "running", "pct": 40, "eta_s": 55, "elapsed_s": 37}`: the percent
+  done comes from the rungs the job has reached (else from the time it was
+  predicted to take), and `pct` or `eta_s` is null when neither is known.
+  `detail: "notes"` adds the job's progress notes.
+  `memlab_eval_across({async: true})` over rungs that are all in memory, and
+  predicted to take under 60 seconds, runs inline instead, as
+  `memlab_eval({background: true})` does.
 - **Time limit.** Every call runs under a 90-second limit by default, longer
   on heaps over 10 million nodes (9 µs per node). Every tool takes `timeout_ms`
   to change it for one call (`0` for no limit, the eval scripts included),

@@ -387,7 +387,7 @@ export function registerGrowthAtlas(server: McpServer): void {
         .optional()
         .default(true)
         .describe(
-          'Default true: start a job and return its id at once (collect with `memlab_job_status({job_id, wait_ms: 90000})`). `false` runs in the foreground.',
+          'Default true: start a job and return its id at once (collect with `memlab_job_status({job_id, wait_s: 90})`). `false` runs in the foreground.',
         ),
     },
     async ({

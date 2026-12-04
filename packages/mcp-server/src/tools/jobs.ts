@@ -30,6 +30,7 @@ import {runWithProgress, type ProgressReporter} from '../progress.js';
 import {getRegisteredTool, listToolNames} from '../tool-registry.js';
 import {errorResult, markdownTable, toolResult} from '../utils.js';
 import {runWithReadScope} from '../read-scope.js';
+import {estimateRungReads, rungFilesOf, SCAN_MS_PER_NODE} from '../auto-job.js';
 import {
   describeForeignEntry,
   ledgerNoteWriter,
@@ -51,6 +52,71 @@ export interface Job {
   retrieved: boolean;
   /** The call it runs (`jobKey`), so a repeat can attach to it. */
   key: string | null;
+  /** Predicted wall time when it started (the auto-job estimate), if any. */
+  predictedMs: number | null;
+  /** The last progress phase it reported (`step` of `total`, 1-based). */
+  phase: {step: number; total: number} | null;
+  /** Settles when the job finishes, fails or is abandoned. */
+  settled: Promise<void>;
+}
+
+/** A running job's progress: what a status poll returns until it is done. */
+export interface JobProgress {
+  state: Job['status'];
+  /** Percent done, from its phases (else from its prediction); null if unknown. */
+  pct: number | null;
+  /** Seconds left, estimated; null if unknown (or past the prediction). */
+  eta_s: number | null;
+  elapsed_s: number;
+}
+
+/**
+ * `pct` and `eta_s` for a job. A job that reports phases (a rung per phase)
+ * is read from them: entering step k of n means k-1 are done. Else from the
+ * prediction it started with, capped at 99% while it runs.
+ */
+export function jobProgress(job: Job, now = Date.now()): JobProgress {
+  const elapsedMs = (job.finishedAt ?? now) - job.startedAt;
+  const elapsed_s = Math.round(elapsedMs / 1000);
+  if (job.status !== 'running') {
+    return {state: job.status, pct: 100, eta_s: 0, elapsed_s};
+  }
+  let pct: number | null = null;
+  let eta: number | null = null;
+  const ph = job.phase;
+  if (ph != null && ph.total > 0) {
+    const done = Math.max(0, Math.min(ph.total, ph.step - 1));
+    pct = Math.round((100 * done) / ph.total);
+    if (done > 0) eta = (elapsedMs / done) * (ph.total - done);
+  }
+  if (job.predictedMs != null && job.predictedMs > 0) {
+    const byTime = Math.min(
+      99,
+      Math.round((100 * elapsedMs) / job.predictedMs),
+    );
+    if (pct == null) pct = byTime;
+    if (eta == null && elapsedMs < job.predictedMs) {
+      eta = job.predictedMs - elapsedMs;
+    }
+  }
+  return {
+    state: job.status,
+    pct,
+    eta_s: eta != null ? Math.max(1, Math.round(eta / 1000)) : null,
+    elapsed_s,
+  };
+}
+
+/**
+ * The reply to a status call while the job runs: one JSON line and how to
+ * wait again. The notes it wrote are behind `detail: "notes"`.
+ */
+export function compactRunningReply(job: Job, now = Date.now()): string {
+  const p = jobProgress(job, now);
+  return [
+    JSON.stringify({job_id: job.id, tool: job.tool, ...p}),
+    `_As of ${statusTime()}. Wait for it with \`memlab_job_status({job_id: "${job.id}", wait_s: ${MAX_STATUS_WAIT_MS / 1000}})\`, which returns as soon as it finishes; \`detail: "notes"\` lists its progress notes._`,
+  ].join('\n');
 }
 
 const MAX_JOBS = 50;
@@ -180,7 +246,12 @@ export function startJob(
   tool: string,
   run: (extra: {signal: AbortSignal}) => unknown,
   key: string | null = null,
+  opts: {predictedMs?: number | null} = {},
 ): Job | string {
+  let markSettled: () => void = () => undefined;
+  const settled = new Promise<void>(resolve => {
+    markSettled = resolve;
+  });
   const job: Job = {
     id: crypto.randomBytes(4).toString('hex'),
     tool,
@@ -191,6 +262,9 @@ export function startJob(
     result: null,
     retrieved: false,
     key,
+    predictedMs: opts.predictedMs ?? null,
+    phase: null,
+    settled,
   };
   if (jobs.size >= MAX_JOBS) {
     // Only a result someone has read is safe to drop; evicting an unread
@@ -224,6 +298,7 @@ export function startJob(
   const writeNotes = ledgerNoteWriter(ledger);
   const reporter: ProgressReporter = {
     phase: (step, total, message) => {
+      job.phase = {step, total};
       job.notes.push(`[${elapsed(job)}] ${step}/${total} ${message}`);
       writeNotes(job.notes);
     },
@@ -264,6 +339,7 @@ export function startJob(
       ),
     );
     record();
+    markSettled();
   }, JOB_MAX_AGE_MS);
   abandon.unref();
   // Started on a later turn of the event loop, so the "started" reply is
@@ -289,8 +365,23 @@ export function startJob(
       job.status = 'error';
       record();
     })
-    .finally(() => clearTimeout(abandon));
+    .finally(() => {
+      clearTimeout(abandon);
+      markSettled();
+    });
   return job;
+}
+
+/** Resolves when `job` finishes or `ms` pass, whichever is first. */
+export async function waitForJob(job: Job, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | null = null;
+  await Promise.race([
+    job.settled,
+    new Promise<void>(resolve => {
+      timer = setTimeout(resolve, ms);
+    }),
+  ]);
+  if (timer != null) clearTimeout(timer);
 }
 
 export function registerJobs(server: McpServer): void {
@@ -322,13 +413,21 @@ export function registerJobs(server: McpServer): void {
           entry.shape != null
             ? z.object(entry.shape as never).parse(args)
             : args;
-        const job = startJob(tool, extra =>
-          runWithReadScope(async () => entry.handler(parsed, extra)),
+        // The rungs it will parse (or scan), for its `pct` and `eta_s`.
+        const est = estimateRungReads(
+          rungFilesOf(parsed as Record<string, unknown>),
+          SCAN_MS_PER_NODE[tool] ?? 0,
+        );
+        const job = startJob(
+          tool,
+          extra => runWithReadScope(async () => entry.handler(parsed, extra)),
+          null,
+          {predictedMs: est.ms > 0 ? est.ms : null},
         );
         if (typeof job === 'string') return errorResult(new Error(job));
         return toolResult(
-          `Started \`${tool}\` as job \`${job.id}\`. Poll with ` +
-            `\`memlab_job_status({job_id: "${job.id}"})\`.`,
+          `Started \`${tool}\` as job \`${job.id}\`. Collect it with ` +
+            `\`memlab_job_status({job_id: "${job.id}", wait_s: ${MAX_STATUS_WAIT_MS / 1000}})\`, which returns as soon as it finishes.`,
         );
       } catch (err) {
         return errorResult(err);
@@ -338,7 +437,7 @@ export function registerJobs(server: McpServer): void {
 
   server.tool(
     'memlab_job_status',
-    'Report on a job started with `memlab_start_job`, and return its full result once it has finished. With no `job_id`, lists every job this server knows about.',
+    `Report on a job started with \`memlab_start_job\` (or a call that started one), and return its full result once it has finished. While it runs the reply is one line, \`{state, pct, eta_s, elapsed_s}\`; \`wait_s\` (up to ${MAX_STATUS_WAIT_MS / 1000}) long-polls and returns as soon as the job finishes. With no \`job_id\`, lists every job this server knows about.`,
     {
       job_id: z
         .string()
@@ -351,10 +450,25 @@ export function registerJobs(server: McpServer): void {
         .max(MAX_STATUS_WAIT_MS)
         .optional()
         .describe(
-          `Wait up to this long for a running job to finish before answering, instead of returning its progress at once. Capped at ${MAX_STATUS_WAIT_MS} so the call stays under the client tool timeout; a larger value is read as the cap.`,
+          `Wait up to this long for a running job to finish before answering, instead of returning its progress at once. Capped at ${MAX_STATUS_WAIT_MS} so the call stays under the client tool timeout; a larger value is read as the cap. \`wait_s\` is the same in seconds.`,
+        ),
+      wait_s: z
+        .number()
+        .min(0)
+        .max(MAX_STATUS_WAIT_MS / 1000)
+        .optional()
+        .describe(
+          `Long-poll: wait up to this many seconds for a running job, returning the moment it finishes (its full result) or when the wait ends (its progress). Capped at ${MAX_STATUS_WAIT_MS / 1000}: a client moves a call past ~120 s to the background, and its late reply would read RUNNING for a finished job. A larger value is read as the cap.`,
+        ),
+      detail: z
+        .enum(['compact', 'notes'])
+        .optional()
+        .default('compact')
+        .describe(
+          'While the job runs: "compact" (default) is one `{state, pct, eta_s, elapsed_s}` line; "notes" adds its last progress notes.',
         ),
     },
-    async ({job_id, wait_ms}) => {
+    async ({job_id, wait_ms, wait_s, detail}) => {
       if (job_id == null || job_id === '') {
         if (jobs.size === 0) {
           return toolResult(
@@ -393,15 +507,15 @@ export function registerJobs(server: McpServer): void {
           ),
         );
       }
-      if (wait_ms != null && wait_ms > 0) {
-        const until = Date.now() + Math.min(wait_ms, MAX_STATUS_WAIT_MS);
-        while (job.status === 'running' && Date.now() < until) {
-          await new Promise(r =>
-            setTimeout(r, Math.min(500, Math.max(0, until - Date.now()))),
-          );
-        }
-      }
+      const waitMs = Math.min(
+        Math.max(wait_ms ?? 0, (wait_s ?? 0) * 1000),
+        MAX_STATUS_WAIT_MS,
+      );
+      if (waitMs > 0 && job.status === 'running') await waitForJob(job, waitMs);
       const header = `Job \`${job.id}\` (\`${job.tool}\`): **${job.status}** after ${elapsed(job)}.`;
+      if (job.status === 'running' && detail !== 'notes') {
+        return toolResult(compactRunningReply(job), null);
+      }
       if (job.status === 'running') {
         return toolResult(
           [

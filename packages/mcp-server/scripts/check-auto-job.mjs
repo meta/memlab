@@ -55,7 +55,7 @@ test('over the budget, a ladder call becomes a job', () => {
   );
   // Not every job writes a note per rung (collection_diff writes none).
   assert.doesNotMatch(reply, /each rung/);
-  assert.match(reply, /also shows the progress notes the job has written/);
+  assert.match(reply, /wait_s: 90\}\)`, which returns as soon as it finishes/);
 });
 
 test('under the budget, or opted out, it runs in the foreground', () => {
