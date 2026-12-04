@@ -91,6 +91,11 @@ import {
 } from '../heap-state.js';
 import {dropPopulationAcross, idsOfValue} from '../result-handles.js';
 import {beginAnalysisBudget, scriptTimeoutOption} from '../analysis-budget.js';
+import {
+  edgeLoopCostHints,
+  type EdgeLoopCall,
+  type EdgeLoopMeasure,
+} from '../eval-cost.js';
 import {currentProgress} from '../progress.js';
 import {startJob} from './jobs.js';
 import {
@@ -940,10 +945,12 @@ function wrapNode(node: unknown): unknown {
       if (typeof prop === 'string' && prop in NODE_PROPERTY_ALIASES) {
         return (target as Record<string, unknown>)[NODE_PROPERTY_ALIASES[prop]];
       }
-      const val = Reflect.get(target, prop, receiver);
       if (prop === 'references' || prop === 'referrers') {
-        return wrapEdgeIterable(val);
+        return wrapEdgeIterable(
+          lazyEdges(target, prop) ?? Reflect.get(target, prop, receiver),
+        );
       }
+      const val = Reflect.get(target, prop, receiver);
       if (prop === 'props' && val === undefined) return propsOf(target);
       if (prop === 'location') {
         return val != null && typeof val === 'object'
@@ -1009,7 +1016,15 @@ let evalContext: vm.Context | null = null;
 function resetEdgeSkips(): void {
   edgeSkips = {iteration: 0, malformed: 0, target: 0, firstError: null};
   idMisses = new Map();
+  walkStats = {edges: 0, startedAt: Date.now()};
 }
+
+/**
+ * Edges the eval's own code iterated (`node.references` / `referrers`,
+ * `snapshot.edges`), and when its script started: what a timed-out run did
+ * before it was stopped.
+ */
+let walkStats = {edges: 0, startedAt: 0};
 
 /**
  * Class-index nodes whose id the snapshot's id index does not map back to
@@ -1200,6 +1215,84 @@ function wrapEdge(edge: unknown): unknown {
   });
 }
 
+const LAZY_EDGES: unique symbol = Symbol('memlabLazyEdges');
+
+/**
+ * A node's `references` / `referrers` as a lazy range over the snapshot's
+ * edge arrays. The core getters build one edge object per edge up front, so a
+ * loop over a 23k-entry dictionary that stops at the first match, or only reads
+ * `.length`, paid for all of them. Null for a node the core layout does not
+ * describe (the eager getter is used then).
+ */
+function lazyEdges(
+  node: object,
+  prop: 'references' | 'referrers',
+): Iterable<IHeapEdge> | null {
+  let snap: unknown;
+  let idx: unknown;
+  try {
+    snap = (node as {snapshot?: unknown}).snapshot;
+    idx = (node as {nodeIndex?: unknown}).nodeIndex;
+  } catch {
+    return null;
+  }
+  if (snap == null || typeof idx !== 'number') return null;
+  const s = snap as {
+    _firstEdgePointers?: unknown;
+    _edgeFieldsCount?: unknown;
+    _firstRetainerIndex?: unknown;
+    _retainingEdgeIndex2EdgeIndex?: unknown;
+    edges?: {get?: (i: number) => IHeapEdge | null};
+  };
+  const edges = s.edges;
+  if (edges == null || typeof edges.get !== 'function') return null;
+  const at = (i: number): IHeapEdge | null =>
+    (edges.get as (i: number) => IHeapEdge | null)(i);
+  let begin: number;
+  let end: number;
+  let edgeAt: (i: number) => IHeapEdge | null;
+  if (prop === 'references') {
+    const first = s._firstEdgePointers;
+    const fields = s._edgeFieldsCount;
+    if (
+      !(first instanceof Uint32Array) ||
+      typeof fields !== 'number' ||
+      fields <= 0 ||
+      idx + 1 >= first.length
+    ) {
+      return null;
+    }
+    begin = first[idx] / fields;
+    end = first[idx + 1] / fields;
+    edgeAt = at;
+  } else {
+    const first = s._firstRetainerIndex;
+    const toEdge = s._retainingEdgeIndex2EdgeIndex;
+    if (
+      !(first instanceof Uint32Array) ||
+      !(toEdge instanceof Uint32Array) ||
+      idx + 1 >= first.length
+    ) {
+      return null;
+    }
+    begin = first[idx];
+    end = first[idx + 1];
+    edgeAt = i => at(toEdge[i]);
+  }
+  return {
+    [LAZY_EDGES]: true,
+    length: Math.max(0, end - begin),
+    *[Symbol.iterator]() {
+      for (let i = begin; i < end; i++) {
+        const e = edgeAt(i);
+        if (e != null) yield e;
+      }
+    },
+  } as Iterable<IHeapEdge>;
+}
+
+export const lazyEdgesForTest = lazyEdges;
+
 /** Array methods an edge list answers, from one copy made on first use. */
 const EDGE_LIST_METHODS = [
   'filter',
@@ -1224,8 +1317,11 @@ function wrapEdgeIterable(iterable: unknown): unknown {
   const toArray = (): unknown[] =>
     (copy ??= [...(list as unknown as Iterable<unknown>)]);
   const list: Record<string | symbol, unknown> = {
+    // A lazy list knows its length without building the edges.
     get length() {
-      return toArray().length;
+      return copy == null && LAZY_EDGES in (original as object)
+        ? (original as unknown as {length: number}).length
+        : toArray().length;
     },
     toArray,
     [Symbol.iterator]() {
@@ -1254,6 +1350,7 @@ function wrapEdgeIterable(iterable: unknown): unknown {
               recordEdgeSkip('malformed', null);
               continue;
             }
+            walkStats.edges++;
             return {done: false, value: wrapEdge(result.value)};
           }
         },
@@ -1275,7 +1372,9 @@ function wrapEdgeIterable(iterable: unknown): unknown {
  */
 function propsOf(target: object): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  const refs = (target as {references?: Iterable<unknown>}).references;
+  const refs =
+    lazyEdges(target, 'references') ??
+    (target as {references?: Iterable<unknown>}).references;
   for (const e of (wrapEdgeIterable(refs) as Iterable<{
     type: string;
     name_or_index: unknown;
@@ -1366,6 +1465,7 @@ function* iterateEdges(
       budget.exceeded = true;
       throw new BudgetExceeded(budget.max);
     }
+    walkStats.edges++;
     yield wrapEdge(edges.get(i));
   }
 }
@@ -2341,7 +2441,7 @@ A full-graph walk on a multi-million-node heap is the expensive case, and it is
 the one worth doing. Bound it rather than avoiding it:
 
 - \`max_nodes\` caps nodes visited; the result says how many were seen.
-- \`timeout_ms\` caps wall clock; a hit returns partial output, not an error.
+- \`timeout_ms\` caps wall clock; a hit returns the partial \`result\` (or, before \`result\` is assigned, the top-level variables) with \`partial: {edges_visited, nodes_visited, elapsed_ms}\` (an error only when there is nothing to return).
 - \`mode: "lint"\` checks the code WITHOUT a snapshot, so a typo costs no walk.
 
 Run \`lint\` first on anything longer than a line or two.
@@ -3059,7 +3159,9 @@ export async function runEval({
         prelude != null && prelude.trim() !== ''
           ? `${prelude}\n;\n${code ?? ''}`
           : (code ?? '');
-      return toolResult(lintEval(lintSource));
+      return toolResult(
+        lintEval(lintSource, edgeLoopMeasurer(), scaledTimeout),
+      );
     }
     if (mode === 'describe_env') {
       return toolResult(describeEnv(section));
@@ -3166,6 +3268,11 @@ export async function runEval({
             : indexed
               ? 'No full-heap walk detected; the code uses the indexed helpers, which do not scan the heap.'
               : 'No full-heap walk detected by text match. This is a textual check, not an analysis — a walk reached indirectly will not be seen here.',
+          ...edgeLoopCostHints(
+            analysed,
+            edgeLoopMeasurer(),
+            timeout_ms ?? null,
+          ).map(h => `⚠ ${h}`),
           estimatedVisits != null && nestingDepth >= 1
             ? `⚠ NESTED TRAVERSAL, depth ${nestingDepth}: the walk iterates \`.references\`/\`.referrers\` inside the outer loop, so the real cost is EDGE visits — roughly ${formatNumber(Math.round(estimatedVisits))} (${formatNumber(meta?.nodeCount ?? 0)} nodes x mean out-degree ${meanOutDegree.toFixed(1)}^${nestingDepth}). \`max_nodes\` bounds the OUTER loop only and will not stop this.${nestingDepth >= 2 ? ' At depth 2 or more, expect minutes: hoist the inner lookup, or collect candidate ids in a cheap pass and re-run with `restrict_to_ids`.' : ''}`
             : '',
@@ -7038,8 +7145,11 @@ export async function runEval({
     // A budget abort is a controlled stop, not a failure: whatever the code
     // had already assigned to `result` is still returned, annotated below.
     let wallClockTimedOut = false;
+    let salvagedNames: string[] = [];
+    const reserved = new Set(Object.keys(sandbox));
     try {
       try {
+        walkStats.startedAt = Date.now();
         script.runInContext(context, scriptTimeoutOption(timeout_ms));
       } finally {
         // Released as soon as the script stops, on every path.
@@ -7065,7 +7175,18 @@ export async function runEval({
       // which is a strong argument against ever writing an ambitious eval
       // again. V8 terminates the script but the sandbox keeps whatever was
       // already assigned, so the partial value is right there.
-      if (isScriptTimeout(err) && sandbox.result !== undefined) {
+      if (isScriptTimeout(err)) {
+        // Code that assigns `result` only after its loop finished lost the
+        // whole count to a timeout. Its top-level variables are still in the
+        // context, as they stood when the script was stopped.
+        if (sandbox.result === undefined && wrapperLines === 0) {
+          const kept = salvageTopLevel(context, code as string, reserved);
+          if (kept != null) {
+            sandbox.result = kept.value;
+            salvagedNames = kept.names;
+          }
+        }
+        if (sandbox.result === undefined) throw err;
         wallClockTimedOut = true;
       } else if (!(err instanceof BudgetExceeded)) {
         // Keyed on the error itself, never on `budget.exceeded`: code that
@@ -7230,10 +7351,18 @@ export async function runEval({
     if (wallClockTimedOut) {
       footer.push(
         `⚠️ WALL-CLOCK TIMEOUT after ${formatNumber(timeout_ms)}ms — the value above is PARTIAL. ` +
-          'It is whatever your code had assigned to `result` when the script was terminated, so treat every count in ' +
-          'it as a FLOOR, not a measurement. Raise `timeout_ms`, narrow the scan with an indexed helper ' +
+          (salvagedNames.length > 0
+            ? `\`result\` was never assigned, so it is the code's top-level variable${salvagedNames.length === 1 ? '' : 's'} ` +
+              `${salvagedNames.map(n => `\`${n}\``).join(', ')} as they stood when the script was terminated; treat every count in it as a FLOOR, not a measurement. `
+            : 'It is whatever your code had assigned to `result` when the script was terminated, so treat every count in ' +
+              'it as a FLOOR, not a measurement. ') +
+          'Raise `timeout_ms`, narrow the scan with an indexed helper ' +
           '(`helpers.byClass` / `byTypename` / `withProp` / `byReferrerEdge`), or run `dry_run: true` first — a nested ' +
           'walk over `.references` inside a `nodes.forEach` costs edge-visits, not node-visits.',
+        timeoutProgress(budget),
+        ...edgeLoopCostHints(code as string, null, timeout_ms).map(
+          h => `⚠️ ${h}`,
+        ),
       );
       if (save_as != null) {
         footer.push(
@@ -7379,8 +7508,124 @@ export async function runEval({
             wrapperLines: typeof tagged === 'number' ? tagged : wrapperLines,
           })
         : null;
+    if (isScriptTimeout(err)) {
+      return errorResult(
+        new Error(timedOutMessage(code ?? '', timeout_ms, budget)),
+      );
+    }
     return errorResult(new Error(actionableEvalError(err, loc)));
   }
+}
+
+/**
+ * Measures a per-edge path walk on the loaded snapshot for the lint cost hint:
+ * the node's edge count, and the median cost of the helper on an even sample
+ * of its targets (about 2 s at most). Null with no snapshot loaded.
+ */
+function edgeLoopMeasurer():
+  ((call: EdgeLoopCall, id: number) => EdgeLoopMeasure | null) | null {
+  let snapshot: IHeapSnapshot;
+  try {
+    snapshot = getSnapshot({allowLight: true});
+  } catch {
+    return null;
+  }
+  // A light load has no shortest-path edges, so stableKey returns at once.
+  const light = isLightSnapshot();
+  return (call, id) => {
+    const node = snapshot.getNodeById(id);
+    if (node == null) return null;
+    const list = lazyEdges(node, call.over) ?? node[call.over];
+    const all = [...list];
+    if (light || all.length === 0) {
+      return {nodeId: id, edges: all.length, perCallMs: null, sampled: 0};
+    }
+    stableKeyOf(snapshot, node);
+    const want = Math.min(12, all.length);
+    const times: number[] = [];
+    const started = Date.now();
+    for (let k = 0; k < want && Date.now() - started < 2000; k++) {
+      const e = all[Math.floor((k * all.length) / want)];
+      const target = call.over === 'references' ? e.toNode : e.fromNode;
+      const t0 = process.hrtime.bigint();
+      stableKeyOf(snapshot, target);
+      times.push(Number(process.hrtime.bigint() - t0) / 1e6);
+    }
+    times.sort((a, b) => a - b);
+    return {
+      nodeId: id,
+      edges: all.length,
+      perCallMs: times.length > 0 ? times[Math.floor(times.length / 2)] : null,
+      sampled: times.length,
+    };
+  };
+}
+
+/** What a timed-out run did before it was stopped, as one JSON line. */
+function timeoutProgress(budget: VisitBudget): string {
+  return `partial: ${JSON.stringify({
+    edges_visited: walkStats.edges,
+    nodes_visited: budget.visited,
+    elapsed_ms: Date.now() - walkStats.startedAt,
+  })}`;
+}
+
+/** A timeout with nothing to return: what ran, and how to keep the next one. */
+function timedOutMessage(
+  code: string,
+  timeoutMs: number | undefined,
+  budget: VisitBudget,
+): string {
+  return [
+    `Execution timed out after ${formatNumber(timeoutMs ?? 0)}ms with nothing assigned to \`result\`. ` +
+      'Increase timeout_ms, or narrow the scan (filter earlier, use a dedicated tool like ' +
+      'memlab_find_by_property/memlab_property_distribution instead of a full snapshot.nodes walk). ' +
+      'Assign the accumulator to `result` BEFORE the loop (`const out = {}; result = out;`), so a timeout returns what was counted.',
+    timeoutProgress(budget),
+    ...edgeLoopCostHints(code, null, timeoutMs ?? null),
+  ].join('\n');
+}
+
+/**
+ * The code's top-level `const` / `let` / `var` values, read from the context
+ * a timed-out script ran in. Names the sandbox itself provides are skipped, and
+ * so are functions and values still undefined (or in their TDZ).
+ */
+function salvageTopLevel(
+  context: vm.Context,
+  code: string,
+  reserved: Set<string>,
+): {value: Record<string, unknown>; names: string[]} | null {
+  const names = [
+    ...new Set(
+      [
+        ...stripComments(code).matchAll(
+          /(?:^|[;{}\n])\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/g,
+        ),
+      ].map(m => m[1]),
+    ),
+  ]
+    .filter(n => !reserved.has(n))
+    .slice(0, 12);
+  if (names.length === 0) return null;
+  let read: Record<string, unknown>;
+  try {
+    read = new vm.Script(
+      `(() => { const __out = {};\n${names
+        .map(n => `try { __out[${JSON.stringify(n)}] = ${n}; } catch (e) {}`)
+        .join('\n')}\nreturn __out; })()`,
+    ).runInContext(context, {timeout: 2000}) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const value: Record<string, unknown> = {};
+  for (const n of names) {
+    const v = read[n];
+    if (v === undefined || typeof v === 'function') continue;
+    value[n] = v;
+  }
+  const kept = Object.keys(value);
+  return kept.length === 0 ? null : {value, names: kept};
 }
 
 /**
@@ -7638,7 +7883,11 @@ const LISTENER_CONTEXT_PROPS = new Set([
  * ideas were never written down. Everything here is decidable from the source
  * text alone, so the cost of a wrong guess drops from minutes to seconds.
  */
-function lintEval(code: string): string {
+function lintEval(
+  code: string,
+  measure: ((call: EdgeLoopCall, id: number) => EdgeLoopMeasure | null) | null,
+  timeoutMs: number,
+): string {
   const lines: string[] = ['## memlab_eval lint — nothing was executed', ''];
   if (code.trim() === '') {
     return 'Pass `code` to lint. Nothing to check.';
@@ -7712,6 +7961,9 @@ function lintEval(code: string): string {
     lines.push('- **Full-heap walk:** none detected by text match.');
   }
 
+  for (const h of edgeLoopCostHints(stripComments(code), measure, timeoutMs)) {
+    lines.push(`- ⚠ ${h}`);
+  }
   for (const r of contextTypeRefusal(stripComments(code))) {
     lines.push(`- ❌ ${r}`);
   }

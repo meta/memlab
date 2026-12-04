@@ -1,0 +1,205 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+/**
+ * A timed-out `memlab_eval` keeps its work (tools/eval.ts): the partial
+ * `result`, or the code's top-level variables when `result` was never
+ * assigned, plus `{edges_visited, nodes_visited, elapsed_ms}`; a node's
+ * `references` / `referrers` iterate lazily over the snapshot's edge arrays;
+ * the lint pass estimates a per-edge `stableKey` loop (eval-cost.ts).
+ *
+ *   npm run build-pkg && node scripts/check-eval-timeout-partial.mjs
+ *
+ * Runs against the BUILT dist/, on a real heap snapshot of this process.
+ */
+import './test-isolation.mjs';
+import assert from 'assert/strict';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import {after, test} from 'node:test';
+import {fileURLToPath, pathToFileURL} from 'url';
+import v8 from 'v8';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const dist = path.join(here, '..', 'dist');
+if (!fs.existsSync(path.join(dist, 'tools', 'eval.js'))) {
+  console.error(
+    'check-eval-timeout-partial: dist/tools/eval.js is missing; build first.',
+  );
+  process.exit(1);
+}
+const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
+const {lazyEdgesForTest, runEval} = await load('tools/eval.js');
+const {edgeLoopCostHints, pathWalksPerEdge} = await load('eval-cost.js');
+const {withSnapshotAt} = await load('snapshot-borrow.js');
+const {getSnapshot} = await load('heap-state.js');
+const core = (await import('@memlab/core')).default;
+core.config.errorHandling = core.ErrorHandling.Throw;
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-timeout-partial-'));
+after(() => fs.rmSync(dir, {recursive: true, force: true}));
+
+class TimeoutPartialRegistry {
+  constructor() {
+    this.byName = {};
+    for (let i = 0; i < 3000; i++) this.byName[`entry${i}`] = {i};
+  }
+}
+globalThis.__timeoutPartialFixture = new TimeoutPartialRegistry();
+const file = v8.writeHeapSnapshot(path.join(dir, 'partial.heapsnapshot'));
+delete globalThis.__timeoutPartialFixture;
+
+async function evalOn(args) {
+  let value;
+  const r = await withSnapshotAt(file, () =>
+    runEval({
+      ...args,
+      onResult: x => {
+        value = x;
+      },
+    }),
+  );
+  const text = r.content.map(c => c.text).join('\n');
+  return {
+    value: value === undefined ? undefined : JSON.parse(JSON.stringify(value)),
+    text,
+    isError: r.isError === true,
+  };
+}
+
+const dict =
+  "const holder = helpers.byClass('TimeoutPartialRegistry')[0]; " +
+  "const dict = helpers.edgeTarget(holder, 'byName');";
+
+test('lazy references / referrers match the eager getters', async () => {
+  await withSnapshotAt(file, () => {
+    const snap = getSnapshot({allowLight: true});
+    let checked = 0;
+    for (let i = 0; i < snap.nodes.length && checked < 400; i += 97) {
+      const node = snap.nodes.get(i);
+      for (const prop of ['references', 'referrers']) {
+        const lazy = lazyEdgesForTest(node, prop);
+        assert.ok(lazy != null, `lazy ${prop} for @${node.id}`);
+        const eager = node[prop].map(e => `${e.type}:${e.name_or_index}`);
+        assert.deepEqual(
+          [...lazy].map(e => `${e.type}:${e.name_or_index}`),
+          eager,
+        );
+        assert.equal(lazy.length, eager.length);
+      }
+      checked++;
+    }
+    assert.ok(checked > 50);
+  });
+  const {value, text} = await evalOn({
+    code: `${dict} const n = snapshot.getNodeById(dict); let first = null; for (const e of n.references) { first = e.name_or_index; break; } result = {len: n.references.length, count: [...n.references].length, mapped: n.references.map(e => 1).length, first: first != null};`,
+  });
+  assert.ok(value.len >= 3000, text);
+  assert.equal(value.len, value.count, text);
+  assert.equal(value.len, value.mapped, text);
+  assert.equal(value.first, true, text);
+});
+
+test('a timeout keeps the partial result and reports edges, nodes, elapsed', async () => {
+  const {value, text} = await evalOn({
+    code: `${dict} const n = snapshot.getNodeById(dict); result = {seen: 0}; for (;;) { for (const e of n.references) result.seen++; }`,
+    timeout_ms: 400,
+  });
+  assert.ok(value.seen > 0, text);
+  assert.match(text, /WALL-CLOCK TIMEOUT after 400ms/);
+  const m = text.match(/partial: (\{[^\n]*\})/);
+  assert.ok(m != null, text);
+  const stats = JSON.parse(m[1]);
+  assert.ok(stats.edges_visited >= value.seen, text);
+  assert.ok(stats.elapsed_ms >= 300, text);
+  assert.equal(typeof stats.nodes_visited, 'number');
+});
+
+test('a timeout before `result =` returns the top-level variables', async () => {
+  const {value, text} = await evalOn({
+    code: `${dict} const counts = {}; let edges = 0; const n = snapshot.getNodeById(dict); for (;;) { for (const e of n.references) { edges++; counts[e.type] = (counts[e.type] ?? 0) + 1; } } result = counts;`,
+    timeout_ms: 400,
+  });
+  assert.equal(value != null && typeof value === 'object', true, text);
+  assert.ok(value.edges > 0, text);
+  assert.ok(Object.keys(value.counts).length > 0, text);
+  assert.equal(value.dict != null, true, text);
+  assert.match(text, /top-level variables `holder`, `dict`, `counts`, `edges`/);
+  assert.match(text, /partial: \{"edges_visited":\d+/);
+});
+
+test('a timeout with nothing to keep says how to keep the next one', async () => {
+  const {text, isError} = await evalOn({
+    code: 'for (;;) {} result = 1;',
+    timeout_ms: 300,
+  });
+  assert.equal(isError, true);
+  assert.match(text, /timed out after 300ms with nothing assigned to `result`/);
+  assert.match(text, /BEFORE the loop/);
+  assert.match(text, /partial: \{"edges_visited":0,"nodes_visited":0,/);
+});
+
+test('lint measures a per-edge stableKey loop on the loaded snapshot', async () => {
+  const {value: id} = await evalOn({code: `${dict} result = dict.id;`});
+  assert.equal(typeof id, 'number');
+  const code = `const out = {}; for (const e of snapshot.getNodeById(${id}).references) { out[helpers.stableKey(e.toNode)] = 1; } result = out;`;
+  const {text} = await evalOn({code, mode: 'lint'});
+  assert.match(
+    text,
+    new RegExp(
+      `Cost: \`helpers\\.stableKey\` per edge × [\\d,]+ edges of @${id} ≈ [\\d.]+ (ms|s|min) .*ms per call, median of \\d+ measured\\)`,
+    ),
+    text,
+  );
+  const dry = await evalOn({code, dry_run: true});
+  assert.match(dry.text, /Cost: `helpers\.stableKey` per edge/, dry.text);
+});
+
+test('the textual check: forms that loop per edge, and ones that do not', () => {
+  assert.deepEqual(
+    pathWalksPerEdge(
+      'n.references.forEach(e => { keys.push(helpers.stableKey(e.toNode)); });',
+    ),
+    [{helper: 'stableKey', over: 'references'}],
+  );
+  assert.deepEqual(
+    pathWalksPerEdge(
+      'for (const e of node.referrers) total += helpers.stableKey(e.fromNode).length;',
+    ),
+    [{helper: 'stableKey', over: 'referrers'}],
+  );
+  assert.deepEqual(
+    pathWalksPerEdge(
+      'const k = helpers.stableKey(id); for (const e of n.references) c++;',
+    ),
+    [],
+  );
+  const [hint] = edgeLoopCostHints(
+    'for (const e of n.references) helpers.stableKey(e.toNode);',
+    null,
+    60000,
+  );
+  assert.match(hint, /^Cost: `helpers\.stableKey` per edge of `\.references`/);
+  assert.match(hint, /`mode: "lint"` measures/);
+  assert.deepEqual(
+    edgeLoopCostHints('result = helpers.stableKey(5);', null, 60000),
+    [],
+  );
+  const measured = edgeLoopCostHints(
+    'for (const e of snapshot.getNodeById(1805005).references) helpers.stableKey(e.toNode);',
+    (call, id) => ({nodeId: id, edges: 23104, perCallMs: 3.7, sampled: 12}),
+    60000,
+  );
+  assert.match(
+    measured[0],
+    /^Cost: `helpers\.stableKey` per edge × 23,104 edges of @1805005 ≈ 85 s, past the 60 s timeout \(3\.70 ms per call, median of 12 measured\)\. stableKey walks/,
+  );
+});

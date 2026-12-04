@@ -191,6 +191,17 @@ and an `e.type === 'context'` filter in code that never reaches a scope (a
 closure's link to its scope is an `internal` reference named `context`). Pass
 `skip_lint: true` if the check is wrong.
 
+A program stopped by its timeout (`timeout_ms`) still returns what it had:
+the partial `result`, or, when it had not assigned `result` yet, its
+top-level variables as they stood, with a `partial: {edges_visited,
+nodes_visited, elapsed_ms}` line. Assign the accumulator to `result` before
+the loop (`const out = {}; result = out;`) so a timeout returns every count
+made so far. `mode: "lint"` (and `dry_run`) warns about a `helpers.stableKey`
+call inside a loop over one node's edges: each call walks a path, so over a
+large dictionary the loop is quadratic. With the snapshot loaded and the node
+id written as a literal, it estimates the loop from the node's edge count and
+a measured per-call cost.
+
 An error names the line and column in your code (or in the `prelude`) and
 prints that line, for example `at code line 3:10:` with a caret under the
 column. A failing query's `error` ends with `(at query line N:C)`.
