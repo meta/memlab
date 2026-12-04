@@ -235,6 +235,10 @@ const GROUPS: Group[] = [
     question: 'Is anything growing — and is it a leak?',
     tools: [
       [
+        'memlab_verdict_table',
+        'START HERE on a ladder: one verdict row per candidate population (the top growing classes, collections, detached DOM element types, pending-promise chains and listener groups), with counts per rung and at settle, the Shape, the last-interval Δ, the settle residual, the owner on the production path once every dev edge is cut (or dev-only), the artifact class, the known family and its verdict, and a leak-candidate flag from one stated rule. The same rows as JSON in `structuredContent.rows`.',
+      ],
+      [
         'memlab_ladder_probe',
         'ONE numeric probe across an ordered ladder, with the per-cycle rate and a linear fit — the cheapest way to test a metric, since each rung loads once for all probes. A metric given as `{code, expect}` (flat, bounded, grows, absent, present) is a hypothesis: a PASS / FAIL / INCONCLUSIVE table opens the report.',
       ],

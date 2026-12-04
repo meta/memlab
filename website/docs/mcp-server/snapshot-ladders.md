@@ -43,6 +43,33 @@ run_dir: "…", rungs: [1 (or "c25")]`.
 
 ## Find What Grows
 
+### Start With the Verdict Table
+
+`memlab_verdict_table({run_dir})` (or `paths`, oldest first, with the settle
+rung among them) gives one row per candidate population: the top growing
+classes (V8 engine classes left out), collections, detached DOM element types, pending-promise chains and
+listener groups (`top` of each kind, 20 by default). Each row has its count
+at every rung and at settle, the growth Shape, the last-interval Δ, the
+settle residual (settle minus the first rung, with the share of the growth
+kept), the owner on the production path once every development-only edge is
+cut (or `dev-only` when no such path exists), the artifact class, and the
+known family with its verdict. A row is a leak candidate (`yes`) only when its
+Shape is `linear` with a non-zero last-interval Δ that is kept at settle, it
+has a production owner, no artifact class, and no known family that is
+bounded, transient or development-only. The `Validate` and `Bound` columns are
+placeholders for now. The same rows are in `structuredContent.rows`.
+
+| Kind | Key | Per rung (→ settle) | Shape | Last-interval Δ | Settle residual | Production owner (dev cut) | Known family | Candidate |
+|---|---|---|---|--:|--:|---|---|---|
+| class | `LeakItem` | 0 → 40 → 80 → 120 → 120 | linear | +40 | +120 (100% kept) | `Object.leaks → Array.119` | — | **yes** |
+| class | `StepItem` | 0 → 200 → 200 → 200 → 200 | step→flat | 0 | +200 (100% kept) | `Object.steps → Array.199` | — | — |
+| class | `TracedItem` | 0 → 25 → 50 → 75 → 75 | linear | +25 | +75 (100% kept) | `Object.traced → Array.74` | known: traced items, time-bounded | — |
+
+Then confirm each `yes` row with the tools below, and give every other row its
+one-line reason from its columns.
+
+### A Ladder Investigation
+
 A typical ladder investigation, in conversation:
 
 1. **Find what grows:** "Which classes and shapes grow every cycle?"

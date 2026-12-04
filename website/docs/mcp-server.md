@@ -42,6 +42,11 @@ The assistant picks the tools, runs them, and explains what it finds.
   (pending promises, stale React context, Map and Set slots, listeners per
   event, detached elements) run on the idle snapshot and compared with the
   previous run of the same interaction.
+- **Which of these is a leak?** One table with a row per growing class,
+  collection, detached element type, pending promise chain and listener
+  group, each with its growth shape, what is left after idle, the
+  production code that holds it, and whether it meets the leak-candidate
+  rule.
 - **Has this growth been seen before?** A families file per app describes
   the populations earlier investigations already explained, with how to
   recognise the app from a snapshot's page address. When a snapshot matches,

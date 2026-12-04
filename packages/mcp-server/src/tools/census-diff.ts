@@ -101,22 +101,26 @@ export function censusListeners(snapshot: IHeapSnapshot): Census {
   const census = emptyCensus();
   snapshot.nodes.forEach((node: IHeapNode) => {
     if (node.type !== 'object' || node.id <= 3) return;
-    let callbackName: string | null = null;
-    let hasContext = false;
-    for (const edge of node.references) {
-      const name = String(edge.name_or_index);
-      if (CALLBACK_PROPS.has(name) && edge.toNode.type === 'closure') {
-        callbackName =
-          edge.toNode.name.length > 0 ? edge.toNode.name : '(anonymous)';
-      } else if (CONTEXT_PROPS.has(name)) {
-        hasContext = true;
-      }
-    }
-    if (callbackName != null && hasContext) {
-      bump(census, callbackName);
-    }
+    const callbackName = listenerCallbackName(node);
+    if (callbackName != null) bump(census, callbackName);
   });
   return census;
+}
+
+/** The callback name of a listener record (callback + context props), or null. */
+export function listenerCallbackName(node: IHeapNode): string | null {
+  let callbackName: string | null = null;
+  let hasContext = false;
+  for (const edge of node.references) {
+    const name = String(edge.name_or_index);
+    if (CALLBACK_PROPS.has(name) && edge.toNode.type === 'closure') {
+      callbackName =
+        edge.toNode.name.length > 0 ? edge.toNode.name : '(anonymous)';
+    } else if (CONTEXT_PROPS.has(name)) {
+      hasContext = true;
+    }
+  }
+  return callbackName != null && hasContext ? callbackName : null;
 }
 
 const MAX_KEY_LEN = 60;

@@ -42,6 +42,7 @@ const ALWAYS = new Set([
  * the coverage check), plus the claim checks they should be making.
  */
 export const CORE_TOOLS = new Set([
+  'memlab_verdict_table',
   'memlab_sweep',
   'memlab_app_heap',
   'memlab_eval',

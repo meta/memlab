@@ -39,6 +39,7 @@ export const AUTO_JOB_TOOLS = new Set([
   'memlab_eval',
   'memlab_detached_dom',
   'memlab_growth_atlas',
+  'memlab_verdict_table',
 ]);
 
 /** Parse plus a first pass, per MB of snapshot file not already in memory. */
@@ -55,6 +56,8 @@ const MS_PER_MB = 55;
  */
 export const SCAN_MS_PER_NODE: Readonly<Record<string, number>> = {
   memlab_collection_diff: 0.005,
+  // Collections, detached DOM, listeners and promise chains: four scans.
+  memlab_verdict_table: 0.02,
 };
 
 export function autoJobThresholdMs(): number {
