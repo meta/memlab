@@ -1,0 +1,443 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+/**
+ * Does the app bound this collection? The evidence a heap snapshot can hold.
+ *
+ * A collection that grows on every rung is a leak only if nothing caps it.
+ * Two bounds are visible in the heap: a pending timer whose callback sees the
+ * collection and holds one of its entries (a per-entry expiry: bounded by time), and a cap on its
+ * owner (`maxSize`, `limit`, `capacity` next to the collection, or an LRU
+ * shape: a Map plus a linked list: bounded by cap). A cap's value, and a
+ * timer's delay, are numbers, which only a capture with numeric values on
+ * records; without them the answer is "numbers not captured", never "no
+ * bound".
+ */
+
+import type {IHeapEdge, IHeapNode, IHeapSnapshot} from '@memlab/core';
+import {
+  isNumberNode,
+  numbersCaptured,
+  numberValue,
+  NUMBERS_NOT_CAPTURED,
+} from './numeric-values.js';
+import {countEntries} from './tools/collection-trend.js';
+
+export type BoundVerdict =
+  | 'bounded-by-time'
+  | 'bounded-by-cap'
+  | 'no-bound-found'
+  | 'numbers not captured';
+
+export interface BoundEvidence {
+  verdict: BoundVerdict;
+  /** One line per piece of evidence, for the report. */
+  lines: string[];
+  /** The deciding evidence in a few words (the gate prints it). */
+  summary: string;
+  collection: IHeapNode | null;
+  entries: number | null;
+  numbers: boolean;
+  timersChecked: number;
+}
+
+const COLLECTION_NAMES = new Set(['Map', 'Set', 'Array', 'WeakMap', 'WeakSet']);
+
+// A field that caps a collection, by its name.
+const CAP_NAME =
+  /(^|_|[a-z])(max|limit|cap|capacity|threshold|budget|maxsize|maxlength|maxentries|maxcount|maxitems)([A-Z_]|$)|^(max|limit|cap|capacity|size_?limit|max_?size|max_?entries|max_?length)$/i;
+// Linked-list fields of an LRU next to its Map.
+const LIST_FIELDS = [
+  ['head', 'tail'],
+  ['first', 'last'],
+  ['newest', 'oldest'],
+  ['_head', '_tail'],
+];
+
+const strong = (e: IHeapEdge) => e.type !== 'weak' && e.type !== 'shortcut';
+
+const label = (e: IHeapEdge) => String(e.name_or_index);
+
+/** The collection a node is, or the nearest one holding it (a few hops up). */
+export function collectionFor(node: IHeapNode): IHeapNode | null {
+  let cur: IHeapNode | null = node;
+  for (let hop = 0; cur != null && hop < 4; hop++) {
+    if (cur.type === 'object' && COLLECTION_NAMES.has(cur.name)) return cur;
+    let up: IHeapNode | null = null;
+    for (const e of cur.referrers) {
+      if (!strong(e) || e.fromNode.id <= 3) continue;
+      up = e.fromNode;
+      break;
+    }
+    cur = up;
+  }
+  return null;
+}
+
+/** What holds the collection: owner objects and closure scopes. */
+function ownersOf(c: IHeapNode): IHeapNode[] {
+  const out: IHeapNode[] = [];
+  for (const e of c.referrers) {
+    if (!strong(e) || e.type === 'internal' || e.type === 'hidden') continue;
+    const o = e.fromNode;
+    if (o.id <= 3 || out.some(x => x.id === o.id)) continue;
+    out.push(o);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+interface Field {
+  owner: IHeapNode;
+  name: string;
+  node: IHeapNode;
+}
+
+function fieldsOf(owner: IHeapNode): Field[] {
+  const out: Field[] = [];
+  for (const e of owner.references) {
+    if (e.type !== 'property' && e.type !== 'context') continue;
+    out.push({owner, name: label(e), node: e.toNode});
+  }
+  return out;
+}
+
+function ownerName(o: IHeapNode): string {
+  return o.name.startsWith('system / Context') ? '(closure scope)' : o.name;
+}
+
+/** Cap fields next to the collection, with their values when captured. */
+function capsOf(
+  owners: readonly IHeapNode[],
+): Array<{field: Field; value: number | null}> {
+  const out: Array<{field: Field; value: number | null}> = [];
+  for (const o of owners) {
+    for (const f of fieldsOf(o)) {
+      if (!isNumberNode(f.node) || !CAP_NAME.test(f.name)) continue;
+      out.push({field: f, value: numberValue(f.node)});
+    }
+  }
+  return out;
+}
+
+/** Numeric constants in the owning closure scope (any name), for context. */
+function scopeNumbers(owners: readonly IHeapNode[]): Field[] {
+  const out: Field[] = [];
+  for (const o of owners) {
+    if (!o.name.startsWith('system / Context')) continue;
+    for (const f of fieldsOf(o)) {
+      if (isNumberNode(f.node) && numberValue(f.node) != null) out.push(f);
+    }
+  }
+  return out;
+}
+
+/** The owner that has a Map and a linked list: an LRU. */
+function lruShape(
+  c: IHeapNode,
+  owners: readonly IHeapNode[],
+): {owner: IHeapNode; fields: string[]} | null {
+  if (c.name !== 'Map') return null;
+  for (const o of owners) {
+    const names = new Set(fieldsOf(o).map(f => f.name));
+    const pair = LIST_FIELDS.find(([a, b]) => names.has(a) && names.has(b));
+    if (pair != null) return {owner: o, fields: pair};
+  }
+  return null;
+}
+
+interface Timer {
+  node: IHeapNode;
+  callback: IHeapNode;
+  delay: number | null;
+  repeat: boolean | null;
+  kind: string;
+}
+
+const timerCache = new WeakMap<IHeapSnapshot, Timer[]>();
+
+const TASK_SHAPE = ['callback', 'priorityLevel', 'startTime', 'expirationTime'];
+
+function prop(node: IHeapNode, name: string): IHeapNode | null {
+  for (const e of node.references) {
+    if (e.type === 'property' && label(e) === name) return e.toNode;
+  }
+  return null;
+}
+
+/**
+ * Pending timers: a Node.js `Timeout` (`_onTimeout`, `_idleTimeout` is the
+ * delay, `_repeat` an interval), a scheduler task record (`callback`,
+ * `startTime`, `expirationTime`), and a browser's native timer holding its
+ * callback.
+ */
+export function pendingTimers(snapshot: IHeapSnapshot): Timer[] {
+  const hit = timerCache.get(snapshot);
+  if (hit != null) return hit;
+  const out: Timer[] = [];
+  snapshot.nodes.forEach((n: IHeapNode) => {
+    if (n.type === 'object' && n.name === 'Timeout') {
+      const cb = prop(n, '_onTimeout');
+      if (cb == null || cb.type !== 'closure') return;
+      const rep = prop(n, '_repeat');
+      out.push({
+        node: n,
+        callback: cb,
+        delay: numberValue(prop(n, '_idleTimeout')),
+        repeat: rep == null ? null : isNumberNode(rep),
+        kind: 'setTimeout',
+      });
+      return;
+    }
+    if (n.type === 'object' && n.edge_count >= TASK_SHAPE.length) {
+      const cb = prop(n, 'callback');
+      if (cb == null || cb.type !== 'closure') return;
+      if (!TASK_SHAPE.every(p => prop(n, p) != null)) return;
+      const start = numberValue(prop(n, 'startTime'));
+      const exp = numberValue(prop(n, 'expirationTime'));
+      out.push({
+        node: n,
+        callback: cb,
+        delay: start != null && exp != null ? exp - start : null,
+        repeat: null,
+        kind: 'scheduler task',
+      });
+      return;
+    }
+    if (n.type === 'native' && /^(DOMTimer|ScheduledAction)\b/.test(n.name)) {
+      for (const e of n.references) {
+        if (e.toNode.type === 'closure') {
+          out.push({
+            node: n,
+            callback: e.toNode,
+            delay: null,
+            repeat: null,
+            kind: 'browser timer',
+          });
+          break;
+        }
+      }
+    }
+  });
+  timerCache.set(snapshot, out);
+  return out;
+}
+
+/** The keys and values a Map, Set or Array holds (node ids), capped. */
+function entryIds(c: IHeapNode, cap = 200_000): Set<number> {
+  const out = new Set<number>();
+  const add = (n: IHeapNode) => {
+    for (const e of n.references) {
+      if (out.size >= cap) return;
+      if (
+        e.type === 'element' ||
+        e.type === 'internal' ||
+        e.type === 'hidden'
+      ) {
+        const t = e.toNode;
+        if (t.name.startsWith('system / ') && t.type !== 'string') continue;
+        out.add(t.id);
+      }
+    }
+  };
+  for (const e of c.references) {
+    const t = e.toNode;
+    if (e.name_or_index === 'table' || e.name_or_index === 'elements') add(t);
+  }
+  return out;
+}
+
+/**
+ * How a timer callback relates to the collection. `entry`: the callback's
+ * own scope (or a bound function's arguments) holds one of the collection's
+ * keys or values, the shape of a per-entry expiry or cleanup timer. `scope`:
+ * it can only see the collection or its owner through a scope every function
+ * there shares (a poller or a flush, not necessarily an eviction). Null when
+ * it does not reach them.
+ */
+function reaches(
+  fn: IHeapNode,
+  targets: ReadonlySet<number>,
+  entries: ReadonlySet<number>,
+  seen: Set<number> = new Set(),
+  depth = 0,
+): 'entry' | 'scope' | null {
+  if (seen.has(fn.id) || seen.size >= 8) return null;
+  seen.add(fn.id);
+  let sees = false;
+  const hits = (t: IHeapNode) =>
+    targets.has(t.id) || (t.type === 'object' && objectHolds(t, targets));
+  const nested = (t: IHeapNode): 'entry' | null => {
+    if (t.type !== 'closure' || depth >= 2) return null;
+    const r = reaches(t, targets, entries, seen, depth + 1);
+    sees ||= r === 'scope';
+    return r === 'entry' ? r : null;
+  };
+  if (fn.name === 'native_bind') {
+    let entry = false;
+    for (const e of fn.references) {
+      const t = e.toNode;
+      if (entries.has(t.id)) entry = true;
+      else if (hits(t)) sees = true;
+      else if (nested(t) != null) return 'entry';
+    }
+    return entry && sees ? 'entry' : sees ? 'scope' : null;
+  }
+  let ctx: IHeapNode | null = fn.getReferenceNode('context');
+  let entry = false;
+  for (let up = 0; ctx != null && up < 3; up++) {
+    let previous: IHeapNode | null = null;
+    for (const e of ctx.references) {
+      const t = e.toNode;
+      if (label(e) === 'previous') {
+        previous = t;
+        continue;
+      }
+      if (e.type !== 'context') continue;
+      if (up === 0 && entries.has(t.id)) entry = true;
+      if (hits(t)) sees = true;
+      else if (up === 0 && nested(t) != null) return 'entry';
+    }
+    ctx = previous;
+  }
+  return entry && sees ? 'entry' : sees ? 'scope' : null;
+}
+
+function objectHolds(o: IHeapNode, targets: ReadonlySet<number>): boolean {
+  if (targets.has(o.id)) return true;
+  for (const e of o.references) {
+    if (e.type === 'property' && targets.has(e.toNode.id)) return true;
+  }
+  return false;
+}
+
+const fmt = (n: number) => n.toLocaleString('en-US');
+
+/** The bound evidence for the collection a node is, or is held by. */
+export function boundEvidence(
+  snapshot: IHeapSnapshot,
+  node: IHeapNode,
+): BoundEvidence {
+  const numbers = numbersCaptured(snapshot);
+  const c = collectionFor(node);
+  const lines: string[] = [];
+  if (c == null) {
+    return {
+      verdict: numbers ? 'no-bound-found' : 'numbers not captured',
+      lines: [
+        `@${node.id} is not a Map, Set or Array and no collection holds it within 4 hops, so no cap applies; only timers were checked.`,
+      ],
+      summary: 'no collection to cap',
+      collection: null,
+      entries: null,
+      numbers,
+      timersChecked: 0,
+    };
+  }
+  const entries = countEntries(c);
+  const owners = ownersOf(c);
+  const targets = new Set<number>([c.id, ...owners.map(o => o.id)]);
+  const timers = pendingTimers(snapshot);
+  const entries_ = entryIds(c);
+  const how = timers.map(t => reaches(t.callback, targets, entries_));
+  const holding = timers.filter((_, i) => how[i] === 'entry');
+  const sharing = timers.filter((_, i) => how[i] === 'scope');
+  for (const t of holding.slice(0, 5)) {
+    lines.push(
+      `timer: ${t.kind} @${t.node.id} runs \`${t.callback.name || '(anonymous)'}\`, which sees the collection and holds one of its keys or values in its own scope (a per-entry expiry or cleanup)` +
+        (t.delay != null
+          ? `, delay ${fmt(t.delay)} ms`
+          : numbers
+            ? ', delay not recorded'
+            : ', delay not captured') +
+        (t.repeat === true
+          ? ' (repeating: a poll bounds it only if it evicts)'
+          : ''),
+    );
+  }
+  if (holding.length > 5) lines.push(`… ${holding.length - 5} more timer(s).`);
+  if (sharing.length > 0) {
+    lines.push(
+      `not counted: ${sharing.length} pending timer(s) (${[
+        ...new Set(sharing.map(t => t.callback.name || '(anonymous)')),
+      ]
+        .sort()
+        .slice(0, 4)
+        .map(n => `\`${n}\``)
+        .join(
+          ', ',
+        )}) see the collection but hold none of its entries (a poller, a flush or a sweep); it bounds the collection only if it evicts: read its source`,
+    );
+  }
+  const caps = capsOf(owners);
+  const size = entries ?? 0;
+  for (const {field, value} of caps.slice(0, 5)) {
+    lines.push(
+      `cap: \`${ownerName(field.owner)}.${field.name}\` = ${value != null ? fmt(value) : numbers ? '(no value)' : '(value not captured)'}` +
+        (value != null && entries != null
+          ? value >= size
+            ? ` (≥ ${fmt(size)} entries now)`
+            : ` (below the ${fmt(size)} entries now: not enforced on this collection)`
+          : ''),
+    );
+  }
+  const lru = lruShape(c, owners);
+  if (lru != null) {
+    lines.push(
+      `LRU shape: \`${ownerName(lru.owner)}\` holds this Map and a linked list (\`${lru.fields.join('`, `')}\`)`,
+    );
+  }
+  const consts = scopeNumbers(owners).filter(
+    f => !caps.some(x => x.field.node.id === f.node.id),
+  );
+  if (consts.length > 0) {
+    lines.push(
+      `numbers in the owning scope: ${consts
+        .slice(0, 6)
+        .map(f => `\`${f.name}\` = ${fmt(numberValue(f.node) as number)}`)
+        .join(', ')}`,
+    );
+  }
+  const enforced = caps.find(x => x.value != null && x.value >= size);
+  let verdict: BoundVerdict;
+  let summary: string;
+  if (holding.length > 0) {
+    verdict = 'bounded-by-time';
+    const t = holding[0];
+    summary = `${holding.length} pending timer(s) hold it (\`${t.callback.name || '(anonymous)'}\`${t.delay != null ? `, ${fmt(t.delay)} ms` : ''})`;
+  } else if (enforced != null) {
+    verdict = 'bounded-by-cap';
+    summary = `\`${ownerName(enforced.field.owner)}.${enforced.field.name}\` = ${fmt(enforced.value as number)}`;
+  } else if (lru != null) {
+    verdict = 'bounded-by-cap';
+    summary = `LRU shape on \`${ownerName(lru.owner)}\``;
+  } else if (!numbers) {
+    verdict = 'numbers not captured';
+    summary = `no timer or LRU shape holds it (${fmt(timers.length)} timers checked); a cap cannot be read from a capture without numeric values`;
+  } else {
+    verdict = 'no-bound-found';
+    summary = `no timer holds it (${fmt(timers.length)} checked) and no cap or LRU shape next to it`;
+  }
+  if (lines.length === 0) {
+    lines.push(
+      `no pending timer holds it (${fmt(timers.length)} checked), no cap field and no LRU shape on its ${owners.length} owner(s)`,
+    );
+  }
+  if (!numbers) lines.push(NUMBERS_NOT_CAPTURED + '.');
+  return {
+    verdict,
+    lines,
+    summary,
+    collection: c,
+    entries,
+    numbers,
+    timersChecked: timers.length,
+  };
+}

@@ -243,6 +243,10 @@ const GROUPS: Group[] = [
         'ONE numeric probe across an ordered ladder, with the per-cycle rate and a linear fit — the cheapest way to test a metric, since each rung loads once for all probes. A metric given as `{code, expect}` (flat, bounded, grows, absent, present) is a hypothesis: a PASS / FAIL / INCONCLUSIVE table opens the report.',
       ],
       [
+        'memlab_bound_evidence',
+        'Is the app bounding this collection? A pending per-entry expiry / cleanup timer (its callback holds one of the entries; with its delay), a `max` / `limit` / `capacity` field at or above its size, or an LRU shape: `bounded-by-time`, `bounded-by-cap`, `no-bound-found`, or `numbers not captured` when the capture has no numeric values.',
+      ],
+      [
         'memlab_rate_model',
         'Unbounded leak, or a working set whose size is just rate x window? Fits a line AND a saturating curve to one series and reports which the data supports, plus the implied plateau.',
       ],

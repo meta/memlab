@@ -56,9 +56,20 @@ from, for example `on port 9444 (from r12/run.json)`.
 
 ```js
 const v8 = require('v8');
-const snapshot = v8.writeHeapSnapshot();
+const snapshot = v8.writeHeapSnapshot(undefined, {exposeNumericValues: true});
 console.log(`Heap snapshot written to ${snapshot}`);
 ```
+
+## Capture Numbers
+
+A snapshot records the value of every number only when it is taken with
+numeric values on: **Include numerical values in capture** in DevTools,
+`captureNumericValue: true` over the DevTools protocol, or
+`exposeNumericValues: true` in Node.js. A cap such as `maxSize: 1000`, a
+counter and a timer's delay are numbers, so without them the server can tell
+neither a bounded collection from a leak nor how long a cleanup timer waits.
+`memlab_bound_evidence` then answers `numbers not captured`, and
+`helpers.value(id)` in `memlab_eval` and `memlab_get_value` return no value.
 
 ## From memlab
 

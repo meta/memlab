@@ -147,6 +147,7 @@ test('the header states the rule and the columns', () => {
   assert.match(text, /settle `rung_99_settle\.heapsnapshot`/);
   assert.match(text, /Leak candidate \(`yes`\) = the `Validate` gate PASSes/);
   assert.match(text, /\| Validate +\| Bound +\|/);
+  assert.match(text, /`Bound` is memlab_bound_evidence/);
 });
 
 test('steady growth that survives settle in production is a candidate', () => {
@@ -163,7 +164,16 @@ test('steady growth that survives settle in production is a candidate', () => {
     classification: 'leak',
     reasons: [],
   });
-  assert.equal(r.bound, null);
+  // Read on candidates only; this capture has no numeric values.
+  assert.equal(r.bound.verdict, 'numbers not captured');
+  assert.equal(r.bound.numbers_captured, false);
+});
+
+test('the Bound column is read only on rows that pass the rest of the gate', () => {
+  for (const r of rows) {
+    if (!r.candidate) assert.equal(r.bound, null, r.key);
+  }
+  assert.match(text, /\| numbers not captured +\|/);
 });
 
 test('every candidate is a Validate PASS and every other row a FAIL', () => {

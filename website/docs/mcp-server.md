@@ -50,6 +50,10 @@ The assistant picks the tools, runs them, and explains what it finds.
   snapshot, survives the idle snapshot, is held by production code, and
   nothing known bounds it. Every other row says what to report it as
   instead (one-time, transient, bounded, development-only).
+- **Does the app cap or expire it?** For a collection, the server looks for a
+  pending cleanup timer that holds its entries (with the delay), a size cap
+  next to it, or an LRU shape, and says when the snapshot holds no numbers to
+  tell.
 - **Has this growth been seen before?** A families file per app describes
   the populations earlier investigations already explained, with how to
   recognise the app from a snapshot's page address. When a snapshot matches,

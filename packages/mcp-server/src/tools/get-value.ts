@@ -12,6 +12,7 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {IHeapNode, IHeapSnapshot} from '@memlab/core';
 import {z} from 'zod';
 import {getSnapshot} from '../heap-state.js';
+import {numberValue, NUMBERS_NOT_CAPTURED} from '../numeric-values.js';
 import {
   formatBytes,
   formatNodeInline,
@@ -173,7 +174,7 @@ export function registerGetValue(server: McpServer): void {
     'memlab_get_value',
     'Decode the actual numeric value of a V8 SMI (Small Integer) or heap number node. ' +
       'V8 stores numbers as either SMI nodes (value encoded as id >> 1, self_size 0) or ' +
-      'heap number nodes (IEEE 754 doubles). This tool decodes them and shows which objects ' +
+      'heap number nodes (IEEE 754 doubles). A capture with numeric values on records every number exactly (CDP `captureNumericValue: true`); without it a heap number has no value and a SMI is decoded from its id. This tool decodes them and shows which objects ' +
       'reference the number and via which property name, providing the context needed to ' +
       'understand what the number represents. Essential when inspecting numeric properties ' +
       'like counters, capacities, or sizes that appear as opaque "smi number" or "heap number" nodes.',
@@ -226,8 +227,14 @@ export function registerGetValue(server: McpServer): void {
         );
         lines.push('');
 
-        const smiValue = decodeSmi(node);
-        if (smiValue !== null) {
+        const captured = numberValue(node);
+        const smiValue = captured == null ? decodeSmi(node) : null;
+        if (captured != null) {
+          lines.push(`**Value:** ${captured}`);
+          lines.push(
+            '**Source:** recorded by the capture (numeric values on), so it is exact.',
+          );
+        } else if (smiValue !== null) {
           const calibration = calibrateSmiDecode(snapshot);
           const shared = sharedSmiWarning(node);
           const trustworthy = calibration.verdict === 'holds' && shared == null;
@@ -260,7 +267,7 @@ export function registerGetValue(server: McpServer): void {
             lines.push(`**Note:** ${heapNum.raw}`);
             lines.push('');
             lines.push(
-              '_The V8 heap snapshot format does not include the raw IEEE 754 value for heap numbers. Check the property name and owner context below to infer meaning._',
+              `_No value: ${NUMBERS_NOT_CAPTURED}. Check the property name and owner context below to infer meaning._`,
             );
           } else if (node.type === 'number') {
             lines.push(`**Type:** Number node (unrecognized encoding)`);

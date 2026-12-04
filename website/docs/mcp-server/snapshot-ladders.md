@@ -61,9 +61,11 @@ it is not an aggregate engine class such as `system / PropertyArray`, a string
 class or `Object`, whose growth sums many unrelated owners. Every other row
 reads `FAIL <class>: <first reason>`, where the class is what to report it as:
 one-time, transient, bounded, dev, flat, aggregate, artifact or unknown. A row
-is a leak candidate (`yes`) exactly when it passes. The `Bound` column is a
-placeholder for now. The same rows are in `structuredContent.rows`, with the
-gate's verdict, class and every failed check under `validate`.
+is a leak candidate (`yes`) exactly when it passes. The `Bound` column is
+`memlab_bound_evidence` on the row's example node, read only for the rows
+that pass the rest of the gate: a bound fails the gate. The same rows are in
+`structuredContent.rows`, with the gate's verdict, class and every failed
+check under `validate`, and the bound evidence under `bound`.
 
 | Kind | Key | Per rung (→ settle) | Shape | Last-interval Δ | Settle residual | Production owner (dev cut) | Known family | Candidate | Validate |
 |---|---|---|---|--:|--:|---|---|---|---|
@@ -83,6 +85,23 @@ as. Write "production leak" or "unbounded" only for a PASS; in a draft,
 
 Then confirm each `yes` row with the tools below, and give every other row its
 one-line reason from its columns.
+
+### Is It Bounded?
+
+`memlab_bound_evidence({node_id})` (or `key`, a collection Key the table
+prints) looks at the collection a node is, or is held by, for the two bounds a
+heap shows. One is a pending timer (a Node.js `Timeout`, a scheduler task
+record or a browser timer) whose callback holds one of the collection's keys
+or values in its own scope: a per-entry expiry or cleanup, `bounded-by-time`,
+with the delay. A timer that only sees the collection, such as a top-level
+poller, is listed but not counted. The other is a cap next to it: a `max…`,
+`limit` or `capacity` field on its owner or in its closure scope at or above
+its current size, or an LRU shape (a Map plus a linked list),
+`bounded-by-cap`. Otherwise it answers `no-bound-found`, or `numbers not
+captured` when the snapshot was taken without numeric values (see
+[Capture Numbers](heap-snapshots.md#capture-numbers)), because a cap and a
+delay are numbers. Each answer lists its evidence; read the timer or the cap
+check in the source before citing it.
 
 ### A Ladder Investigation
 

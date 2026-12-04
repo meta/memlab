@@ -210,6 +210,13 @@ export function gateSection(r: VerdictRow, hasSettle: boolean): string[] {
       ['Check', '', 'Detail'],
       g.checks.map(c => [c.label, c.ok ? '✅' : '❌', c.detail]),
     ),
+    ...(r.bound != null
+      ? [
+          '',
+          `Bound evidence (memlab_bound_evidence on @${r.exampleId}): **${r.bound.verdict}**`,
+          ...r.bound.lines.map(l => `- ${l}`),
+        ]
+      : []),
     '',
     verdictLine(g),
   ];
@@ -318,7 +325,7 @@ async function evidenceGate(p: GateParams): Promise<{
 export function registerValidateFinding(server: McpServer): void {
   server.tool(
     'memlab_validate_finding',
-    'Two checks before a finding is filed. (1) The LEAK GATE on the ladder: pass a population (`key` — a Key from memlab_verdict_table, a class name, a collection label, a pending-chain owner or creator; or `population: "<kind>:<key>"`; or `node_ids` from one rung) with its ladder (`run_dir`, or `paths` / `handles` oldest first with the settle rung). It returns PASS only when the last-interval Δ > 0, the population survives settle, its Shape is `linear`, it is production-reachable after the dev cut, no known family says bounded / transient / dev-only, it has no artifact class and (for a class row) it is not an aggregate engine class. A FAIL lists every failed check and the class to report the population as (one-time, transient, bounded, dev, flat, aggregate, artifact, unknown). Only a PASS may be written up as a "production leak" or "unbounded"; memlab_verdict_table\'s Validate column is the same gate. ' +
+    'Two checks before a finding is filed. (1) The LEAK GATE on the ladder: pass a population (`key` — a Key from memlab_verdict_table, a class name, a collection label, a pending-chain owner or creator; or `population: "<kind>:<key>"`; or `node_ids` from one rung) with its ladder (`run_dir`, or `paths` / `handles` oldest first with the settle rung). It returns PASS only when the last-interval Δ > 0, the population survives settle, its Shape is `linear`, it is production-reachable after the dev cut, no known family says bounded / transient / dev-only, it has no artifact class, (for a class row) it is not an aggregate engine class, and memlab_bound_evidence finds no cleanup timer, cap or LRU shape on its example node (`numbers not captured` does not fail it, but says the capture cannot show a cap). A FAIL lists every failed check and the class to report the population as (one-time, transient, bounded, dev, flat, aggregate, artifact, unknown). Only a PASS may be written up as a "production leak" or "unbounded"; memlab_verdict_table\'s Validate column is the same gate. ' +
       '(2) The WRITE-UP check: pass the finding JSON (`finding` or `path`): `claim` ("leak", "fixed" or "not_a_leak") and `checks`, one entry per check with `status` ("measured", "unavailable", "not_applicable" or "blocked"); a measured check gives `evidence` (the tool call, run directory or snapshot) and `result`, any other status gives a `reason`. ' +
       `Every finding declares: ${Object.entries(FINDING_CHECKS)
         .map(([id, what]) => `\`${id}\` (${what})`)

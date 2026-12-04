@@ -15,6 +15,7 @@ import path from 'path';
 import {z} from 'zod';
 import {annotatorFor, type FamilyAnnotator} from '../app-families.js';
 import {registerScanCache} from '../auto-job.js';
+import {boundEvidence, type BoundEvidence} from '../bound-evidence.js';
 import {
   artifactLabel,
   classifyArtifact,
@@ -118,13 +119,17 @@ export interface VerdictRow {
   knownFamily: string | null;
   /** The leak gate (`leakGate`); a candidate is a PASS. */
   gate: GateResult;
+  /** `memlab_bound_evidence` on the example node; null when not read. */
+  bound: BoundEvidence | null;
+  /** `type::name` of a class (or node-ids) row, for the gate. */
+  classKey: string | null;
   candidate: boolean;
   exampleId: number | null;
 }
 
 /** The rule printed above the table. */
 export const VERDICT_RULE =
-  '_Leak candidate (`yes`) = the `Validate` gate PASSes: Shape `linear` with a non-zero last-interval Δ that is kept at settle, a production owner after the dev cut, no artifact class, not an aggregate engine class, and no known family that is bounded, transient or dev-only. Every other row FAILs with the class to report it as (one-time, transient, bounded, dev, flat, aggregate, artifact, unknown) and its first reason._';
+  '_Leak candidate (`yes`) = the `Validate` gate PASSes: Shape `linear` with a non-zero last-interval Δ that is kept at settle, a production owner after the dev cut, no artifact class, not an aggregate engine class, no known family that is bounded, transient or dev-only, and no bound evidence. Every other row FAILs with the class to report it as (one-time, transient, bounded, dev, flat, aggregate, artifact, unknown) and its first reason._';
 
 /** Restricts the rows to the populations named by one key (any growth). */
 export interface VerdictSelect {
@@ -441,10 +446,51 @@ export function verdictRows(
       knownFamily:
         family != null ? (annotator?.note(...familyKeys(c)) ?? null) : null,
       gate,
+      bound: null,
+      classKey: c.kind === 'class' ? c.key : null,
       candidate: gate.pass,
       exampleId: c.exampleId,
     };
   });
+}
+
+/**
+ * Bound evidence on each row's example node (`which`: the rows that pass the
+ * gate so far, or all), and the gate again with it: a bound is a FAIL.
+ */
+export function applyBounds(
+  snapshot: IHeapSnapshot,
+  rows: VerdictRow[],
+  which: 'pass' | 'all',
+): void {
+  for (const r of rows) {
+    if (r.exampleId == null || (which === 'pass' && !r.gate.pass)) continue;
+    const node = snapshot.getNodeById(r.exampleId);
+    if (node == null) continue;
+    r.bound = boundEvidence(snapshot, node);
+    const {type, name} =
+      r.classKey != null ? splitClassKey(r.classKey) : {type: '', name: ''};
+    r.gate = leakGate({
+      kind: r.kind,
+      type,
+      name,
+      shape: r.shape,
+      settle: r.settle,
+      ownerKind: r.ownerKind,
+      artifact: r.artifact,
+      family: r.family,
+      bound: {verdict: r.bound.verdict, detail: r.bound.summary},
+    });
+    r.candidate = r.gate.pass;
+  }
+}
+
+/** The Bound cell: the verdict, and what decided it when it bounds. */
+export function boundCell(b: BoundEvidence | null): string {
+  if (b == null) return '—';
+  return /^bounded/.test(b.verdict)
+    ? `**${b.verdict}**: ${b.summary}`
+    : b.verdict;
 }
 
 function signed(n: number): string {
@@ -490,7 +536,7 @@ export function verdictTable(rows: readonly VerdictRow[]): string {
       r.knownFamily ?? '—',
       r.candidate ? '**yes**' : '—',
       gateCell(r.gate).replace(/\|/g, '\\|'),
-      '—',
+      clampLabel(boundCell(r.bound), 90).replace(/\|/g, '\\|'),
     ]),
     new Set([4, 5]),
   );
@@ -717,7 +763,11 @@ export async function computeVerdictTable(
       ? []
       : await withSnapshotAt(last.localPath, snap => {
           findExamples(snap, cands);
-          return verdictRows(cands, cycles, snap, annotator);
+          const out = verdictRows(cands, cycles, snap, annotator);
+          // A named population is read in full; a table only for its
+          // candidates (a scan for timers per snapshot, cached).
+          applyBounds(snap, out, select != null ? 'all' : 'pass');
+          return out;
         });
   return {
     rows,
@@ -791,7 +841,14 @@ export async function computeIdsVerdict(
       votes.set(k, (votes.get(k) ?? 0) + 1);
     }
     const top = [...votes].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
-    return {classOf, top, owner: ownerOfAny(snap, [...classOf.keys()])};
+    const first = [...classOf.keys()][0];
+    const firstNode = first != null ? snap.getNodeById(first) : null;
+    return {
+      classOf,
+      top,
+      owner: ownerOfAny(snap, [...classOf.keys()]),
+      bound: firstNode != null ? boundEvidence(snap, firstNode) : null,
+    };
   });
   if (seed.top == null) {
     throw new Error(
@@ -840,6 +897,10 @@ export async function computeIdsVerdict(
     ownerKind: seed.owner.kind,
     artifact,
     family,
+    bound:
+      seed.bound != null
+        ? {verdict: seed.bound.verdict, detail: seed.bound.summary}
+        : null,
   });
   const row: VerdictRow = {
     kind: 'nodes',
@@ -854,6 +915,8 @@ export async function computeIdsVerdict(
     family,
     knownFamily: family != null ? (annotator?.note(name) ?? null) : null,
     gate,
+    bound: seed.bound,
+    classKey: seed.top,
     candidate: gate.pass,
     exampleId: [...seed.classOf.keys()][0] ?? null,
   };
@@ -892,7 +955,15 @@ export function verdictRowJson(r: VerdictRow): Record<string, unknown> {
     known_family_note: r.knownFamily,
     candidate: r.candidate,
     validate: gateJson(r.gate),
-    bound: null,
+    bound:
+      r.bound != null
+        ? {
+            verdict: r.bound.verdict,
+            summary: r.bound.summary,
+            evidence: r.bound.lines,
+            numbers_captured: r.bound.numbers,
+          }
+        : null,
     example_id: r.exampleId,
   };
 }
@@ -900,7 +971,7 @@ export function verdictRowJson(r: VerdictRow): Record<string, unknown> {
 export function registerVerdictTable(server: McpServer): void {
   server.tool(
     'memlab_verdict_table',
-    'One verdict row per candidate population of a ladder: the top growing classes (V8 engine classes left out), collections, detached DOM element types, pending-promise chains and listener groups (`top` of each kind, by growth). Each row has its counts per rung and at settle, the growth Shape, the last-interval Δ, the settle residual, the owner on the production path once every dev edge is cut (or dev-only), the artifact class, the known family and its verdict, and the leak gate (`Validate`: PASS, or FAIL with the class to report the row as — one-time, transient, bounded, dev, flat, aggregate, artifact, unknown — and its first reason; the same gate as memlab_validate_finding). A candidate is a PASS. `Bound` is a placeholder. Also returned as JSON (`structuredContent.rows`). Pass `run_dir` (the settle rung is read from run.json) or `paths` (oldest first; a file named `*settle*` is the settle rung; resident handles work too).',
+    'One verdict row per candidate population of a ladder: the top growing classes (V8 engine classes left out), collections, detached DOM element types, pending-promise chains and listener groups (`top` of each kind, by growth). Each row has its counts per rung and at settle, the growth Shape, the last-interval Δ, the settle residual, the owner on the production path once every dev edge is cut (or dev-only), the artifact class, the known family and its verdict, and the leak gate (`Validate`: PASS, or FAIL with the class to report the row as — one-time, transient, bounded, dev, flat, aggregate, artifact, unknown — and its first reason; the same gate as memlab_validate_finding). A candidate is a PASS. `Bound` is memlab_bound_evidence on the example node of each row that passes the rest of the gate (bounded-by-time, bounded-by-cap, no-bound-found, or numbers not captured); a bound fails the gate. Also returned as JSON (`structuredContent.rows`). Pass `run_dir` (the settle rung is read from run.json) or `paths` (oldest first; a file named `*settle*` is the settle rung; resident handles work too).',
     {
       run_dir: z
         .string()
@@ -976,7 +1047,7 @@ export function registerVerdictTable(server: McpServer): void {
           `## Verdict table (${labels.length} rungs: ${labels[0]} → ${labels[labels.length - 1]}${t.settleLabel != null ? `, settle \`${t.settleLabel}\`` : ', no settle rung'})`,
           '',
           VERDICT_RULE,
-          `**${formatNumber(candidates)} leak candidate(s)** of ${formatNumber(rows.length)} rows (top ${formatNumber(top)} per kind by growth). \`*\` before an owner: the shortest path crosses a dev edge, and this production path survives the cut. \`Validate\` is the leak gate \`memlab_validate_finding\` applies to one population (FAIL <class>: first reason, (+N) more); only a PASS row may be written up as a production leak or "unbounded". \`Bound\` is a placeholder (—).` +
+          `**${formatNumber(candidates)} leak candidate(s)** of ${formatNumber(rows.length)} rows (top ${formatNumber(top)} per kind by growth). \`*\` before an owner: the shortest path crosses a dev edge, and this production path survives the cut. \`Validate\` is the leak gate \`memlab_validate_finding\` applies to one population (FAIL <class>: first reason, (+N) more); only a PASS row may be written up as a production leak or "unbounded". \`Bound\` is memlab_bound_evidence, read only on rows that pass the rest of the gate (— elsewhere); a bound fails the gate, and \`numbers not captured\` means the capture cannot show a cap or a delay.` +
             (t.settleLabel == null
               ? ` No settle rung${t.settleNote != null ? ` (${t.settleNote})` : ''}, so nothing is a candidate: survival is unknown.`
               : ''),

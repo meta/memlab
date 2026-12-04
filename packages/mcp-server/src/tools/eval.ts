@@ -30,6 +30,7 @@ import {
 import {sizeInput, withSizeHint} from '../byte-size.js';
 import {spillResult} from '../result-spill.js';
 import {minifiedSignal} from '../minified.js';
+import {numbersCaptured, numberValue} from '../numeric-values.js';
 import {promiseReactions, reactionHandlers} from '../promise-chains.js';
 import {whereOf} from './error-callsites.js';
 import {readProbeSets, saveMetric} from '../probe-sets.js';
@@ -1765,6 +1766,7 @@ const HELPER_NAMES = [
   'newest',
   'nodeBrief',
   'nodesByClass',
+  'numbersCaptured',
   'ownProps',
   'ownPropNodes',
   'owner',
@@ -1798,6 +1800,7 @@ const HELPER_NAMES = [
   'stringsBySize',
   'stringsWithPrefix',
   'targets',
+  'value',
   'walk',
   'walkChain',
   'withProp',
@@ -2323,6 +2326,7 @@ export function registerEval(server: McpServer): void {
             'stringsBySize({minLen=1000, limit=1000})->[{id, length}] (flat string nodes longest first, from an index built once per snapshot; Node.js snapshots truncate string contents at 1024 characters), ' +
             'scripts({match?})->[{id, url, sourceId, length}] (every script and its source string, longest first; read one with stringValue(sourceId, {maxLen}) — a source search over these does not scan every string node), ' +
             'stringsWithPrefix(prefix, {limit?})->ids[] (string nodes whose value starts with prefix, e.g. "blob:"; bucketed once per snapshot, so repeated prefix questions do not re-walk the heap — for a per-rung COUNT across a ladder, `memlab_string_prefix_census` answers from the sidecar index without loading at all), ' +
+            'value(nodeOrId, prop?)->number|null (the captured value of a number node, or of `node[prop]`; null when the capture has no numeric values: check numbersCaptured()), numbersCaptured()->boolean (whether this capture recorded numbers: caps, limits, counters, timer delays), ' +
             'promiseReactions(promiseOrId, {cap?})->{count, ids, truncated, state, handlers: [{id, fn, where}]}|null (the `.then` reactions attached to an UNSETTLED promise, walked by node type — count 0 / state "settled" means it settled; state "not a promise" means the id is not a Promise; handlers are the first 20 distinct `.then` callbacks with module and position), ' +
             'pathTree()->{subtreeBytes(id), parent(id), children(id, {minBytes?, limit?})->[{id,name,edge,bytes}], roots()} (the shortest-path tree with app bytes per subtree — it partitions the heap, so shared caches keep their size; built ONCE per snapshot and kept across calls), ' +
             "familyOf(nodeOrId)->family|null (nearest framework family on the dominator chain, as memlab_memory_partition counts it), pathLabel(nodeOrId)->`module:<Name>.<export>`|`global:<name>`|`script:<file>:<line>:<col>`|… (first owner on the shortest path; minification-safe; `script:` names the nearest closure's code when the path has no module or global owner), shapeFamily(nodeOrId)->family|null (the node's own record family by property names) — all memoized per snapshot, " +
@@ -3483,6 +3487,24 @@ export async function runEval({
     // The reactions attached to an unsettled promise, followed by node type:
     // V8 links them through a slot-indexed edge, and walking the wrong slot
     // reads a chain of 1.
+    // The captured value of a number node, or of `node[prop]`.
+    const valueHelper = (
+      nodeOrId: number | {id: number},
+      prop?: string,
+    ): number | null => {
+      const node = resolveNode(nodeOrId);
+      if (node == null) return null;
+      if (prop == null) return numberValue(node);
+      for (const e of node.references) {
+        if (
+          (e.type === 'property' || e.type === 'context') &&
+          String(e.name_or_index) === prop
+        ) {
+          return numberValue(e.toNode);
+        }
+      }
+      return null;
+    };
     const promiseReactionsHelper = (
       nodeOrId: number | {id: number},
       opts?: {cap?: number},
@@ -6630,6 +6652,8 @@ export async function runEval({
       moduleExportProp: moduleExportPropHelper,
       minified,
       promiseReactions: promiseReactionsHelper,
+      value: valueHelper,
+      numbersCaptured: () => numbersCaptured(snapshot),
       pathTree: pathTreeHelper,
       familyOf: familyOfHelper,
       isArtifact: isArtifactHelper,
@@ -7677,6 +7701,8 @@ export const HELPER_RETURNS: Readonly<Record<string, string>> = {
   module: 'object | null',
   ctxVars: 'object | null',
   promiseReactions: 'object | null',
+  value: 'number | null',
+  numbersCaptured: 'boolean',
   owner: 'object',
   elements: 'object | null',
   pathTree: 'object',
@@ -7786,6 +7812,8 @@ function describeEnvLines(): string[] {
     ).map(([shape, names]) => `- ${shape}: ${names.join(', ')}`),
     '',
     '## Collection / shape / index helpers (prefer these over hand-rolling)',
+    '- `helpers.value(nodeOrId, prop?) -> number | null` — the value of a number node (`smi number` / `heap number`), or of the numeric property `prop` of a node: a cap (`maxSize`), a counter, a timer delay. Only a capture with numeric values records them (CDP `captureNumericValue: true`, `v8.writeHeapSnapshot(file, {exposeNumericValues: true})`); otherwise it is null, and `helpers.numbersCaptured()` says false.',
+    '- `helpers.numbersCaptured() -> boolean` — whether this capture recorded numeric values.',
     '- `helpers.stringValue(nodeOrId, {maxLen=10000, slices="parent"}) -> string` — text of any string node. Flattens `(concatenated string)` ropes and reads a `(sliced string)` as its whole parent (the snapshot records no slice offset); `slices: "marker"` renders `‹slice›` instead, for grouping. The snapshot keeps only the first 1,024 chars of a flat string, so a longer one comes back cut (with a warning): its `.length` is not the string length, and equal texts are the same string only if `self_size` matches too. `toStringNode().stringValue` returns `<sliced string of @id>` for a slice and throws on a broken rope.',
     '- `helpers.mapEntries(mapId, limit=1000) -> [{key, value}]` and `helpers.setElements(setId, limit=1000) -> [brief]` — CORRECT Map/Set/WeakMap enumeration. Handles browser `internal`-typed backing slots and SMI-value gaps (naive `type === "element"` filtering or positional `[i],[i+1]` pairing silently returns 0 / mispairs). Each brief is a plain summary `{id, name, type, self_size, retained_size, string}`, NOT a node: `.references` on it is undefined. A call that hits its limit prints a warning.',
     '- `helpers.mapEntryNodes(mapId, limit?) -> [{keyNode, valueNode}]` and `helpers.setElementNodes(setId, limit?) -> [node]` — the same enumeration returning NODES (`.references`, `.self_size`, `.id` work; `valueNode` is null for an SMI value), with no default cap. Use these to count entries or walk into them. All four also take the backing store of a Map or Set (`table`), or a hidden class (`system / Map`) that only one Map/Set uses, and read the owning collection (with a note).',
