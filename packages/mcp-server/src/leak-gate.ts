@@ -22,7 +22,10 @@
  */
 
 import type {KnownFamily} from './known-families.js';
-import type {GrowthShapeResult} from './ladder-shape.js';
+import {
+  SETTLE_DRAIN_THRESHOLD,
+  type GrowthShapeResult,
+} from './ladder-shape.js';
 
 /** What a FAILed population should be reported as. */
 export type GateClass =
@@ -205,7 +208,12 @@ export function leakGate(i: GateInput): GateResult {
         : `last-interval Δ ${s.lastDelta > 0 ? '+' : ''}${s.lastDelta}`,
     failClass: s.shape === 'step→flat' ? 'one-time' : 'flat',
   });
-  const drained = s.shape === 'drains-at-settle';
+  // Read from the share kept, not only the Shape: a row whose Shape was
+  // forced to `unknown` (ids renumbered, a rung unread) printed "survives
+  // settle ✅ 0% of the growth kept at settle".
+  const drained =
+    s.shape === 'drains-at-settle' ||
+    (s.settleKept != null && s.settleKept <= SETTLE_DRAIN_THRESHOLD);
   add({
     id: 'settle',
     label: 'survives settle',
@@ -225,7 +233,7 @@ export function leakGate(i: GateInput): GateResult {
     detail:
       s.shape === 'linear'
         ? 'every interval grows at a similar or rising rate'
-        : `Shape \`${s.shape}\`${drained ? ` (driven: ${s.driven})` : ''}: ${SHAPE_WHY[s.shape] ?? s.shape}`,
+        : `Shape \`${s.shape}\`${s.shape === 'drains-at-settle' ? ` (driven: ${s.driven})` : ''}: ${SHAPE_WHY[s.shape] ?? s.shape}`,
     failClass: shapeClass(s),
   });
   add({

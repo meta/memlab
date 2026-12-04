@@ -80,6 +80,28 @@ test('drained at settle is transient; no settle rung is unknown', () => {
   assert.ok(g.reasons.some(r => /no settle rung/.test(r.detail)));
 });
 
+test('a Shape forced to unknown still fails "survives settle" when nothing is kept', () => {
+  // As validate_finding does for renumbered node ids.
+  const shape = {
+    ...growthShape([2, 4, 6, 8], {settle: 2}),
+    shape: 'unknown',
+    leakCandidate: false,
+  };
+  const g = leakGate({
+    kind: 'ids',
+    shape,
+    settle: 2,
+    ownerKind: 'production',
+    artifact: null,
+    family: null,
+  });
+  const settle = g.checks.find(c => c.id === 'settle');
+  assert.equal(settle.ok, false);
+  assert.match(settle.detail, /^0% of the growth kept at settle$/);
+  const s2 = g.checks.find(c => c.id === 'shape');
+  assert.doesNotMatch(s2.detail, /driven:/);
+});
+
 test('dev-only and a bounded family win over the shape', () => {
   assert.equal(
     base([0, 200, 200, 200], 200, {ownerKind: 'dev-only'}).classification,
