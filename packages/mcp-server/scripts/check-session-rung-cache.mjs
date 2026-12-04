@@ -530,3 +530,44 @@ test("a compressed rung's handle and `r<N>` are the rung's, not its temp file's"
   assert.equal(handle, 'rung_01_c35');
   assert.equal(hs.resolveHandle('r1'), handle);
 });
+
+test('the rung cache is listed where the resident snapshots are', async () => {
+  hs.clearAllSnapshots();
+  assert.equal(hs.cachedRungLine(), null);
+  const p = file('rung_02_c20.heapsnapshot');
+  hs.setSnapshot(
+    {},
+    p,
+    {...meta('rung_02_c20.heapsnapshot'), totalSize: 3 << 20},
+    {
+      replace: false,
+    },
+  );
+  hs.setCachedHandle('rung_02_c20', true);
+  hs.restoreCurrentHandle(null);
+  assert.equal(hs.listSnapshots().length, 0);
+  assert.equal(
+    hs.cachedRungLine(),
+    '1 parsed rung(s) in the rung cache (not listed above; 3 MB of heap): rung_02_c20',
+  );
+  const {registerServerStatus} = await import(
+    pathToFileURL(path.join(dist, 'tools', 'server-status.js')).href
+  );
+  let handler;
+  registerServerStatus({
+    tool: (...a) => {
+      handler = a.at(-1);
+    },
+  });
+  const text = (await handler({all: false}, {})).content
+    .map(c => c.text)
+    .join('\n');
+  assert.match(
+    text,
+    /- Resident snapshots: 0\n {2}\(none loaded by memlab_load_snapshot\)/,
+  );
+  assert.match(
+    text,
+    /- 1 parsed rung\(s\) in the rung cache \(not listed above; 3 MB of heap\): rung_02_c20/,
+  );
+});

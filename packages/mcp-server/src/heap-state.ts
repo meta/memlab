@@ -628,6 +628,25 @@ export function listSnapshots(opts?: {
 }
 
 /**
+ * The session rung cache's residents (parsed rungs kept between calls, not
+ * in `listSnapshots()`), for a status line: they are most of the memory a
+ * long ladder session holds.
+ */
+export function cachedRungLine(): string | null {
+  const cached = [...loaded.values()]
+    .map(l => l.metadata)
+    .filter(m => isCachedHandle(m.handle));
+  if (cached.length === 0) return null;
+  const total = cached.reduce((n, m) => n + (m.totalSize ?? 0), 0);
+  const names = cached.map(m => m.handle);
+  return (
+    `${cached.length} parsed rung(s) in the rung cache (not listed above; ` +
+    `${(total / (1024 * 1024)).toFixed(0)} MB of heap): ` +
+    `${names.slice(0, 8).join(', ')}${names.length > 8 ? `, … ${names.length - 8} more` : ''}`
+  );
+}
+
+/**
  * A fallback active handle: a snapshot the user loaded, never a cached rung.
  * With only cached rungs left, no snapshot is active.
  */

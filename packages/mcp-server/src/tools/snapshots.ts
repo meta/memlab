@@ -12,6 +12,7 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {z} from 'zod';
 import {releaseMemory} from '../memory-release.js';
 import {
+  cachedRungLine,
   listSnapshots,
   getCurrentHandle,
   setCurrentSnapshot,
@@ -178,10 +179,12 @@ export function registerSnapshots(server: McpServer): void {
         // list
         const all = listSnapshots();
         const cur = getCurrentHandle();
+        const cachedLine = cachedRungLine();
         if (all.length === 0) {
           return textResult(
             [
               'No snapshots loaded. Use memlab_load_snapshot first.',
+              ...(cachedLine != null ? [cachedLine + '.'] : []),
               ...configChanges,
             ].join('\n'),
           );
@@ -193,6 +196,7 @@ export function registerSnapshots(server: McpServer): void {
               `${formatBytes(m.totalSize)}, ${formatNumber(m.nodeCount)} nodes (${m.env})`,
           );
         }
+        if (cachedLine != null) lines.push(cachedLine + '.');
         if (configChanges.length > 0) lines.push('', ...configChanges);
         return textResult(lines.join('\n'));
       } catch (err) {

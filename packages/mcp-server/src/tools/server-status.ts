@@ -19,7 +19,11 @@ import {fixStatusCommand, lastFixStatusOutcome} from '../fix-status.js';
 import {recordUploadCommand, recordUploadLine} from '../record-upload.js';
 import {uploadStatusLine} from '../upload-status.js';
 import {reaperEvents, reaperSettings} from '../memory-reaper.js';
-import {listSnapshots, getCurrentHandle} from '../heap-state.js';
+import {
+  cachedRungLine,
+  listSnapshots,
+  getCurrentHandle,
+} from '../heap-state.js';
 import {
   formatBytes,
   formatNumber,
@@ -148,9 +152,15 @@ export function registerServerStatus(server: McpServer): void {
             `  ${m.handle === cur ? '→' : ' '} ${m.handle} — ${m.fileName}, ${formatBytes(m.totalSize)}, ${formatNumber(m.nodeCount)} nodes`,
           );
         }
+        const cachedLine = cachedRungLine();
         if (all.length === 0) {
-          lines.push('  (none loaded — use memlab_load_snapshot)');
+          lines.push(
+            cachedLine != null
+              ? '  (none loaded by memlab_load_snapshot)'
+              : '  (none loaded — use memlab_load_snapshot)',
+          );
         }
+        if (cachedLine != null) lines.push(`- ${cachedLine}`);
         const pops = populationLines();
         if (pops.length > 0) {
           lines.push(
