@@ -47,12 +47,19 @@ after(() => fs.rmSync(dir, {recursive: true, force: true}));
 
 class LintLeakFixture {}
 class LintStepFixture {}
+class LintHolderFixture {
+  constructor() {
+    this.items = [];
+  }
+}
 const leaks = [];
 const steps = [];
-globalThis.__reportLintFixture = {leaks, steps};
+const holder = new LintHolderFixture();
+globalThis.__reportLintFixture = {leaks, steps, holder};
 const rungs = [];
 for (let i = 0; i < 4; i++) {
   if (i > 0) for (let k = 0; k < 40; k++) leaks.push(new LintLeakFixture());
+  if (i > 0) for (let k = 0; k < 25; k++) holder.items.push({i, k});
   if (i === 1) for (let k = 0; k < 200; k++) steps.push(new LintStepFixture());
   rungs.push(
     v8.writeHeapSnapshot(path.join(dir, `rung_0${i}_c${i * 10}.heapsnapshot`)),
@@ -218,4 +225,62 @@ test('each claim is recomputed with the leak gate and contradictions are flagged
     text,
     /\*\*Fix before filing:\*\* line 7 `LintStepFixture`, line 8 `LintLeakFixture`, line 11 `LintLeakFixture`/,
   );
+});
+
+const lintOf = async (body, name) => {
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, body);
+  let shape;
+  let handler;
+  registerReportLint({
+    tool: (...a) => {
+      shape = a[2];
+      handler = a.at(-1);
+    },
+  });
+  const res = await handler(
+    z.object(shape).parse({path: file, paths: [...rungs, settle]}),
+    {},
+  );
+  return {res, text: res.content.map(c => c.text).join('\n')};
+};
+
+test('a dotted population named without backticks is checked', async () => {
+  assert.deepEqual(
+    parseReportClaims(
+      'LintHolderFixture.items is an unbounded production leak.',
+    ).map(c => [c.key, c.claims, c.bare]),
+    [['LintHolderFixture.items', ['unbounded', 'leak'], true]],
+  );
+  const {res, text} = await lintOf(
+    [
+      '# Report',
+      '',
+      'LintHolderFixture.items is an unbounded production leak.',
+      'Some.Thing is a leak too, but no verdict row has that name.',
+      'The cache is bounded.',
+    ].join('\n'),
+    'BARE.md',
+  );
+  const rows = res.structuredContent.rows;
+  assert.equal(rows.length, 1, text);
+  assert.equal(rows[0].key, 'LintHolderFixture.items');
+  assert.equal(rows[0].gate, 'PASS', text);
+  assert.equal(rows[0].verdict, 'ok', text);
+  assert.deepEqual(res.structuredContent.unchecked_lines, [5]);
+  assert.match(
+    text,
+    /1 line\(s\) state a classification but name no population, so they were NOT checked\*\* \(line 5\)/,
+  );
+});
+
+test('a report with no named claim says nothing was checked', async () => {
+  const {res, text} = await lintOf(
+    'The heap is a production leak, and the store is unbounded.\n',
+    'NONE.md',
+  );
+  assert.equal(res.structuredContent.claims, 0);
+  assert.match(text, /^## Report lint: NOTHING WAS CHECKED/);
+  assert.match(text, /wrap each population name in backticks/);
+  assert.deepEqual(res.structuredContent.unchecked_lines, [1]);
 });

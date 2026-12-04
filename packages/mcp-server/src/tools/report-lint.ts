@@ -38,6 +38,8 @@ export interface ReportClaim {
   key: string;
   claims: ClaimClass[];
   text: string;
+  /** Named without backticks (a dotted name such as `Logger.logs` in prose). */
+  bare?: boolean;
 }
 
 /** Claim words, most specific first; each line can carry several. */
@@ -144,6 +146,29 @@ const keysOf = (line: string): string[] =>
     .filter(isPopulationKey);
 
 /**
+ * Population names written without backticks: dotted names whose owner is a
+ * class-like word (`LoggerImpl.logs`, `ProfilerImpl.seen`). A report that
+ * wrote "LoggerImpl.logs is an unbounded production leak" had its claims
+ * all skipped. Only a name that matches a verdict row is checked.
+ */
+export function bareKeysOf(line: string): string[] {
+  const prose = line.replace(/`[^`\n]*`/g, ' ').replace(/\S+:\/\/\S+/g, ' ');
+  const out: string[] = [];
+  for (const m of prose.matchAll(
+    /(?<![\w$./#@-])([A-Za-z_$][\w$]*(?:\.[A-Za-z_$#][\w$]*)+)(?![\w$/(-])/g,
+  )) {
+    const key = m[1].replace(/\.$/, '');
+    const owner = key.split('.')[0];
+    if (!/[A-Z]/.test(owner)) continue;
+    if (/\.(heapsnapshot|md|json|ts|tsx|js|mjs|py|txt|html|css)$/i.test(key)) {
+      continue;
+    }
+    if (isPopulationKey(key) && !out.includes(key)) out.push(key);
+  }
+  return out;
+}
+
+/**
  * Every claim in a markdown report: per line, the populations it names in
  * backticks and the classifications it states. A line with a classification
  * and no name takes the names of the heading above it.
@@ -159,14 +184,22 @@ export function parseReportClaims(markdown: string): ReportClaim[] {
       return;
     }
     if (inFence || line === '') return;
-    const keys = keysOf(line);
+    const ticked = keysOf(line);
+    const bare = ticked.length === 0 ? bareKeysOf(line) : [];
+    const keys = ticked.length > 0 ? ticked : bare;
     const isHeading = /^#{1,6}\s/.test(line);
     if (isHeading) headingKeys = keys;
     const claims = claimsOf(line.replace(/`[^`\n]*`/g, ' '));
     if (claims.length === 0) return;
     const named = keys.length > 0 ? keys : headingKeys;
     for (const key of named) {
-      out.push({line: i + 1, key, claims, text: clampLabel(line, 160)});
+      out.push({
+        line: i + 1,
+        key,
+        claims,
+        text: clampLabel(line, 160),
+        ...(bare.includes(key) ? {bare: true} : {}),
+      });
     }
   });
   return out;
@@ -303,7 +336,9 @@ export async function lintReport(p: ReportLintParams): Promise<{
     settleLabel = t.settleLabel;
     byKey.set(key, t.rows[0] ?? null);
   }
-  const rows = claims.map((claim): LintRow => {
+  // A bare name that is no population was prose, not a claim.
+  const checked = claims.filter(c => !c.bare || byKey.get(c.key) != null);
+  const rows = checked.map((claim): LintRow => {
     const row = byKey.get(claim.key) ?? null;
     if (row == null) {
       return {
@@ -318,13 +353,36 @@ export async function lintReport(p: ReportLintParams): Promise<{
     const why = contradictions(claim.claims, row);
     return {claim, row, verdict: why.length > 0 ? 'contradiction' : 'ok', why};
   });
-  return {rows, claims: claims.length, labels, settleLabel};
+  return {rows, claims: checked.length, labels, settleLabel};
+}
+
+/**
+ * Lines that state a classification but name no population, in backticks or
+ * as a dotted name: those claims were not checked.
+ */
+export function unnamedClaimLines(markdown: string): number[] {
+  const out: number[] = [];
+  let headingNamed = false;
+  let inFence = false;
+  markdown.split('\n').forEach((raw, i) => {
+    const line = raw.trim();
+    if (line.startsWith('```')) {
+      inFence = !inFence;
+      return;
+    }
+    if (inFence || line === '') return;
+    const named = keysOf(line).length > 0 || bareKeysOf(line).length > 0;
+    if (/^#{1,6}\s/.test(line)) headingNamed = named;
+    if (named || headingNamed) return;
+    if (claimsOf(line.replace(/`[^`\n]*`/g, ' ')).length > 0) out.push(i + 1);
+  });
+  return out;
 }
 
 export function registerReportLint(server: McpServer): void {
   server.tool(
     'memlab_report_lint',
-    'Check a written leak report (markdown) against its ladder before it is filed. Reads each claim — a population named in backticks (a class, a collection key such as `Logger.logs`, as memlab_verdict_table prints it) with a classification on the same line or under a heading that names it: "production leak", "unbounded", "dev-only", "bounded" / "plateau" / "one-time", "transient", "not a leak" — recomputes that population with the leak gate on the ladder (`run_dir`, or `paths` / `handles` oldest first with the settle rung), and flags every contradiction: "claims unbounded, but the last-interval Δ is 0", "claims dev-only, but a production path survives the dev cut", "claims a production leak, but the leak gate FAILs <class>", "claims bounded, but the gate PASSes". The last step of a ladder report: fix every CONTRADICTION row (or name the evidence that overturns the gate) before filing.',
+    'Check a written leak report (markdown) against its ladder before it is filed. Reads each claim — a population named in backticks (a class, a collection key such as `Logger.logs`, as memlab_verdict_table prints it), or a dotted name such as Logger.logs written without them when a verdict row has that name, with a classification on the same line or under a heading that names it: "production leak", "unbounded", "dev-only", "bounded" / "plateau" / "one-time", "transient", "not a leak" — recomputes that population with the leak gate on the ladder (`run_dir`, or `paths` / `handles` oldest first with the settle rung), and flags every contradiction: "claims unbounded, but the last-interval Δ is 0", "claims dev-only, but a production path survives the dev cut", "claims a production leak, but the leak gate FAILs <class>", "claims bounded, but the gate PASSes". Lines that state a classification but name no population are counted as not checked, and a report with no named claim says NOTHING WAS CHECKED. The last step of a ladder report: fix every CONTRADICTION row (or name the evidence that overturns the gate) before filing.',
     {
       path: z.string().describe('The markdown report to check.'),
       run_dir: z
@@ -382,10 +440,17 @@ export function registerReportLint(server: McpServer): void {
           );
         }
         const res = await lintReport(params);
+        const unnamed = unnamedClaimLines(fs.readFileSync(params.path, 'utf8'));
+        const unnamedNote =
+          unnamed.length > 0
+            ? `**${formatNumber(unnamed.length)} line(s) state a classification but name no population, so they were NOT checked** (line ${unnamed.slice(0, 12).join(', ')}${unnamed.length > 12 ? ', …' : ''}): write the population as memlab_verdict_table prints its Key, in backticks (\`Logger.logs\`).`
+            : null;
         if (res.claims === 0) {
           return structuredResult(
-            '## Report lint\n\nNo claims found: no line names a population in backticks next to a classification ("production leak", "unbounded", "dev-only", "bounded", "transient", "not a leak").',
-            {claims: 0, rows: []},
+            '## Report lint: NOTHING WAS CHECKED\n\n' +
+              'No claims found: no line names a population (in backticks, or a dotted name such as `Logger.logs` that a verdict row has) next to a classification ("production leak", "unbounded", "dev-only", "bounded", "transient", "not a leak"). A clean result here says nothing about the report: wrap each population name in backticks as memlab_verdict_table prints its Key and run it again.' +
+              (unnamedNote != null ? `\n\n${unnamedNote}` : ''),
+            {claims: 0, rows: [], unchecked_lines: unnamed},
           );
         }
         const bad = res.rows.filter(r => r.verdict === 'contradiction');
@@ -396,6 +461,7 @@ export function registerReportLint(server: McpServer): void {
           `Ladder: ${res.labels.length} rungs (${res.labels[0] ?? '?'} → ${res.labels[res.labels.length - 1] ?? '?'})${res.settleLabel != null ? `, settle \`${res.settleLabel}\`` : ', no settle rung'}. Each claim is recomputed with the leak gate (memlab_validate_finding).`,
           '',
           ...lintTable(res.rows),
+          ...(unnamedNote != null ? ['', unnamedNote] : []),
         ];
         if (bad.length > 0) {
           lines.push(
@@ -412,6 +478,7 @@ export function registerReportLint(server: McpServer): void {
         return structuredResult(lines.join('\n'), {
           claims: res.claims,
           contradictions: bad.length,
+          unchecked_lines: unnamed,
           rows: res.rows.map(r => ({
             line: r.claim.line,
             key: r.claim.key,
