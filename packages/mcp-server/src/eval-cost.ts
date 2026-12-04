@@ -25,9 +25,19 @@ const PATH_WALK_HELPERS = ['stableKey'] as const;
 
 export interface EdgeLoopCall {
   helper: (typeof PATH_WALK_HELPERS)[number];
-  /** The edge list the loop iterates. */
-  over: 'references' | 'referrers';
+  /** The edge list the loop iterates, or `nodes` for a full-heap walk. */
+  over: 'references' | 'referrers' | 'nodes';
 }
+
+/**
+ * A walk over every node or edge of the snapshot: `snapshot.nodes.forEach`,
+ * or `for (const n of snapshot.nodes)`, which the lint used to miss.
+ */
+export const FULL_HEAP_WALK =
+  /\b(?:snapshot\.)?(?:nodes|edges)\s*\.\s*forEach|\bfor\s*\(\s*(?:const|let|var)\s+[^;)]*?\bof\s+snapshot\s*\.\s*(?:nodes|edges)\b/;
+
+const FULL_WALK_FOR_OF = /\bof\s+snapshot\s*\.\s*nodes\b/;
+const FULL_WALK_METHOD = /\b(?:snapshot\.)?nodes\s*\.\s*forEach\s*\(/g;
 
 const FOR_OF = /\bfor\s*\(\s*(?:const|let|var)\s+[^;)]*?\bof\b/g;
 const EDGE_LIST = /\.\s*(references|referrers)\b/;
@@ -79,8 +89,14 @@ export function pathWalksPerEdge(code: string): EdgeLoopCall[] {
   for (const m of code.matchAll(FOR_OF)) {
     const open = code.indexOf('(', m.index ?? 0);
     // Only the header's iterable: the body may read `.references` too.
-    const over = code.slice(open, closingIndex(code, open)).match(EDGE_LIST);
+    const header = code.slice(open, closingIndex(code, open));
+    const over = header.match(EDGE_LIST);
     if (over != null) add(forBody(code, open), over[1]);
+    else if (FULL_WALK_FOR_OF.test(header)) add(forBody(code, open), 'nodes');
+  }
+  for (const m of code.matchAll(FULL_WALK_METHOD)) {
+    const open = (m.index ?? 0) + m[0].length - 1;
+    add(code.slice(open, closingIndex(code, open)), 'nodes');
   }
   for (const m of code.matchAll(METHOD_EDGES)) {
     const open = (m.index ?? 0) + m[0].length - 1;
@@ -139,11 +155,12 @@ export function edgeLoopCostHints(
     const measured =
       measure == null
         ? []
-        : ids
+        : (call.over === 'nodes' ? [0] : ids)
             .map(id => measure(call, id))
             .filter((m): m is EdgeLoopMeasure => m != null)
             .sort((a, b) => b.edges - a.edges);
     const top = measured[0];
+    if (call.over === 'nodes') return fullWalkHint(call, top, timeoutMs);
     const head = `\`helpers.${call.helper}\` per edge`;
     const why =
       `${call.helper} walks each target up to module scope and resolves the key back down through the same holder, ` +
@@ -173,4 +190,29 @@ export function edgeLoopCostHints(
       ? `Cost: ${head} × ${edges} ≈ ${formatSeconds(total)} ${measuredText}: cheap at this size.`
       : `Cost: ${head} × ${edges} ≈ ${formatSeconds(total)}${over} ${measuredText}. ${why}`;
   });
+}
+
+/** The cost of a path-walk helper called on every node of a full-heap walk. */
+function fullWalkHint(
+  call: EdgeLoopCall,
+  top: EdgeLoopMeasure | undefined,
+  timeoutMs: number | null,
+): string {
+  const head = `\`helpers.${call.helper}\` per node of a full-heap walk (\`snapshot.nodes\`)`;
+  const why =
+    `${call.helper} walks each node up to module scope, so calling it on every node costs one path walk per node: ` +
+    'filter first (by class, type or a property) and key only the nodes you keep.';
+  if (top == null || top.perCallMs == null) {
+    return `Cost: ${head}. ${why} With the snapshot loaded, \`mode: "lint"\` measures the per-call cost.`;
+  }
+  const total = top.perCallMs * top.edges;
+  const over =
+    timeoutMs != null && timeoutMs > 0 && total > timeoutMs
+      ? `, past the ${formatSeconds(timeoutMs)} timeout`
+      : '';
+  const perCall =
+    top.perCallMs < 0.1
+      ? top.perCallMs.toPrecision(2)
+      : top.perCallMs.toFixed(top.perCallMs < 10 ? 2 : 0);
+  return `Cost: ${head} × ${formatCount(top.edges)} nodes ≈ ${formatSeconds(total)}${over} (${perCall} ms per call, median of ${top.sampled} measured). ${why}`;
 }

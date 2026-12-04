@@ -96,6 +96,7 @@ import {dropPopulationAcross, idsOfValue} from '../result-handles.js';
 import {beginAnalysisBudget, scriptTimeoutOption} from '../analysis-budget.js';
 import {
   edgeLoopCostHints,
+  FULL_HEAP_WALK,
   type EdgeLoopCall,
   type EdgeLoopMeasure,
 } from '../eval-cost.js';
@@ -7641,6 +7642,7 @@ function edgeLoopMeasurer():
   // A light load has no shortest-path edges, so stableKey returns at once.
   const light = isLightSnapshot();
   return (call, id) => {
+    if (call.over === 'nodes') return measureFullWalk(snapshot, light);
     const node = snapshot.getNodeById(id);
     if (node == null) return null;
     const list = lazyEdges(node, call.over) ?? node[call.over];
@@ -7666,6 +7668,34 @@ function edgeLoopMeasurer():
       perCallMs: times.length > 0 ? times[Math.floor(times.length / 2)] : null,
       sampled: times.length,
     };
+  };
+}
+
+/** `stableKey` on a sample of nodes spread over the whole snapshot. */
+function measureFullWalk(
+  snapshot: IHeapSnapshot,
+  light: boolean,
+): EdgeLoopMeasure {
+  const count = snapshot.nodes.length;
+  if (light || count === 0) {
+    return {nodeId: 0, edges: count, perCallMs: null, sampled: 0};
+  }
+  const want = Math.min(12, count);
+  const times: number[] = [];
+  const started = Date.now();
+  for (let k = 0; k < want && Date.now() - started < 2000; k++) {
+    const node = snapshot.nodes.get(Math.floor((k * count) / want));
+    if (node == null) continue;
+    const t0 = process.hrtime.bigint();
+    stableKeyOf(snapshot, node);
+    times.push(Number(process.hrtime.bigint() - t0) / 1e6);
+  }
+  times.sort((a, b) => a - b);
+  return {
+    nodeId: 0,
+    edges: count,
+    perCallMs: times.length > 0 ? times[Math.floor(times.length / 2)] : null,
+    sampled: times.length,
   };
 }
 
@@ -8056,7 +8086,7 @@ function lintEval(
     }
   }
 
-  const fullWalk = /\b(?:snapshot\.)?(?:nodes|edges)\s*\.\s*forEach/.test(code);
+  const fullWalk = FULL_HEAP_WALK.test(code);
   const nesting = maxTraversalNesting(code);
   if (fullWalk) {
     lines.push(

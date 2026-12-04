@@ -224,3 +224,24 @@ test('the textual check: forms that loop per edge, and ones that do not', () => 
     /^Cost: `helpers\.stableKey` per edge × 23,104 edges of @1805005 ≈ 85 s, past the 60 s timeout \(3\.70 ms per call, median of 12 measured\)\. stableKey walks/,
   );
 });
+
+test('a full-heap walk by for-of is a full walk, and stableKey in it is priced', async () => {
+  const code =
+    'let k = 0; for (const n of snapshot.nodes) { helpers.stableKey(n.id); k++; } result = k;';
+  assert.deepEqual(pathWalksPerEdge(code), [
+    {helper: 'stableKey', over: 'nodes'},
+  ]);
+  assert.deepEqual(
+    pathWalksPerEdge(
+      'snapshot.nodes.forEach(n => { if (n.name === "X") helpers.stableKey(n); });',
+    ),
+    [{helper: 'stableKey', over: 'nodes'}],
+  );
+  const {text} = await evalOn({code, mode: 'lint'});
+  assert.match(text, /- \*\*Full-heap walk:\*\* yes/, text);
+  assert.match(
+    text,
+    /Cost: `helpers\.stableKey` per node of a full-heap walk \(`snapshot\.nodes`\) × [\d,]+ nodes ≈ [\d.]+ (ms|s|min).*ms per call, median of \d+ measured\)/,
+    text,
+  );
+});
