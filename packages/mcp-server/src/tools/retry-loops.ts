@@ -571,7 +571,6 @@ export function loopTable(
   settle: RungLoops | null,
   top: number,
 ): LoopTable {
-  // A ladder of a settle rung alone sorts by it.
   const newest = rungs[rungs.length - 1] ?? settle;
   const keys = new Set<string>();
   for (const r of [...rungs, ...(settle != null ? [settle] : [])]) {
@@ -585,11 +584,17 @@ export function loopTable(
   const unconfirmed = all.filter(
     k => !newestHit(rungs, settle, k).confirmed,
   ).length;
+  // Confirmed pending at settle first, then unconfirmed pending at settle,
+  // then the rest; each by its settle chain, else its last driven chain.
+  const rank = (k: string): [number, number] => {
+    const at = settle?.loops.get(k);
+    if (at != null) return [at.confirmed ? 2 : 1, at.chain];
+    return [0, newestHit(rungs, settle, k).chain];
+  };
   const ordered = all
-    .sort(
-      (a, b) =>
-        (newest?.loops.get(b)?.chain ?? 0) - (newest?.loops.get(a)?.chain ?? 0),
-    )
+    .map(k => ({k, r: rank(k)}))
+    .sort((a, b) => b.r[0] - a.r[0] || b.r[1] - a.r[1])
+    .map(x => x.k)
     .slice(0, top);
   const head = [
     '| Loop | Kind | Owner | Attempt counter | ' +
@@ -681,7 +686,9 @@ export function registerRetryLoops(server: McpServer): void {
         .min(1)
         .max(200)
         .default(30)
-        .describe('Rows to print.'),
+        .describe(
+          'Rows to print: loops pending at settle first (confirmed, then unconfirmed), then the rest, each longest chain first.',
+        ),
     },
     async params => {
       try {

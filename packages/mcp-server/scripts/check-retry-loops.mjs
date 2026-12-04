@@ -308,6 +308,24 @@ test('settle-only loops are listed, and the header counts every loop', () => {
   );
   assert.equal(many.rows.length, 30);
   assert.equal(many.total, 45);
+  // A loop first seen at settle is not the first row `top` cuts.
+  const settleNew = loopTable(
+    [
+      rung(
+        'r0',
+        Array.from({length: 45}, (_, i) => hit(`k${i}`, i)),
+      ),
+    ],
+    rung('settle', [hit('k44', 2, false), hit('s', 10)]),
+    30,
+  );
+  assert.equal(settleNew.rows.length, 30);
+  assert.equal(settleNew.pendingAtSettle, 1);
+  assert.deepEqual(
+    settleNew.rows.slice(0, 3).map(r => r.key),
+    ['s', 'k44', 'k43'],
+  );
+  assert.equal(settleNew.rows[0].pending_at_settle, true);
 });
 
 test('an attempt counter in the handler scope is read, and a settled loop is gone at settle', async () => {
