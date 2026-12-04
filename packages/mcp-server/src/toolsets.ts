@@ -66,6 +66,7 @@ export const CORE_TOOLS = new Set([
   'memlab_collection_diff',
   'memlab_explain_delta',
   'memlab_validate_finding',
+  'memlab_counterevidence',
   'memlab_bound_evidence',
   'memlab_growth_check',
   'memlab_coverage_check',
@@ -82,6 +83,7 @@ export const CORE_TOOLS = new Set([
 export const ANALYSIS_TOOLS = new Set([
   'memlab_verdict_table',
   'memlab_validate_finding',
+  'memlab_counterevidence',
   'memlab_bound_evidence',
   'memlab_sweep',
   'memlab_app_heap',

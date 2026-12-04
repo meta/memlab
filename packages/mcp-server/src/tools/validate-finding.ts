@@ -229,7 +229,7 @@ export function gateSection(r: VerdictRow, hasSettle: boolean): string[] {
   ];
 }
 
-interface GateParams {
+export interface GateParams {
   key?: string;
   kind?: VerdictKind;
   node_ids?: number[];
@@ -277,7 +277,7 @@ async function savedPopulationGate(
   };
 }
 
-async function evidenceGate(p: GateParams): Promise<{
+export async function evidenceGate(p: GateParams): Promise<{
   lines: string[];
   rows: VerdictRow[];
   pass: boolean;
@@ -381,6 +381,78 @@ async function evidenceGate(p: GateParams): Promise<{
   return {lines, rows, pass: rows.some(r => r.gate.pass)};
 }
 
+/** The leak-gate parameters (population and ladder), shared with memlab_counterevidence. */
+export function gateParamsShape() {
+  return {
+    key: z
+      .string()
+      .optional()
+      .describe(
+        'Leak gate: the population to gate, as memlab_verdict_table prints its Key (exact match first, else a case-blind substring). Any growth, not only the top rows.',
+      ),
+    kind: z
+      .enum(KINDS)
+      .optional()
+      .describe('Leak gate: only rows of this kind match `key`.'),
+    population: z
+      .string()
+      .optional()
+      .describe(
+        'Leak gate: `<kind>:<key>` (e.g. `collection:Logger.logs`), the same as `kind` + `key`; or a saved node-id population (`save_as` on memlab_eval / memlab_eval_across) by its name or `saved:<name>`. A per-rung population (memlab_eval_across) is gated on the rungs it was saved on with no ladder; a one-snapshot one counts its ids on the ladder passed, like `node_ids`. A `<kind>:` prefix (class, collection, detached, pending, listener) always reads as a kind.',
+      ),
+    node_ids: z
+      .array(z.number().int())
+      .optional()
+      .describe(
+        'Leak gate: node ids of one rung (`snapshot`, default the last driven rung); each rung counts how many of them it holds.',
+      ),
+    snapshot: z
+      .string()
+      .optional()
+      .describe('With `node_ids`: the rung (path or handle) they come from.'),
+    run_dir: z
+      .string()
+      .optional()
+      .describe(
+        'Leak gate: round directory with run.json (driven rungs and settle rung).',
+      ),
+    paths: z
+      .array(z.string())
+      .optional()
+      .describe(
+        'Leak gate: rung files or resident handles, oldest first; a file named `*settle*` is the settle rung.',
+      ),
+    handles: z
+      .array(z.string())
+      .optional()
+      .describe('Leak gate: resident snapshot handles, oldest first.'),
+    segment: z
+      .number()
+      .int()
+      .optional()
+      .describe('Leak gate: the segment of a split run_dir.'),
+    families: z
+      .string()
+      .optional()
+      .describe(
+        'Leak gate: known-families JSON file (default: run.json `families_file`, else the `MEMLAB_FAMILIES_DIR` file whose app matches).',
+      ),
+    include_settle: z
+      .boolean()
+      .default(true)
+      .describe(
+        'Leak gate: read the settle rung named in run.json (default true).',
+      ),
+    timeout_ms: z
+      .number()
+      .int()
+      .optional()
+      .describe(
+        'Leak gate: scan budget per rung (default scaled from its size).',
+      ),
+  };
+}
+
 export function registerValidateFinding(server: McpServer): void {
   server.tool(
     'memlab_validate_finding',
@@ -402,72 +474,7 @@ export function registerValidateFinding(server: McpServer): void {
         .string()
         .optional()
         .describe('A JSON file holding the finding, instead of `finding`.'),
-      key: z
-        .string()
-        .optional()
-        .describe(
-          'Leak gate: the population to gate, as memlab_verdict_table prints its Key (exact match first, else a case-blind substring). Any growth, not only the top rows.',
-        ),
-      kind: z
-        .enum(KINDS)
-        .optional()
-        .describe('Leak gate: only rows of this kind match `key`.'),
-      population: z
-        .string()
-        .optional()
-        .describe(
-          'Leak gate: `<kind>:<key>` (e.g. `collection:Logger.logs`), the same as `kind` + `key`; or a saved node-id population (`save_as` on memlab_eval / memlab_eval_across) by its name or `saved:<name>`. A per-rung population (memlab_eval_across) is gated on the rungs it was saved on with no ladder; a one-snapshot one counts its ids on the ladder passed, like `node_ids`. A `<kind>:` prefix (class, collection, detached, pending, listener) always reads as a kind.',
-        ),
-      node_ids: z
-        .array(z.number().int())
-        .optional()
-        .describe(
-          'Leak gate: node ids of one rung (`snapshot`, default the last driven rung); each rung counts how many of them it holds.',
-        ),
-      snapshot: z
-        .string()
-        .optional()
-        .describe('With `node_ids`: the rung (path or handle) they come from.'),
-      run_dir: z
-        .string()
-        .optional()
-        .describe(
-          'Leak gate: round directory with run.json (driven rungs and settle rung).',
-        ),
-      paths: z
-        .array(z.string())
-        .optional()
-        .describe(
-          'Leak gate: rung files or resident handles, oldest first; a file named `*settle*` is the settle rung.',
-        ),
-      handles: z
-        .array(z.string())
-        .optional()
-        .describe('Leak gate: resident snapshot handles, oldest first.'),
-      segment: z
-        .number()
-        .int()
-        .optional()
-        .describe('Leak gate: the segment of a split run_dir.'),
-      families: z
-        .string()
-        .optional()
-        .describe(
-          'Leak gate: known-families JSON file (default: run.json `families_file`, else the `MEMLAB_FAMILIES_DIR` file whose app matches).',
-        ),
-      include_settle: z
-        .boolean()
-        .default(true)
-        .describe(
-          'Leak gate: read the settle rung named in run.json (default true).',
-        ),
-      timeout_ms: z
-        .number()
-        .int()
-        .optional()
-        .describe(
-          'Leak gate: scan budget per rung (default scaled from its size).',
-        ),
+      ...gateParamsShape(),
     },
     async params => {
       try {

@@ -105,6 +105,30 @@ captured` when the snapshot was taken without numeric values (see
 delay are numbers. Each answer lists its evidence; read the timer or the cap
 check in the source before citing it.
 
+### What Argues Against It?
+
+`memlab_counterevidence` takes the same population and ladder as
+`memlab_validate_finding` (`key`, `population` or `node_ids`, with `run_dir`
+or `paths`) and lists the reasons a leak claim on it would be wrong,
+strongest first:
+
+- **strong:** it drains at settle; a plateau (`step→flat`, `late-step`) or no
+  growth; a last-interval Δ of 0; a known family that is bounded, transient
+  or development-only; development-only after the dev cut; bound evidence (a
+  cleanup timer, a cap, an LRU); an aggregate engine class or an artifact
+  class.
+- **medium:** less than half of the growth kept at settle; growth slowing (the
+  last interval adds less than half the first interval's rate, the way a fill
+  nears its plateau); no settle rung; no owner read; a Shape of `unknown`;
+  fewer than three driven rungs.
+- **weak:** production only beside a shorter development path; a capture
+  without numbers, so a cap or a timer delay cannot be ruled out.
+
+When nothing argues against the claim it says **No counterevidence found**
+and lists what it checked. Run it on every row you are about to call a
+production leak, and quote its strongest reason for each row you call not a
+leak.
+
 ### A Ladder Investigation
 
 A typical ladder investigation, in conversation:

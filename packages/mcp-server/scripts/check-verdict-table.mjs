@@ -418,3 +418,64 @@ test('a saved name that is not a node-id list is refused with what is saved', as
     /No saved result named "notIds"\. Saved: .*leakItems/,
   );
 });
+
+const {registerCounterevidence} = await import(
+  pathToFileURL(path.join(dist, 'tools', 'counterevidence.js')).href
+);
+let cShape;
+let counter;
+registerCounterevidence({
+  tool: (...a) => {
+    cShape = a[2];
+    counter = a.at(-1);
+  },
+});
+const counterOf = async args => {
+  const out = await counter(
+    z.object(cShape).parse({paths: [...rungs, settle], families, ...args}),
+    {},
+  );
+  return {out, text: out.content.map(c => c.text).join('\n')};
+};
+
+test('counterevidence ranks a plateau first for a step population', async () => {
+  const {out, text: t} = await counterOf({
+    key: 'StepItemFixture',
+    kind: 'class',
+  });
+  assert.equal(out.isError, undefined, t);
+  const r = out.structuredContent.rows[0];
+  assert.equal(r.counterevidence[0].id, 'plateau', t);
+  assert.equal(r.counterevidence[0].strength, 'strong');
+  assert.match(t, /\*\*Strongest: Shape `step→flat`/);
+});
+
+test('counterevidence names the drain, the family and the missing numbers', async () => {
+  const gone = await counterOf({key: 'TransientItemFixture'});
+  assert.equal(
+    gone.out.structuredContent.rows[0].counterevidence[0].id,
+    'drains_at_settle',
+    gone.text,
+  );
+  const traced = await counterOf({population: 'class:TracedItemFixture'});
+  const ids = traced.out.structuredContent.rows[0].counterevidence.map(
+    c => c.id,
+  );
+  assert.ok(ids.includes('known_family'), traced.text);
+  const leak = await counterOf({key: 'LeakItemFixture'});
+  const c = leak.out.structuredContent.rows[0];
+  assert.equal(c.gate, 'PASS');
+  // Only weak reasons against a PASS on this capture.
+  assert.ok(
+    c.counterevidence.every(x => x.strength === 'weak'),
+    leak.text,
+  );
+  assert.ok(c.counterevidence.some(x => x.id === 'numbers_not_captured'));
+});
+
+test('counterevidence takes a saved population', async () => {
+  const {out, text: t} = await counterOf({population: 'leakItems'});
+  assert.equal(out.isError, undefined, t);
+  assert.match(t, /saved:leakItems/);
+  assert.equal(out.structuredContent.rows[0].gate, 'PASS');
+});

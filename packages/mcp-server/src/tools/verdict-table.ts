@@ -571,7 +571,11 @@ function scanCensus(
 const CENSUS_CACHE_MAX = 12;
 const censusCache = new Map<string, RungCensus>();
 
-for (const tool of ['memlab_verdict_table', 'memlab_validate_finding']) {
+for (const tool of [
+  'memlab_verdict_table',
+  'memlab_validate_finding',
+  'memlab_counterevidence',
+]) {
   registerScanCache(tool, f => {
     const key = censusCacheKey(f);
     return key != null && censusCache.has(key);

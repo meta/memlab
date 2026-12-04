@@ -92,6 +92,7 @@ test('MEMLAB_TOOLSET=analysis exposes about 25 tools with the router', async () 
       'memlab_load_snapshot',
       'memlab_verdict_table',
       'memlab_validate_finding',
+      'memlab_counterevidence',
       'memlab_bound_evidence',
       'memlab_eval',
       'memlab_eval_across',

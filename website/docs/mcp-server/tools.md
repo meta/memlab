@@ -22,7 +22,7 @@ prints with `memlab_tools`.
 | [Inspect objects](./tools/inspect.md) | Inspect or find specific objects | 17 |
 | [Custom queries](./tools/ask.md) | None of the above — ask the heap directly | 4 |
 | [Sharing a capture](./tools/sharing.md) | Sharing a capture outside its trust boundary | 1 |
-| [Session and batching](./tools/session.md) | Session, batching and write-ups | 15 |
+| [Session and batching](./tools/session.md) | Session, batching and write-ups | 16 |
 
 <!-- end of tool groups -->
 
@@ -55,8 +55,9 @@ objects, references and referrers, retainer traces, detached DOM, snapshot
 diffs and `memlab_eval`. The other group names are on each group's page.
 
 For a session that only reads snapshots (no browser, no harness), start the
-server with `MEMLAB_TOOLSET=analysis`. It exposes 25 tools: the verdict
-table, `memlab_validate_finding` and `memlab_bound_evidence`, the sweep,
+server with `MEMLAB_TOOLSET=analysis`. It exposes 26 tools: the verdict
+table, `memlab_validate_finding`, `memlab_counterevidence` and
+`memlab_bound_evidence`, the sweep,
 `memlab_eval` and `memlab_eval_across`, the retainer, cut and island tools,
 detached DOM, pending promises, the collection diff, the finding index, the
 growth and coverage checks, and the session tools. That is about a quarter

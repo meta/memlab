@@ -820,6 +820,10 @@ const GROUPS: Group[] = [
         'memlab_validate_finding',
         'Before calling anything a leak: the LEAK GATE on one population (`key`, `population: "<kind>:<key>"`, `node_ids`, or a population saved by `save_as`) of a ladder — PASS only for linear growth with a non-zero last-interval Δ, kept at settle, production-reachable after the dev cut, and no bounded / transient / dev-only family; a FAIL names what to report it as (one-time, transient, bounded, dev, flat, aggregate, artifact, unknown). Also checks a write-up declares every check (reproduced, at rest, production-like, retainer path, per-cycle rate, not a known artifact, the fix verdict for a fix) with evidence or a reason: VALID or INVALID.',
       ],
+      [
+        'memlab_counterevidence',
+        'The falsification step before a leak claim: the strongest reasons the claim on one population (`key`, `population` or `node_ids`, with its ladder) is WRONG, ranked strong / medium / weak — drains at settle, a plateau (step→flat), a last-interval Δ of 0, growth slowing, a bounded / transient / dev-only known family, dev-only after the cut, bound evidence, an aggregate or artifact class, too few rungs — or "No counterevidence found" with what was checked.',
+      ],
       ['memlab_reports', 'Render the findings.'],
       ['memlab_hunt_report', 'Render a leak-hunt run.'],
       [
