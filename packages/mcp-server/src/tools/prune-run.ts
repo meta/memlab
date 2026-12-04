@@ -210,13 +210,30 @@ function gzipToFile(src: string, dest: string): void {
   }
 }
 
+function removeIfPresent(file: string): boolean {
+  try {
+    fs.unlinkSync(file);
+    return true;
+  } catch {
+    // Not there; nothing to remove.
+    return false;
+  }
+}
+
+/** A deleted rung's sidecar index and `.ready` marker; true if any was there. */
+function removeLeftovers(file: string): boolean {
+  const index = removeIfPresent(sidecarPathFor(file));
+  const ready = removeIfPresent(`${file}.ready`);
+  return index || ready;
+}
+
 export function registerPruneRun(server: McpServer): void {
   server.tool(
     'memlab_prune_run',
     "Reclaim the disk a round's snapshots occupy, by COMPRESSING them (default) or deleting them.\n\n" +
       'One sweep captured 101 snapshots at 358-526 MB: ~40 GB, and nothing in the tooling managed it — a hunt on a smaller disk dies mid-sweep, after the leases that produced the rungs have been spent.\n\n' +
       'Compression is the default and is NOT a one-way door: a heap snapshot is JSON and gzips ~5-10x, and the snapshot loader resolves `<rung>.gz` transparently, so a compressed round stays fully analysable at the cost of one decompression per rung opened. Deleting IS one-way — a rung cannot be re-captured, the isolate it came from is gone — so it is opt-in and `dry_run` is the way to see what would go first.\n\n' +
-      'Sidecar index files (`<rung>.memlab-index.json`) are kept by default: they are ~1% of a rung and they are what lets a pruned round still answer class- and shape-level questions instantly.',
+      'Sidecar index files (`<rung>.memlab-index.json`) of compressed rungs are kept by default: they are ~1% of a rung and they are what lets a compressed round still answer class- and shape-level questions instantly. A deleted rung takes its sidecar and its `.ready` capture marker with it.',
     {
       run_dir: z
         .string()
@@ -242,7 +259,7 @@ export function registerPruneRun(server: McpServer): void {
         .optional()
         .default(true)
         .describe(
-          'Leave `<rung>.memlab-index.json` in place (default). They are ~1% of a rung and are what makes a pruned round still answer instantly; set false to reclaim them too.',
+          'With `mode: "compress"`: leave `<rung>.memlab-index.json` in place (default). They are ~1% of a rung and are what makes a compressed round still answer instantly; set false to reclaim them too. `mode: "delete"` removes a deleted rung\'s sidecar and `.ready` marker with it (no tool reads a sidecar without its rung).',
         ),
     },
     async ({run_dir, mode, keep, keep_sidecars}) => {
@@ -307,6 +324,7 @@ export function registerPruneRun(server: McpServer): void {
         const acted: string[] = [];
         const failed: string[] = [];
         const staleSidecars: string[] = [];
+        const leftovers: string[] = [];
         let before = 0;
         let after = 0;
         for (const r of rows) {
@@ -326,7 +344,13 @@ export function registerPruneRun(server: McpServer): void {
           // already-compressed round must reclaim the archive, not skip it.
           const plain = fs.existsSync(r.file);
           const archive = fs.existsSync(`${r.file}.gz`);
-          if (!plain && !archive) continue;
+          if (!plain && !archive) {
+            // Deleted by an earlier pass that left its sidecar and marker.
+            if (mode === 'delete' && removeLeftovers(r.file)) {
+              leftovers.push(r.label);
+            }
+            continue;
+          }
           try {
             if (r.action === 'compress') {
               // Random, not the pid, and `gzipToFile` opens it with `wx`:
@@ -362,14 +386,12 @@ export function registerPruneRun(server: McpServer): void {
             } else {
               if (plain) fs.unlinkSync(r.file);
               if (archive) fs.unlinkSync(`${r.file}.gz`);
+              // A deleted rung's sidecar and capture marker describe a file
+              // that is gone: no tool reads a sidecar without its rung, and
+              // the marker still counts it as captured.
+              removeLeftovers(r.file);
             }
-            if (!keep_sidecars) {
-              try {
-                fs.unlinkSync(sidecarPathFor(r.file));
-              } catch {
-                // No sidecar for this rung; nothing to reclaim.
-              }
-            }
+            if (!keep_sidecars) removeIfPresent(sidecarPathFor(r.file));
             acted.push(r.label);
           } catch (e) {
             // Per rung, not per run. Aborting here left the rungs already
@@ -406,6 +428,12 @@ export function registerPruneRun(server: McpServer): void {
             ...failed.map(f => `- ${f}`),
             '',
             'The reclaimed figure above covers only the rungs that succeeded. Re-running is safe: a rung already compressed is skipped.',
+          );
+        }
+        if (leftovers.length > 0) {
+          lines.push(
+            '',
+            `Removed the sidecar index / \`.ready\` marker left beside ${formatNumber(leftovers.length)} rung(s) an earlier pass had deleted: ${leftovers.join(', ')}.`,
           );
         }
         if (staleSidecars.length > 0) {

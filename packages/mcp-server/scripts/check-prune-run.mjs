@@ -1,0 +1,121 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+/**
+ * Unit tests for memlab_prune_run (tools/prune-run.ts): a deleted rung takes
+ * its sidecar index and `.ready` marker with it; a compressed rung keeps its
+ * sidecar.
+ *
+ *   npm run build-pkg && node scripts/check-prune-run.mjs
+ *
+ * Runs against the BUILT dist/.
+ */
+import './test-isolation.mjs';
+import assert from 'assert/strict';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import {after, test} from 'node:test';
+import {fileURLToPath, pathToFileURL} from 'url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const dist = path.join(here, '..', 'dist');
+if (!fs.existsSync(path.join(dist, 'tools', 'prune-run.js'))) {
+  console.error('check-prune-run: dist/tools/prune-run.js is missing.');
+  process.exit(1);
+}
+const {registerPruneRun} = await import(
+  pathToFileURL(path.join(dist, 'tools', 'prune-run.js')).href
+);
+const {z} = await import('zod');
+
+let shape;
+let handler;
+registerPruneRun({
+  tool: (...a) => {
+    shape = a[2];
+    handler = a.at(-1);
+  },
+});
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prune-run-'));
+after(() => fs.rmSync(tmp, {recursive: true, force: true}));
+
+function round(name) {
+  const dir = path.join(tmp, name);
+  const snaps = path.join(dir, 'snapshots');
+  fs.mkdirSync(snaps, {recursive: true});
+  const names = ['rung_00_c0', 'rung_01_c10', 'rung_02_c20', 'rung_03_c30'];
+  const files = [...names, 'rung_99_settle'].map(n => {
+    const f = path.join(snaps, `${n}.heapsnapshot`);
+    fs.writeFileSync(f, '{"snapshot":{}}'.repeat(100));
+    fs.writeFileSync(`${f}.memlab-index.json`, '{}');
+    fs.writeFileSync(`${f}.ready`, '1');
+    return f;
+  });
+  fs.writeFileSync(
+    path.join(dir, 'run.json'),
+    JSON.stringify({
+      rungs: names.map((n, i) => ({index: i, path: files[i], cycles: i * 10})),
+      settle_rung: {path: files[4], after_rung_index: 3},
+    }),
+  );
+  return files;
+}
+
+const prune = async args => {
+  const res = await handler(z.object(shape).parse(args), {});
+  return res.content.map(c => c.text).join('\n');
+};
+
+test('a deleted rung takes its sidecar and .ready marker with it', async () => {
+  const files = round('del');
+  const text = await prune({
+    run_dir: path.dirname(path.dirname(files[0])),
+    mode: 'delete',
+  });
+  for (const f of [files[1], files[2]]) {
+    assert.equal(fs.existsSync(f), false, text);
+    assert.equal(fs.existsSync(`${f}.memlab-index.json`), false);
+    assert.equal(fs.existsSync(`${f}.ready`), false);
+  }
+  for (const f of [files[0], files[3], files[4]]) {
+    assert.ok(fs.existsSync(f));
+    assert.ok(fs.existsSync(`${f}.memlab-index.json`));
+    assert.ok(fs.existsSync(`${f}.ready`));
+  }
+});
+
+test('a compressed rung keeps its sidecar and marker', async () => {
+  const files = round('gz');
+  await prune({
+    run_dir: path.dirname(path.dirname(files[0])),
+    mode: 'compress',
+  });
+  assert.ok(fs.existsSync(`${files[1]}.gz`));
+  assert.ok(fs.existsSync(`${files[1]}.memlab-index.json`));
+  assert.ok(fs.existsSync(`${files[1]}.ready`));
+});
+
+test('a delete pass removes what an earlier deletion left beside a rung', async () => {
+  const files = round('left');
+  // An earlier pass deleted rung 1 and left its sidecar and marker.
+  fs.unlinkSync(files[1]);
+  const text = await prune({
+    run_dir: path.dirname(path.dirname(files[0])),
+    mode: 'delete',
+  });
+  assert.equal(fs.existsSync(`${files[1]}.memlab-index.json`), false);
+  assert.equal(fs.existsSync(`${files[1]}.ready`), false);
+  assert.match(
+    text,
+    /Removed the sidecar index \/ `\.ready` marker left beside 1 rung\(s\) an earlier pass had deleted: rung_01_c10\.heapsnapshot\./,
+  );
+});
