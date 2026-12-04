@@ -148,15 +148,14 @@ export function rungFilesOf(params: Record<string, unknown>): string[] {
 }
 
 /**
- * Per tool, whether a resident rung's scan result is already cached (and so
- * costs no scan). Registered by the tool that owns the cache.
+ * Per tool, whether a rung's scan result is already cached (and so costs no
+ * parse or scan) for a call with these params: a cache the call's params
+ * bypass must answer false. Registered by the tool that owns the cache.
  */
-const scanCached = new Map<string, (file: string) => boolean>();
+type ScanCached = (file: string, params: Record<string, unknown>) => boolean;
+const scanCached = new Map<string, ScanCached>();
 
-export function registerScanCache(
-  name: string,
-  cached: (file: string) => boolean,
-): void {
+export function registerScanCache(name: string, cached: ScanCached): void {
   scanCached.set(name, cached);
 }
 
@@ -210,10 +209,11 @@ export function shouldAutoJob(
   if (p.background === false || p.async === false) return null;
   // A tool with its own `async` starts its own job.
   if (p.async === true) return null;
+  const cached = scanCached.get(name);
   const est = estimateRungReads(
     rungFilesOf(p),
     SCAN_MS_PER_NODE[name] ?? 0,
-    scanCached.get(name) ?? null,
+    cached != null ? f => cached(f, p) : null,
   );
   if (p.background === true) return est;
   const threshold = autoJobThresholdMs();

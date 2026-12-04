@@ -56,7 +56,7 @@ import {armScanBudgetFor, scaledTimeoutMs} from '../snapshot-borrow.js';
 import {ScanTimeoutError} from '../analysis-budget.js';
 import {classifyKeys, keyCell, sampleKeys} from '../key-shapes.js';
 import {currentProgress} from '../progress.js';
-import {registerScanCache} from '../auto-job.js';
+import {registerScanCache, rungFilesOf} from '../auto-job.js';
 
 const {utils: memlabUtils} = memlabCore;
 const {getFullHeapFromFile} = memlabHeapAnalysis;
@@ -434,7 +434,19 @@ interface CensusEntry {
  * and parses no rung but, for the key profile, the last.
  */
 const CENSUS_CACHE_MAX = 12;
+// A longer ladder raises the cap to its length, up to this, so a repeat call
+// does not evict the rung it needs next on every miss.
+const CENSUS_CACHE_LIMIT = 48;
+let censusCacheMax = CENSUS_CACHE_MAX;
 const censusCache = new Map<string, CensusEntry>();
+
+/** Room for a ladder of `rungs` in the census cache (up to the limit). */
+export function reserveCensusSlots(rungs: number): void {
+  censusCacheMax = Math.min(
+    Math.max(censusCacheMax, rungs),
+    CENSUS_CACHE_LIMIT,
+  );
+}
 
 function censusKey(localPath: string): string | null {
   try {
@@ -487,14 +499,22 @@ function censusEntryFor(
   const key = censusKey(localPath);
   if (key != null) {
     censusCache.set(key, entry);
-    while (censusCache.size > CENSUS_CACHE_MAX) {
+    while (censusCache.size > censusCacheMax) {
       censusCache.delete(censusCache.keys().next().value as string);
     }
   }
   return entry;
 }
 
-registerScanCache('memlab_collection_diff', hasCachedCollectionCensus);
+// `include_objects` parses every rung whatever the cache holds, and a ladder
+// over the cache limit misses on every rung.
+registerScanCache(
+  'memlab_collection_diff',
+  (f, p) =>
+    p.include_objects !== true &&
+    rungFilesOf(p).length <= CENSUS_CACHE_LIMIT &&
+    hasCachedCollectionCensus(f),
+);
 
 /** What a key profile is a function of: the instances it samples. */
 function profileKey(stat: CollectionStat): string {
@@ -970,6 +990,7 @@ export function registerCollectionDiff(server: McpServer): void {
         const labels: string[] = [];
         const perRung: Map<string, CollectionStat>[] = [];
         const tracker = include_objects ? new ObjectGrowthTracker() : null;
+        reserveCensusSlots(resolved.length);
         const objectT = {
           minEdges: object_min_edge_growth,
           minRetained: object_min_retained_kb * 1024,

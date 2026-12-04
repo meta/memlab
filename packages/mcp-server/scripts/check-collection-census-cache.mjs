@@ -44,7 +44,7 @@ const {
   hasCachedCollectionCensus,
   registerCollectionDiff,
 } = await load('tools/collection-diff.js');
-const {estimateRungReads} = await load('auto-job.js');
+const {estimateRungReads, shouldAutoJob} = await load('auto-job.js');
 const {runWithProgress} = await load('progress.js');
 const core = (await import('@memlab/core')).default;
 
@@ -149,4 +149,42 @@ test('the auto-job estimate prices a rung with a cached census at 0', () => {
     estimateRungReads([rungs[1]], 0.005, hasCachedCollectionCensus).toParse,
     1,
   );
+});
+
+test('include_objects parses every rung, so the estimate does not price a cached census at 0', () => {
+  const plain = shouldAutoJob('memlab_collection_diff', {
+    paths: [rungs[0], rungs[2]],
+    background: true,
+  });
+  assert.equal(plain.toParse, 0);
+  const objects = shouldAutoJob('memlab_collection_diff', {
+    paths: [rungs[0], rungs[2]],
+    include_objects: true,
+    background: true,
+  });
+  assert.equal(objects.toParse, 2);
+  assert.ok(objects.ms > 0);
+});
+
+test('a ladder longer than 12 rungs stays cached for a repeat call', async () => {
+  const long = Array.from({length: 14}, (_, i) => {
+    const p = path.join(
+      dir,
+      `long_${String(i).padStart(2, '0')}_c${i}.heapsnapshot`,
+    );
+    fs.copyFileSync(rungs[i % rungs.length], p);
+    return p;
+  });
+  await collectionDiff({paths: long, min_growth: 1000});
+  for (const r of long) assert.equal(hasCachedCollectionCensus(r), true, r);
+  const again = await collectionDiff({paths: long, min_growth: 1000});
+  assert.ok(
+    again.phases.every(p => p.endsWith('census cached')),
+    again.phases.join(', '),
+  );
+  const est = shouldAutoJob('memlab_collection_diff', {
+    paths: long,
+    background: true,
+  });
+  assert.equal(est.toParse, 0);
 });
