@@ -34,8 +34,13 @@ if (!fs.existsSync(path.join(dist, 'tools', 'eval.js'))) {
   process.exit(1);
 }
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
-const {helperHelp, helperHelpIndex, runEval, EVAL_RESULT_BYTES} =
-  await load('tools/eval.js');
+const {
+  HELPER_ALIASES,
+  helperHelp,
+  helperHelpIndex,
+  runEval,
+  EVAL_RESULT_BYTES,
+} = await load('tools/eval.js');
 const {withSnapshotAt} = await load('snapshot-borrow.js');
 const core = (await import('@memlab/core')).default;
 core.config.errorHandling = core.ErrorHandling.Throw;
@@ -43,7 +48,11 @@ core.config.errorHandling = core.ErrorHandling.Throw;
 test('help: one line per helper under the result budget; one helper in full', () => {
   const all = helperHelp();
   const lines = all.split('\n');
-  assert.equal(lines.length, helperHelpIndex().size + 1);
+  // A header, one line per helper that is not an alias, and the aliases line.
+  assert.equal(
+    lines.length,
+    helperHelpIndex().size - Object.keys(HELPER_ALIASES).length + 2,
+  );
   assert.ok(all.length < EVAL_RESULT_BYTES, `${all.length} bytes`);
   assert.match(all, /^getProp\(nodeOrId, name\) — /m);
   assert.match(all, /^global\(name\?\) -> node \| null — /m);

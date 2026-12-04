@@ -893,6 +893,16 @@ function baselineClassCounts(
   return counts;
 }
 
+/**
+ * Helper names that ARE another helper (the same function), listed by
+ * `helpers.help()`. A guessed name used to be refused before the scan with a
+ * "did you mean", which cost a turn for a call whose meaning was clear.
+ */
+export const HELPER_ALIASES: Readonly<Record<string, string>> = {
+  entryNodes: 'mapEntryNodes',
+  groupCount: 'histogram',
+};
+
 /** Names people reach for, mapped to the helper that already does it. */
 const HELPER_SYNONYMS: Record<string, string> = {
   groupBy: 'histogram',
@@ -1292,6 +1302,26 @@ function lazyEdges(
 }
 
 export const lazyEdgesForTest = lazyEdges;
+
+/**
+ * A `{key, value}` Map row that also answers `keyNode` / `valueNode`, the
+ * `mapEntryNodes` field names, so code written for one Map helper runs on the
+ * others. Not enumerable: the printed row is unchanged.
+ */
+function withEntryNodes<T extends object>(
+  row: T,
+  key: unknown,
+  value: unknown,
+): T {
+  Object.defineProperties(row, {
+    keyNode: {value: key == null ? null : wrapNode(key), enumerable: false},
+    valueNode: {
+      value: value == null ? null : wrapNode(value),
+      enumerable: false,
+    },
+  });
+  return row;
+}
 
 /** Array methods an edge list answers, from one copy made on first use. */
 const EDGE_LIST_METHODS = [
@@ -1955,6 +1985,7 @@ const HELPER_NAMES = [
   'load',
   'mapEntries',
   'mapEntryNodes',
+  'entryNodes',
   'markdownTable',
   'maxObjectId',
   'memoCacheSlots',
@@ -2089,6 +2120,11 @@ export function helperHelpIndex(): Map<
 export function helperHelp(name?: string): string {
   const index = helperHelpIndex();
   if (name != null) {
+    const target = HELPER_ALIASES[name];
+    const aliased = target != null ? index.get(target) : null;
+    if (aliased != null) {
+      return `helpers.${name} is an alias of helpers.${target}: helpers.${aliased.signature}${aliased.purpose !== '' ? ` — ${aliased.purpose}` : ''}`;
+    }
     const hit = index.get(name);
     if (hit != null) {
       return `helpers.${hit.signature}${hit.purpose !== '' ? ` — ${hit.purpose}` : ''}`;
@@ -2109,6 +2145,7 @@ export function helperHelp(name?: string): string {
     );
   }
   const rows = [...index.entries()]
+    .filter(([n]) => HELPER_ALIASES[n] == null)
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([, h]) => {
       const sig =
@@ -2116,9 +2153,13 @@ export function helperHelp(name?: string): string {
       const what = firstSentence(h.purpose, 40);
       return what !== '' ? `${sig} — ${what}` : sig;
     });
+  const aliases = Object.entries(HELPER_ALIASES)
+    .map(([a, t]) => `${a} → ${t}`)
+    .join(', ');
   return [
     `${rows.length} helpers. \`helpers.help("name")\` for one in full; \`mode: "describe_env"\` for the calling conventions and every detail.`,
     ...rows,
+    `Aliases: ${aliases}. Map rows of mapEntries / entries also have .keyNode / .valueNode.`,
   ].join('\n');
 }
 
@@ -4100,7 +4141,13 @@ export async function runEval({
       noteCapped('mapEntries', node.id, all.length, limit);
       return all
         .slice(0, limit)
-        .map(e => ({key: nodeBrief(e.key), value: nodeBrief(e.value)}));
+        .map(e =>
+          withEntryNodes(
+            {key: nodeBrief(e.key), value: nodeBrief(e.value)},
+            e.key,
+            e.value,
+          ),
+        );
     };
     // The node-returning twins: `.references` / `.self_size` work on what
     // they return (the brief helpers above return plain summaries), and
@@ -6160,10 +6207,16 @@ export async function runEval({
           : (unwrapNode(nodeOrId) as IHeapNode | null);
       if (n == null) return [];
       if (n.name === 'Map' || n.name === 'WeakMap') {
-        return enumerateMapEntries(n).map(e => ({
-          key: wrapNode(e.key),
-          value: e.value == null ? null : wrapNode(e.value),
-        }));
+        return enumerateMapEntries(n).map(e =>
+          withEntryNodes(
+            {
+              key: wrapNode(e.key),
+              value: e.value == null ? null : wrapNode(e.value),
+            },
+            e.key,
+            e.value,
+          ),
+        );
       }
       if (n.name === 'Set' || n.name === 'WeakSet') {
         return enumerateSetElements(n).map(el => ({
@@ -7017,6 +7070,7 @@ export async function runEval({
       owner,
       histogram,
       groupCount: histogram,
+      entryNodes: mapEntryNodes,
       pathBetween,
       save,
       load,
@@ -8137,6 +8191,7 @@ export const HELPER_RETURNS: Readonly<Record<string, string>> = {
   setElementNodes: 'nodes[]',
   mapEntryNodes: 'rows[] ({keyNode, valueNode})',
   mapEntries: 'rows[] ({key, value})',
+  entryNodes: 'rows[] ({keyNode, valueNode})',
   setElements: 'rows[] (briefs)',
   entries: 'rows[] ({key, value})',
   classCounts: 'rows[]',
@@ -8283,7 +8338,7 @@ function describeEnvLines(): string[] {
     '- `helpers.numbersCaptured() -> boolean` — whether this capture recorded numeric values.',
     '- `helpers.stringValue(nodeOrId, {maxLen=10000, slices="parent"}) -> string` — text of any string node. Flattens `(concatenated string)` ropes and reads a `(sliced string)` as its whole parent (the snapshot records no slice offset); `slices: "marker"` renders `‹slice›` instead, for grouping. The snapshot keeps only the first 1,024 chars of a flat string, so a longer one comes back cut (with a warning): its `.length` is not the string length, and equal texts are the same string only if `self_size` matches too. `toStringNode().stringValue` returns `<sliced string of @id>` for a slice and throws on a broken rope.',
     '- `helpers.mapEntries(mapId, limit=1000) -> [{key, value}]` and `helpers.setElements(setId, limit=1000) -> [brief]` — CORRECT Map/Set/WeakMap enumeration. Handles browser `internal`-typed backing slots and SMI-value gaps (naive `type === "element"` filtering or positional `[i],[i+1]` pairing silently returns 0 / mispairs). Each brief is a plain summary `{id, name, type, self_size, retained_size, string}`, NOT a node: `.references` on it is undefined. A call that hits its limit prints a warning.',
-    '- `helpers.mapEntryNodes(mapId, limit?) -> [{keyNode, valueNode}]` and `helpers.setElementNodes(setId, limit?) -> [node]` — the same enumeration returning NODES (`.references`, `.self_size`, `.id` work; `valueNode` is null for an SMI value), with no default cap. Use these to count entries or walk into them. All four also take the backing store of a Map or Set (`table`), or a hidden class (`system / Map`) that only one Map/Set uses, and read the owning collection (with a note).',
+    '- `helpers.mapEntryNodes(mapId, limit?) -> [{keyNode, valueNode}]` and `helpers.setElementNodes(setId, limit?) -> [node]` — the same enumeration returning NODES (`.references`, `.self_size`, `.id` work; `valueNode` is null for an SMI value), with no default cap. Use these to count entries or walk into them. `helpers.entryNodes` is the same helper as `mapEntryNodes`, and a Map row of `mapEntries` / `entries` also answers `.keyNode` / `.valueNode` (not printed). All four also take the backing store of a Map or Set (`table`), or a hidden class (`system / Map`) that only one Map/Set uses, and read the owning collection (with a note).',
     "- `helpers.props(nodeOrId) -> {prop: scalar | {ref, name, type}}` and `helpers.getProp(nodeOrId, name)` — read an object's own properties without the `for (const e of n.references) …` boilerplate. Number-valued props surface as a ref to a `smi number`/`heap number` node; their actual numeric value is not in the snapshot format. ⚠️ **`props()` is for INSPECTION, not for SHAPE MATCHING** — on a node with no `property` edges it falls back to a named internal/shortcut/hidden edge walk and adds `length`/`map`/`__via`/`__note`, so a shape test written against `Object.keys(props(id))` returns ZERO matches on objects that plainly have the shape. Use the next line for that. On a global proxy (`Window / <url>`, `[JSGlobalProxy]`, which holds no page globals) `getProp` reads through its `global_object` edge.",
     '- `helpers.global(name?) -> node | null` — the value of a page global (a property of the main realm\'s global object: the `[JSGlobalObject]` with the most edges, else the object behind `Window / <url>`, else the Node.js `global` object), e.g. `helpers.global("clearInterval")`; no `name` returns the global object itself. The main realm\'s globals are where most owner paths start.',
     '- `helpers.shapeKeys(nodeOrId) -> Set<string>`, `helpers.ownProps(nodeOrId) -> {…}` (also `for (const [name, value] of helpers.ownProps(id))`), `helpers.ownPropNodes(nodeOrId) -> [[name, node]]`, `helpers.hasShape(nodeOrId, ["a","b"], {exact?, exclude?}) -> boolean` — own JS properties ONLY (`property` edges, no `__proto__`, no fallback, no provenance keys). **This is the correct way to ask "what shape is this object".** `hasShape(id, ["element","record"], {exact: true})` is the whole test.',
