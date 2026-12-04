@@ -108,6 +108,21 @@ test('lazy references / referrers match the eager getters', async () => {
   assert.equal(value.first, true, text);
 });
 
+test('a lazy list counts only the edges its iteration yields', () => {
+  const good = {type: 'property', name_or_index: 'a'};
+  const slots = [good, null, {type: 7, name_or_index: 'b'}, good];
+  const node = {
+    nodeIndex: 0,
+    snapshot: {
+      _firstEdgePointers: new Uint32Array([0, slots.length]),
+      _edgeFieldsCount: 1,
+      edges: {get: i => slots[i]},
+    },
+  };
+  const lazy = lazyEdgesForTest(node, 'references');
+  assert.equal(lazy.length, 2);
+});
+
 test('a timeout keeps the partial result and reports edges, nodes, elapsed', async () => {
   const {value, text} = await evalOn({
     code: `${dict} const n = snapshot.getNodeById(dict); result = {seen: 0}; for (;;) { for (const e of n.references) result.seen++; }`,
@@ -179,6 +194,12 @@ test('the textual check: forms that loop per edge, and ones that do not', () => 
   assert.deepEqual(
     pathWalksPerEdge(
       'const k = helpers.stableKey(id); for (const e of n.references) c++;',
+    ),
+    [],
+  );
+  assert.deepEqual(
+    pathWalksPerEdge(
+      'for (const n of nodes) out[helpers.stableKey(n)] = n.references.length;',
     ),
     [],
   );

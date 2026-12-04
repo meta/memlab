@@ -29,8 +29,8 @@ export interface EdgeLoopCall {
   over: 'references' | 'referrers';
 }
 
-const FOR_OF_EDGES =
-  /\bfor\s*\(\s*(?:const|let|var)\s+[^;)]*?\bof\s+[^;]*?\.\s*(references|referrers)\b/g;
+const FOR_OF = /\bfor\s*\(\s*(?:const|let|var)\s+[^;)]*?\bof\b/g;
+const EDGE_LIST = /\.\s*(references|referrers)\b/;
 const METHOD_EDGES =
   /\.\s*(references|referrers)\s*(?:\.\s*toArray\s*\(\s*\))?\s*\.\s*(?:forEach|map|filter|reduce|some|every|flatMap|find|findIndex)\s*\(/g;
 
@@ -76,9 +76,11 @@ export function pathWalksPerEdge(code: string): EdgeLoopCall[] {
       }
     }
   };
-  for (const m of code.matchAll(FOR_OF_EDGES)) {
+  for (const m of code.matchAll(FOR_OF)) {
     const open = code.indexOf('(', m.index ?? 0);
-    add(forBody(code, open), m[1]);
+    // Only the header's iterable: the body may read `.references` too.
+    const over = code.slice(open, closingIndex(code, open)).match(EDGE_LIST);
+    if (over != null) add(forBody(code, open), over[1]);
   }
   for (const m of code.matchAll(METHOD_EDGES)) {
     const open = (m.index ?? 0) + m[0].length - 1;

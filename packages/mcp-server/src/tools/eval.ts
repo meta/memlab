@@ -1292,9 +1292,20 @@ function lazyEdges(
     end = first[idx + 1];
     edgeAt = i => at(toEdge[i]);
   }
+  let count: number | null = null;
   return {
     [LAZY_EDGES]: true,
-    length: Math.max(0, end - begin),
+    // The edges an iteration through `wrapEdgeIterable` yields: a null or
+    // malformed slot in the range is skipped there, so it is not counted.
+    get length(): number {
+      if (count == null) {
+        count = 0;
+        for (let i = begin; i < end; i++) {
+          if (isReadableEdge(edgeAt(i))) count++;
+        }
+      }
+      return count;
+    },
     *[Symbol.iterator]() {
       for (let i = begin; i < end; i++) {
         const e = edgeAt(i);
@@ -1350,7 +1361,7 @@ function wrapEdgeIterable(iterable: unknown): unknown {
   const toArray = (): unknown[] =>
     (copy ??= [...(list as unknown as Iterable<unknown>)]);
   const list: Record<string | symbol, unknown> = {
-    // A lazy list knows its length without building the edges.
+    // A lazy list counts its edges without building the wrapped copy.
     get length() {
       return copy == null && LAZY_EDGES in (original as object)
         ? (original as unknown as {length: number}).length
