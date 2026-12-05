@@ -55,8 +55,10 @@ const RULES: ReadonlyArray<{kind: string; pattern: RegExp}> = [
   },
   {kind: 'email', pattern: /[\w.%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g},
   {kind: 'value', pattern: /\b[A-Za-z][A-Za-z0-9]*[_-]\d{4,}\w*/g},
-  {kind: 'hex', pattern: /\b[0-9a-f]{16,}\b/gi},
-  {kind: 'number', pattern: /\b\d{9,}\b/g},
+  // Not the digits after a decimal point: `0.025000005960464478` is a
+  // number's value, never an id.
+  {kind: 'hex', pattern: /(?<!\d\.)\b[0-9a-f]{16,}\b/gi},
+  {kind: 'number', pattern: /(?<!\d\.)\b\d{9,}\b/g},
 ];
 
 // Control characters other than tab and newline.

@@ -65,6 +65,11 @@
       "name": "home, temp and data paths are hashed, routes and ratios stay",
       "in": "saved to /tmp/leakhunt-ab/snapshots/s3.heapsnapshot and ~/notes/r1.md; /api/rounds grew 3/4 objects/cycle",
       "out": "saved to (path 98c145102230) and (path 9e0427cf6e4a); /api/rounds grew 3/4 objects/cycle"
+    },
+    {
+      "name": "a long decimal value stays; a long integer is still hashed",
+      "in": "Class rows 0.025000005960464478 and 0.030000001192092896 came from number values; id 1234567890 did not.",
+      "out": "Class rows 0.025000005960464478 and 0.030000001192092896 came from number values; id (number c775e7b757ed) did not."
     }
   ]
 }
