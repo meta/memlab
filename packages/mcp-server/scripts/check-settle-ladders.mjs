@@ -41,7 +41,9 @@ const {settleVerdict, shapeWithSettle} = await load('ladder-shape.js');
 const {registerDetachedDom} = await load('tools/detached-dom.js');
 const {registerPendingPromises} = await load('tools/pending-promises.js');
 const {settleDrainHeadlines} = await load('tools/analysis-battery.js');
-const {registerCollectionDiff} = await load('tools/collection-diff.js');
+const {registerCollectionDiff, settleOfRun} = await load(
+  'tools/collection-diff.js',
+);
 const {z} = await import('zod');
 
 const core = (await import('@memlab/core')).default;
@@ -279,4 +281,18 @@ test('collection_diff reads the settle rung run.json names', async () => {
   assert.doesNotMatch(full, /No settle rung in this ladder/);
   const off = await call({detail: 'rows', include_settle: false});
   assert.match(off, /no settle rung: survival unknown/);
+});
+
+test('a settle rung collection_diff fails to read is a note, not "no settle rung"', () => {
+  const bad = fs.mkdtempSync(path.join(os.tmpdir(), 'settle-bad-'));
+  fs.writeFileSync(path.join(bad, 'run.json'), '{"rungs": [');
+  const st = settleOfRun(bad, undefined);
+  assert.equal(st.path, null);
+  assert.match(
+    st.note ?? '',
+    /^reading the settle rung of run\.json failed: \S/,
+  );
+  const good = settleOfRun(dir, undefined);
+  assert.equal(good.note, null);
+  assert.match(good.path ?? '', /rung_99_settle/);
 });

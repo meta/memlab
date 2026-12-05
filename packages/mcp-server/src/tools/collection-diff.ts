@@ -21,6 +21,7 @@ import {
 import {compactTable, detailParam, rowsFooter} from '../compact-rows.js';
 import {z} from 'zod';
 import {
+  clampLabel,
   enumerateMapEntries,
   enumerateSetElements,
   errorResult,
@@ -719,8 +720,11 @@ function bytesPerEntryAtLast(
   return 0;
 }
 
-/** The settle rung a round's run.json names, or why none is read. */
-function settleOfRun(
+/**
+ * The settle rung a round's run.json names, or why none is read. A failure
+ * to read it is a note: "this round has no settle rung" would misstate it.
+ */
+export function settleOfRun(
   runDir: string,
   segment: number | 'all' | undefined,
 ): {path: string | null; note: string | null} {
@@ -729,8 +733,12 @@ function settleOfRun(
     if (inputs.manifest == null) return {path: null, note: null};
     const st = settleFor(inputs.manifest, inputs.segment, inputs.segmentCount);
     return {path: st.path, note: st.note};
-  } catch {
-    return {path: null, note: null};
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      path: null,
+      note: `reading the settle rung of run.json failed: ${clampLabel(msg, 200)}`,
+    };
   }
 }
 
