@@ -120,6 +120,23 @@ test('a delete pass removes what an earlier deletion left beside a rung', async 
   );
 });
 
+test('a stuck sidecar of a deleted rung is reported once with keep_sidecars=false', async () => {
+  const files = round('stuck-sidecar');
+  const sidecar = `${files[1]}.memlab-index.json`;
+  if (fs.existsSync(sidecar)) fs.unlinkSync(sidecar);
+  fs.mkdirSync(sidecar);
+  const text = await prune({
+    run_dir: path.dirname(path.dirname(files[0])),
+    mode: 'delete',
+    keep_sidecars: false,
+  });
+  assert.equal(fs.existsSync(files[1]), false, text);
+  assert.match(
+    text,
+    /⚠ 1 sidecar index \/ `\.ready` marker file\(s\) could not be removed and are still there: rung_01_c10\.heapsnapshot\.memlab-index\.json: E[A-Z]+\./,
+  );
+});
+
 test('a marker that cannot be removed is reported, not read as gone', async () => {
   const files = round('stuck');
   // A `.ready` that unlink refuses (a directory: EISDIR / EPERM).

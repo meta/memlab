@@ -394,6 +394,9 @@ export function registerPruneRun(server: McpServer): void {
               if (keep_sidecars && !rekeySidecarToArchive(r.file)) {
                 staleSidecars.push(r.label);
               }
+              if (!keep_sidecars) {
+                removeIfPresent(sidecarPathFor(r.file), stuck);
+              }
               after += sizeOf(`${r.file}.gz`);
             } else {
               if (plain) fs.unlinkSync(r.file);
@@ -403,7 +406,6 @@ export function registerPruneRun(server: McpServer): void {
               // the marker still counts it as captured.
               removeLeftovers(r.file, stuck);
             }
-            if (!keep_sidecars) removeIfPresent(sidecarPathFor(r.file), stuck);
             acted.push(r.label);
           } catch (e) {
             // Per rung, not per run. Aborting here left the rungs already
