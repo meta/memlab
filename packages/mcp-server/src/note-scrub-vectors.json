@@ -80,6 +80,11 @@
       "name": "a float in exponent notation stays",
       "in": "Values 1.7976931348623157e+308, 1.2345678901234567E-20 and 2.2345678901234567e308 are numbers; 2.a1b2c3d4e5f60718293e is a token.",
       "out": "Values 1.7976931348623157e+308, 1.2345678901234567E-20 and 2.2345678901234567e308 are numbers; 2.(hex 03a5458d6c8f) is a token."
+    },
+    {
+      "name": "a digit run ending in a bare e after a decimal point is still hashed",
+      "in": "Token 0.123456789012345e and 2.1234567890123456E end a run with a bare exponent letter; 1.5e+300 stays.",
+      "out": "Token 0.(hex 98ef6b885b06) and 2.(hex e13b320247b3) end a run with a bare exponent letter; 1.5e+300 stays."
     }
   ]
 }

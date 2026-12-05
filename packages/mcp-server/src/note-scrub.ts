@@ -62,7 +62,7 @@ const RULES: ReadonlyArray<{kind: string; pattern: RegExp}> = [
   {
     kind: 'hex',
     pattern:
-      /(?<!\d\.)\b[0-9a-f]{16,}\b|\b(?!\d*e(?:[+-]?\d+)?\b)(?=\d*[a-f])[0-9a-f]{16,}\b/gi,
+      /(?<!\d\.)\b[0-9a-f]{16,}\b|\b(?!\d*e[+-]?\d+\b)(?=\d*[a-f])[0-9a-f]{16,}\b/gi,
   },
   {kind: 'number', pattern: /(?<!\d\.)\b\d{9,}\b/g},
 ];
