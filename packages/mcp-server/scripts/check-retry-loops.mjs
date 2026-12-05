@@ -263,6 +263,8 @@ test('loop names are whole words, in any case', () => {
     'scheduleRetries',
     'backOffs',
     'heartBeats',
+    'onHeartBeating',
+    'keepAlives',
   ]) {
     assert.equal(namedLikeLoop(name, 'function'), true, name);
   }
@@ -274,6 +276,9 @@ test('loop names are whole words, in any case', () => {
     'retrieveItems',
     'onRetrieval',
     'retroTheme',
+    'keepAliveness',
+    'goBack',
+    'heartRate',
   ]) {
     assert.equal(namedLikeLoop(name, 'function'), false, name);
   }

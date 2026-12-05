@@ -59,12 +59,12 @@ import {ladderOf} from './verdict-table.js';
  */
 const LOOP_WORD =
   /^(?:retry\w*|retri(?:es|ed|ers?)|backoffs?|reconnect\w*|keepalives?|heartbeat\w*|loop(?:s|ers?|ing)?|polling|pollers?)$/;
-/** Two-word spellings of the same (`backOff`, `keepAlive`, `heartBeat`). */
-const LOOP_WORD_PAIRS: ReadonlyArray<[string, RegExp]> = [
-  ['back', /^offs?$/],
-  ['keep', /^alive$/],
-  ['heart', /^beats?$/],
-];
+/**
+ * First words of a loop word's two-word spelling (`backOff`, `keepAlives`,
+ * `heartBeating`): the pair counts when the two joined are a loop word, so it
+ * takes every form the one-word spelling takes.
+ */
+const LOOP_PAIR_HEADS = new Set(['back', 'keep', 'heart']);
 
 /** `scheduleRetry` → schedule, retry; `PromiseRetryLoop` → promise, retry, loop. */
 function nameWords(name: string): string[] {
@@ -90,7 +90,9 @@ export function namedLikeLoop(
     (w, i) =>
       LOOP_WORD.test(w) ||
       (of === 'function' && w === 'poll') ||
-      LOOP_WORD_PAIRS.some(([a, b]) => w === a && b.test(words[i + 1] ?? '')),
+      (LOOP_PAIR_HEADS.has(w) &&
+        i + 1 < words.length &&
+        LOOP_WORD.test(w + words[i + 1])),
   );
 }
 /** Scope variables a retry loop counts its attempts in. */
