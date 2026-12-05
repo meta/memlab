@@ -177,6 +177,18 @@ test('parseReportClaims: a negation that belongs to an earlier verb is not a not
     ['leak'],
   ]);
   assert.deepEqual(of('`Foo` is not a memory leak.'), [['not-leak']]);
+  assert.deepEqual(of('`Foo` is never freed -- leaks.'), []);
+  assert.deepEqual(of('`Foo` is never freed - leaks.'), []);
+});
+
+test('parseReportClaims: a hyphenated modifier that starts with a stop word keeps the negation', () => {
+  const of = line => parseReportClaims(line).map(c => c.claims);
+  assert.deepEqual(of('`Foo` is not a so-called leak.'), [['not-leak']]);
+  assert.deepEqual(of('`Foo` is not a still-growing leak.'), [['not-leak']]);
+  assert.deepEqual(of('`Foo` is not an as-yet-unbounded leak.'), [
+    ['not-leak'],
+  ]);
+  assert.deepEqual(of('`Foo` is not freed, so leaks.'), []);
 });
 
 test('each claim is recomputed with the leak gate and contradictions are flagged', async () => {
