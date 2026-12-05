@@ -178,6 +178,9 @@ export function bareKeysOf(line: string): string[] {
 export function parseReportClaims(markdown: string): ReportClaim[] {
   const out: ReportClaim[] = [];
   let headingKeys: string[] = [];
+  // The heading's names written without backticks: a line under it that
+  // takes them is checked only where a verdict row has the name, too.
+  let headingBare: string[] = [];
   let inFence = false;
   markdown.split('\n').forEach((raw, i) => {
     const line = raw.trim();
@@ -190,17 +193,22 @@ export function parseReportClaims(markdown: string): ReportClaim[] {
     const bare = ticked.length === 0 ? bareKeysOf(line) : [];
     const keys = ticked.length > 0 ? ticked : bare;
     const isHeading = /^#{1,6}\s/.test(line);
-    if (isHeading) headingKeys = keys;
+    if (isHeading) {
+      headingKeys = keys;
+      headingBare = bare;
+    }
     const claims = claimsOf(line.replace(/`[^`\n]*`/g, ' '));
     if (claims.length === 0) return;
-    const named = keys.length > 0 ? keys : headingKeys;
+    const inherited = keys.length === 0;
+    const named = inherited ? headingKeys : keys;
+    const bareNamed = inherited ? headingBare : bare;
     for (const key of named) {
       out.push({
         line: i + 1,
         key,
         claims,
         text: clampLabel(line, 160),
-        ...(bare.includes(key) ? {bare: true} : {}),
+        ...(bareNamed.includes(key) ? {bare: true} : {}),
       });
     }
   });
@@ -317,6 +325,8 @@ export async function lintReport(p: ReportLintParams): Promise<{
   claims: number;
   labels: string[];
   settleLabel: string | null;
+  /** Names written without backticks that no verdict row has: prose. */
+  proseNames: string[];
 }> {
   const claims = parseReportClaims(fs.readFileSync(p.path, 'utf8'));
   const input: VerdictTableInput = {
@@ -355,14 +365,24 @@ export async function lintReport(p: ReportLintParams): Promise<{
     const why = contradictions(claim.claims, row);
     return {claim, row, verdict: why.length > 0 ? 'contradiction' : 'ok', why};
   });
-  return {rows, claims: checked.length, labels, settleLabel};
+  const proseNames = [
+    ...new Set(
+      claims.filter(c => c.bare && byKey.get(c.key) == null).map(c => c.key),
+    ),
+  ];
+  return {rows, claims: checked.length, labels, settleLabel, proseNames};
 }
 
 /**
  * Lines that state a classification but name no population, in backticks or
- * as a dotted name: those claims were not checked.
+ * as a dotted name: those claims were not checked. A dotted name in
+ * `proseNames` (no verdict row has it) names none, on the line or in the
+ * heading above it.
  */
-export function unnamedClaimLines(markdown: string): number[] {
+export function unnamedClaimLines(
+  markdown: string,
+  proseNames: readonly string[] = [],
+): number[] {
   const out: number[] = [];
   let headingNamed = false;
   let inFence = false;
@@ -373,7 +393,9 @@ export function unnamedClaimLines(markdown: string): number[] {
       return;
     }
     if (inFence || line === '') return;
-    const named = keysOf(line).length > 0 || bareKeysOf(line).length > 0;
+    const named =
+      keysOf(line).length > 0 ||
+      bareKeysOf(line).some(k => !proseNames.includes(k));
     if (/^#{1,6}\s/.test(line)) headingNamed = named;
     if (named || headingNamed) return;
     if (claimsOf(line.replace(/`[^`\n]*`/g, ' ')).length > 0) out.push(i + 1);
@@ -442,7 +464,10 @@ export function registerReportLint(server: McpServer): void {
           );
         }
         const res = await lintReport(params);
-        const unnamed = unnamedClaimLines(fs.readFileSync(params.path, 'utf8'));
+        const unnamed = unnamedClaimLines(
+          fs.readFileSync(params.path, 'utf8'),
+          res.proseNames,
+        );
         const unnamedNote =
           unnamed.length > 0
             ? `**${formatNumber(unnamed.length)} line(s) state a classification but name no population, so they were NOT checked** (line ${unnamed.slice(0, 12).join(', ')}${unnamed.length > 12 ? ', …' : ''}): write the population as memlab_verdict_table prints its Key, in backticks (\`Logger.logs\`).`

@@ -286,6 +286,29 @@ test('a dotted population named without backticks is checked', async () => {
   );
 });
 
+test('a heading name written without backticks that no row has is prose for the lines under it', async () => {
+  const md = ['## Notes on React.memo', '', 'The cache is bounded.'].join('\n');
+  assert.deepEqual(
+    parseReportClaims(md).map(c => [c.key, c.claims, c.bare]),
+    [['React.memo', ['bounded'], true]],
+  );
+  const {res, text} = await lintOf(md, 'HEADING.md');
+  assert.equal(res.structuredContent.claims, 0, text);
+  assert.match(text, /^## Report lint: NOTHING WAS CHECKED/);
+  assert.deepEqual(res.structuredContent.unchecked_lines, [3]);
+  // A heading name a verdict row has is still checked under it.
+  const named = await lintOf(
+    ['## LintHolderFixture.items', '', 'An unbounded production leak.'].join(
+      '\n',
+    ),
+    'HEADING-ROW.md',
+  );
+  const rows = named.res.structuredContent.rows;
+  assert.equal(rows.length, 1, named.text);
+  assert.equal(rows[0].key, 'LintHolderFixture.items');
+  assert.deepEqual(named.res.structuredContent.unchecked_lines, []);
+});
+
 test('a report with no named claim says nothing was checked', async () => {
   const {res, text} = await lintOf(
     'The heap is a production leak, and the store is unbounded.\n',
