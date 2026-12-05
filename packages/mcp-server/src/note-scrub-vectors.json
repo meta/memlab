@@ -70,6 +70,11 @@
       "name": "a long decimal value stays; a long integer is still hashed",
       "in": "Class rows 0.025000005960464478 and 0.030000001192092896 came from number values; id 1234567890 did not.",
       "out": "Class rows 0.025000005960464478 and 0.030000001192092896 came from number values; id (number c775e7b757ed) did not."
+    },
+    {
+      "name": "a hex run with a letter after a decimal point is still hashed",
+      "in": "Rung 2.a1b2c3d4e5f60718293a and 0.0123456789abcdef01 hold a token; 3.14159265358979323 is a value.",
+      "out": "Rung 2.(hex bce7ca614cd4) and 0.(hex e11e777d0229) hold a token; 3.14159265358979323 is a value."
     }
   ]
 }

@@ -56,8 +56,12 @@ const RULES: ReadonlyArray<{kind: string; pattern: RegExp}> = [
   {kind: 'email', pattern: /[\w.%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g},
   {kind: 'value', pattern: /\b[A-Za-z][A-Za-z0-9]*[_-]\d{4,}\w*/g},
   // Not the digits after a decimal point: `0.025000005960464478` is a
-  // number's value, never an id.
-  {kind: 'hex', pattern: /(?<!\d\.)\b[0-9a-f]{16,}\b/gi},
+  // number's value, never an id. A run with a letter in it is never a
+  // fraction, so it is hashed after `2.` too.
+  {
+    kind: 'hex',
+    pattern: /(?<!\d\.)\b[0-9a-f]{16,}\b|\b(?=\d*[a-f])[0-9a-f]{16,}\b/gi,
+  },
   {kind: 'number', pattern: /(?<!\d\.)\b\d{9,}\b/g},
 ];
 
