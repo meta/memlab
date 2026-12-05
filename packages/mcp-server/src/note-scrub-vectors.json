@@ -85,6 +85,11 @@
       "name": "a digit run ending in a bare e after a decimal point is still hashed",
       "in": "Token 0.123456789012345e and 2.1234567890123456E end a run with a bare exponent letter; 1.5e+300 stays.",
       "out": "Token 0.(hex 98ef6b885b06) and 2.(hex e13b320247b3) end a run with a bare exponent letter; 1.5e+300 stays."
+    },
+    {
+      "name": "an exponent longer than three digits is not a float's: the run is hashed",
+      "in": "Id 0.1e12345678901234567 and 2.5E1234567890123456789 hide a long run behind an exponent; 1.7976931348623157e+308 and 5e-324 stay.",
+      "out": "Id 0.(hex 16d0d977d79b) and 2.(hex 3ae4dda2e618) hide a long run behind an exponent; 1.7976931348623157e+308 and 5e-324 stay."
     }
   ]
 }
