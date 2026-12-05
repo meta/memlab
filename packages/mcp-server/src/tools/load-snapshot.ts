@@ -44,9 +44,11 @@ import {
   listSnapshots,
   clearAllSnapshots,
   evictLeastRecentlyUsed,
+  beginParse,
   findResidentByPath,
   isParseInFlight,
   residentAfterParse,
+  unpinHandle,
   retainOnlySnapshot,
   setCurrentSnapshot,
   resetEmittedNotes,
@@ -1470,6 +1472,8 @@ export function registerLoadSnapshot(server: McpServer): void {
       const PHASES = 6;
       const startedAt = Date.now();
       const releaseLoad = await acquireLoadLock();
+      let waitedFor: string | null = null;
+      let endParse: (() => void) | null = null;
       try {
         // Read before anything unloads: replace mode frees the others ahead
         // of the parse, not at setSnapshot.
@@ -1529,8 +1533,10 @@ export function registerLoadSnapshot(server: McpServer): void {
         // question with zeros. The reverse is fine — a full graph satisfies a
         // light request.
         if (!force_reload && isParseInFlight(resolved)) {
-          // A background job is parsing this file: reuse its graph.
-          await residentAfterParse(resolved);
+          // A background job is parsing this file: reuse its graph, pinned
+          // so the job does not drop its copy before the switch below.
+          waitedFor =
+            (await residentAfterParse(resolved, {pin: true}))?.handle ?? null;
         }
         if (!force_reload) {
           const resident = findResidentByPath(resolved);
@@ -1570,6 +1576,9 @@ export function registerLoadSnapshot(server: McpServer): void {
             );
           }
         }
+
+        unpinHandle(waitedFor);
+        waitedFor = null;
 
         if (!fs.existsSync(resolved)) {
           return errorResult(
@@ -1808,6 +1817,9 @@ export function registerLoadSnapshot(server: McpServer): void {
         // this calibration point is for.
         const headroomBeforeMB = getHeapHeadroomMB();
 
+        // Until the graph is registered: a ladder tool reading this file
+        // meanwhile waits for it instead of parsing a second copy.
+        endParse = beginParse(resolved);
         let snapshot;
         try {
           if (light) {
@@ -1904,6 +1916,8 @@ export function registerLoadSnapshot(server: McpServer): void {
           },
           {alias, replace: !keep_previous},
         );
+        endParse();
+        endParse = null;
 
         loadedAtMs.set(meta.handle, Date.now());
         for (const h of [...loadedAtMs.keys()]) {
@@ -2101,6 +2115,8 @@ export function registerLoadSnapshot(server: McpServer): void {
       } catch (err) {
         return errorResult(err);
       } finally {
+        endParse?.();
+        unpinHandle(waitedFor);
         releaseLoad();
       }
     },

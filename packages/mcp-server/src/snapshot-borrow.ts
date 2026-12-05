@@ -425,14 +425,20 @@ export async function withSnapshotAt<T>(
   fn: (snapshot: IHeapSnapshot) => Promise<T> | T,
 ): Promise<T> {
   let resident = findResidentByPath(localPath);
+  // Pinned when found, so the parsing call keeps its copy for this borrow.
+  let waitedFor: string | null = null;
   if (resident == null && isParseInFlight(localPath)) {
     currentProgress().note?.(
       `waiting for another call's parse of ${localPath.replace(/^.*\//, '')}`,
     );
-    resident = await residentAfterParse(localPath);
+    resident = await residentAfterParse(localPath, {pin: true});
+    waitedFor = resident?.handle ?? null;
   }
   let snapshot: IHeapSnapshot | null =
     resident != null ? getSnapshotByHandle(resident.handle) : null;
+  // A resident dropped before this call could pin it is parsed and
+  // registered again, never borrowed by its removed handle.
+  if (snapshot == null) resident = null;
   const stats = rungStatsStore.getStore();
   if (stats != null) {
     const counted = countedRungs.get(stats) ?? new Set<string>();
@@ -556,6 +562,7 @@ export async function withSnapshotAt<T>(
       restoreCurrentHandle(previousHandle);
     }
     unpinHandle(previousHandle);
+    unpinHandle(waitedFor);
   }
 }
 

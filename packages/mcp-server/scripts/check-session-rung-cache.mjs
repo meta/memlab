@@ -26,6 +26,7 @@ import path from 'path';
 import {test} from 'node:test';
 import {fileURLToPath, pathToFileURL} from 'url';
 import v8 from 'v8';
+import {z} from 'zod';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(here, '..', 'dist');
@@ -49,6 +50,9 @@ const {
   sessionRungCapFixed,
   withSnapshotAt,
 } = await import(pathToFileURL(path.join(dist, 'snapshot-borrow.js')).href);
+const {registerLoadSnapshot} = await import(
+  pathToFileURL(path.join(dist, 'tools', 'load-snapshot.js')).href
+);
 const {perfSnapshot} = await import(
   pathToFileURL(path.join(dist, 'perf-stats.js')).href
 );
@@ -471,6 +475,72 @@ test('two concurrent readers of one rung parse it once, and `last` still resolve
     assert.equal(hs.resolveHandle('last'), hs.findResidentByPath(r3).handle);
     assert.equal(hs.resolveHandle('r1'), copies[0].handle);
   });
+});
+
+test("a reader waiting on another call's parse borrows a live graph, even when that call drops its copy at once", async () => {
+  hs.clearAllSnapshots();
+  await withEnv({MEMLAB_SESSION_RUNGS: '0'}, async () => {
+    const ladder = fs.mkdtempSync(path.join(dir, 'drop-'));
+    const r1 = v8.writeHeapSnapshot(
+      path.join(ladder, 'rung_01_c35.heapsnapshot'),
+    );
+    const read = () =>
+      runWithRungStats(() =>
+        withSnapshotAt(r1, snapshot => {
+          const handle = hs.getCurrentHandle();
+          return {handle, live: hs.getSnapshotByHandle(handle) === snapshot};
+        }),
+      );
+    const runs = await Promise.all([read(), read()]);
+    assert.deepEqual(
+      runs.map(r => r.result.live),
+      [true, true],
+    );
+    assert.deepEqual(
+      runs.map(r => r.stats),
+      [
+        {parsed: 1, cached: 0},
+        {parsed: 0, cached: 1},
+      ],
+    );
+    assert.equal(runs[0].result.handle, runs[1].result.handle);
+    assert.equal(hs.isPinned(runs[0].result.handle), false);
+  });
+});
+
+test('memlab_load_snapshot marks its parse in flight, so a ladder read of the file waits for it', async () => {
+  hs.clearAllSnapshots();
+  let shape;
+  let handler;
+  registerLoadSnapshot({
+    tool: (...a) => {
+      shape = a[2];
+      handler = a.at(-1);
+    },
+  });
+  const ladder = fs.mkdtempSync(path.join(dir, 'load-'));
+  const r1 = v8.writeHeapSnapshot(
+    path.join(ladder, 'rung_01_c35.heapsnapshot'),
+  );
+  const load = handler(z.object(shape).parse({file_path: r1}), {});
+  let inFlight = false;
+  for (let i = 0; i < 2000 && !inFlight; i++) {
+    await new Promise(resolve => setImmediate(resolve));
+    inFlight = hs.isParseInFlight(r1);
+  }
+  assert.equal(inFlight, true);
+  const read = await runWithRungStats(() =>
+    withSnapshotAt(r1, () => hs.getCurrentHandle()),
+  );
+  const loaded = await load;
+  assert.ok(!loaded.isError, JSON.stringify(loaded.content));
+  assert.deepEqual(read.stats, {parsed: 0, cached: 1});
+  assert.equal(
+    hs.listSnapshots({includeCached: true}).filter(m => m.filePath === r1)
+      .length,
+    1,
+  );
+  assert.equal(hs.isParseInFlight(r1), false);
 });
 
 test('a second resident of the same file does not make `first` / `last` ambiguous', () => {

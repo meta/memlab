@@ -775,10 +775,12 @@ export function isParseInFlight(filePath: string): boolean {
 /**
  * Wait for another call's parse of `filePath` to end, then return the
  * resident it registered (null when none is in flight, or it failed or was
- * dropped already).
+ * dropped already). With `pin`, the resident is pinned as it is found, before
+ * the parsing call can drop its temporary copy; the caller unpins it.
  */
 export async function residentAfterParse(
   filePath: string,
+  opts: {pin?: boolean} = {},
 ): Promise<SnapshotMetadata | null> {
   // Bounded: a rung evicted right after each parse is parsed by the caller.
   for (let i = 0; i < 3; i++) {
@@ -786,7 +788,10 @@ export async function residentAfterParse(
     if (pending == null) return null;
     await pending;
     const hit = findResidentByPath(filePath);
-    if (hit != null) return hit;
+    if (hit != null) {
+      if (opts.pin === true) pinHandle(hit.handle);
+      return hit;
+    }
   }
   return null;
 }
