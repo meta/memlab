@@ -945,8 +945,7 @@ export function resolveLadderInputs(input: {
         manifest,
         segment: chosen,
         segmentCount: segments.length,
-        spanSeconds:
-          kept.missing.length > 0 ? kept.spanSeconds : chosen.spanSeconds,
+        spanSeconds: keptSpanSeconds(kept, chosen.spanSeconds),
         missingRungs: kept.missing,
       };
     }
@@ -981,8 +980,7 @@ export function resolveLadderInputs(input: {
       manifest,
       segment: segments.length === 1 ? segments[0] : null,
       segmentCount: segments.length,
-      spanSeconds:
-        kept.missing.length > 0 ? kept.spanSeconds : manifest.wallClockSeconds,
+      spanSeconds: keptSpanSeconds(kept, manifest.wallClockSeconds),
       missingRungs: kept.missing,
     };
   }
@@ -1027,6 +1025,8 @@ function presentRungs(
   missing: string[];
   /** Wall clock between the first and last rung kept, when both recorded it. */
   spanSeconds: number | null;
+  /** The first and last rung are both still on disk. */
+  endpointsKept: boolean;
 } {
   const base = runDirOf(runDir);
   const here = (p: string): boolean =>
@@ -1034,7 +1034,13 @@ function presentRungs(
     (!path.isAbsolute(p) && snapshotExists(path.resolve(base, p)));
   const keep = paths.map(here);
   if (keep.every(Boolean) || keep.filter(Boolean).length < 2) {
-    return {paths, cyclesPerRung, missing: [], spanSeconds: null};
+    return {
+      paths,
+      cyclesPerRung,
+      missing: [],
+      spanSeconds: null,
+      endpointsKept: true,
+    };
   }
   const first = keep.indexOf(true);
   const last = keep.lastIndexOf(true);
@@ -1044,7 +1050,17 @@ function presentRungs(
     cyclesPerRung: cyclesPerRung.filter((_, i) => keep[i]),
     missing: paths.filter((_, i) => !keep[i]),
     spanSeconds: startS != null && endS != null ? endS - startS : null,
+    endpointsKept: first === 0 && last === paths.length - 1,
   };
+}
+
+/** Only interior rungs gone: the span is still the whole run's (or segment's). */
+function keptSpanSeconds(
+  kept: {missing: string[]; spanSeconds: number | null; endpointsKept: boolean},
+  wholeSpanSeconds: number | null,
+): number | null {
+  if (kept.missing.length === 0) return wholeSpanSeconds;
+  return kept.spanSeconds ?? (kept.endpointsKept ? wholeSpanSeconds : null);
 }
 
 /** The round directory of a `run_dir` that may name its run.json. */

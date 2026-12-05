@@ -116,6 +116,27 @@ test('a whole run whose first rung is gone spans the rungs left, in cycles and s
   assert.equal(whole.spanSeconds, 300);
 });
 
+test('an interior rung gone keeps the run span when rungs record no elapsed_s', () => {
+  const round = fs.mkdtempSync(path.join(dir, 'no-rung-elapsed-'));
+  const rungs = names.map(n => path.join(round, `${n}.heapsnapshot`));
+  for (const f of rungs) fs.copyFileSync(files[0], f);
+  fs.writeFileSync(
+    path.join(round, 'run.json'),
+    JSON.stringify({
+      rungs: rungs.map((f, i) => ({index: i, path: f, cycles: i * 10})),
+      totals: {cycles: 30},
+      elapsed_s: 300,
+    }),
+  );
+  fs.unlinkSync(rungs[1]);
+  const inputs = resolveLadderInputs({run_dir: round});
+  assert.deepEqual(inputs.missingRungs, [rungs[1]]);
+  assert.equal(inputs.spanSeconds, 300);
+  // An endpoint gone: the run's span no longer covers the rungs read.
+  fs.unlinkSync(rungs[0]);
+  assert.equal(resolveLadderInputs({run_dir: round}).spanSeconds, null);
+});
+
 test('memlab_verdict_table reads a pruned round and says what is gone', async () => {
   let shape;
   let handler;
