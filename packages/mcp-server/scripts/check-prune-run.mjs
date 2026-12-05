@@ -119,3 +119,21 @@ test('a delete pass removes what an earlier deletion left beside a rung', async 
     /Removed the sidecar index \/ `\.ready` marker left beside 1 rung\(s\) an earlier pass had deleted: rung_01_c10\.heapsnapshot\./,
   );
 });
+
+test('a marker that cannot be removed is reported, not read as gone', async () => {
+  const files = round('stuck');
+  // A `.ready` that unlink refuses (a directory: EISDIR / EPERM).
+  fs.unlinkSync(`${files[1]}.ready`);
+  fs.mkdirSync(`${files[1]}.ready`);
+  const text = await prune({
+    run_dir: path.dirname(path.dirname(files[0])),
+    mode: 'delete',
+  });
+  assert.equal(fs.existsSync(files[1]), false, text);
+  assert.ok(fs.existsSync(`${files[1]}.ready`));
+  assert.match(
+    text,
+    /⚠ 1 sidecar index \/ `\.ready` marker file\(s\) could not be removed and are still there: rung_01_c10\.heapsnapshot\.ready: E[A-Z]+\./,
+  );
+  assert.doesNotMatch(text, /rung_02_c20\.heapsnapshot\.ready/);
+});

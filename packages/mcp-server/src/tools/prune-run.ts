@@ -210,20 +210,30 @@ function gzipToFile(src: string, dest: string): void {
   }
 }
 
-function removeIfPresent(file: string): boolean {
+/**
+ * Remove `file`; true if it was there. A file that is there but cannot be
+ * removed (EPERM, EBUSY, a directory, …) is added to `failed`, not read as
+ * absent.
+ */
+function removeIfPresent(file: string, failed: string[]): boolean {
   try {
     fs.unlinkSync(file);
     return true;
-  } catch {
-    // Not there; nothing to remove.
+  } catch (e) {
+    const err = e as NodeJS.ErrnoException;
+    if (err?.code !== 'ENOENT') {
+      failed.push(
+        `${path.basename(file)}: ${err?.code ?? (e instanceof Error ? e.message : String(e))}`,
+      );
+    }
     return false;
   }
 }
 
-/** A deleted rung's sidecar index and `.ready` marker; true if any was there. */
-function removeLeftovers(file: string): boolean {
-  const index = removeIfPresent(sidecarPathFor(file));
-  const ready = removeIfPresent(`${file}.ready`);
+/** A deleted rung's sidecar index and `.ready` marker; true if any was removed. */
+function removeLeftovers(file: string, failed: string[]): boolean {
+  const index = removeIfPresent(sidecarPathFor(file), failed);
+  const ready = removeIfPresent(`${file}.ready`, failed);
   return index || ready;
 }
 
@@ -325,6 +335,8 @@ export function registerPruneRun(server: McpServer): void {
         const failed: string[] = [];
         const staleSidecars: string[] = [];
         const leftovers: string[] = [];
+        // Sidecars and markers that are there but could not be removed.
+        const stuck: string[] = [];
         let before = 0;
         let after = 0;
         for (const r of rows) {
@@ -346,7 +358,7 @@ export function registerPruneRun(server: McpServer): void {
           const archive = fs.existsSync(`${r.file}.gz`);
           if (!plain && !archive) {
             // Deleted by an earlier pass that left its sidecar and marker.
-            if (mode === 'delete' && removeLeftovers(r.file)) {
+            if (mode === 'delete' && removeLeftovers(r.file, stuck)) {
               leftovers.push(r.label);
             }
             continue;
@@ -389,9 +401,9 @@ export function registerPruneRun(server: McpServer): void {
               // A deleted rung's sidecar and capture marker describe a file
               // that is gone: no tool reads a sidecar without its rung, and
               // the marker still counts it as captured.
-              removeLeftovers(r.file);
+              removeLeftovers(r.file, stuck);
             }
-            if (!keep_sidecars) removeIfPresent(sidecarPathFor(r.file));
+            if (!keep_sidecars) removeIfPresent(sidecarPathFor(r.file), stuck);
             acted.push(r.label);
           } catch (e) {
             // Per rung, not per run. Aborting here left the rungs already
@@ -434,6 +446,12 @@ export function registerPruneRun(server: McpServer): void {
           lines.push(
             '',
             `Removed the sidecar index / \`.ready\` marker left beside ${formatNumber(leftovers.length)} rung(s) an earlier pass had deleted: ${leftovers.join(', ')}.`,
+          );
+        }
+        if (stuck.length > 0) {
+          lines.push(
+            '',
+            `⚠ ${formatNumber(stuck.length)} sidecar index / \`.ready\` marker file(s) could not be removed and are still there: ${stuck.join(', ')}. A marker left beside a deleted rung still counts it as captured; remove them by hand.`,
           );
         }
         if (staleSidecars.length > 0) {
