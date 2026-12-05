@@ -37,7 +37,8 @@ export const FULL_HEAP_WALK =
   /\b(?:snapshot\.)?(?:nodes|edges)\s*\.\s*forEach|\bfor\s*\(\s*(?:const|let|var)\s+[^;)]*?\bof\s+snapshot\s*\.\s*(?:nodes|edges)\b/;
 
 const FULL_WALK_FOR_OF = /\bof\s+snapshot\s*\.\s*nodes\b/;
-const FULL_WALK_METHOD = /\b(?:snapshot\.)?nodes\s*\.\s*forEach\s*\(/g;
+// `snapshot.` is required: a local `nodes` (a filtered subset) is not the heap.
+const FULL_WALK_METHOD = /\bsnapshot\s*\.\s*nodes\s*\.\s*forEach\s*\(/g;
 
 const FOR_OF = /\bfor\s*\(\s*(?:const|let|var)\s+[^;)]*?\bof\b/g;
 const EDGE_LIST = /\.\s*(references|referrers)\b/;
@@ -122,7 +123,12 @@ export interface EdgeLoopMeasure {
   /** Median ms per helper call on a sample of the node's edges; null when not measured. */
   perCallMs: number | null;
   sampled: number;
+  /** A light load: no retainer paths, so the helper returns at once. */
+  light?: boolean;
 }
+
+const LIGHT_NOTE =
+  'This snapshot is a light load: it has no retainer paths, so each call returns at once without a key, and the loop is cheap here; on a full load it is one path walk per call.';
 
 const formatCount = (n: number): string => n.toLocaleString('en-US');
 
@@ -173,6 +179,7 @@ export function edgeLoopCostHints(
       );
     }
     const edges = `${formatCount(top.edges)} ${call.over === 'references' ? 'edges' : 'referrers'} of @${top.nodeId}`;
+    if (top.light === true) return `Cost: ${head} × ${edges}. ${LIGHT_NOTE}`;
     if (top.perCallMs == null) {
       return `Cost: ${head} × ${edges}: one path walk per edge. ${why}`;
     }
@@ -202,6 +209,9 @@ function fullWalkHint(
   const why =
     `${call.helper} walks each node up to module scope, so calling it on every node costs one path walk per node: ` +
     'filter first (by class, type or a property) and key only the nodes you keep.';
+  if (top?.light === true) {
+    return `Cost: ${head} × ${formatCount(top.edges)} nodes. ${LIGHT_NOTE} ${why}`;
+  }
   if (top == null || top.perCallMs == null) {
     return `Cost: ${head}. ${why} With the snapshot loaded, \`mode: "lint"\` measures the per-call cost.`;
   }

@@ -7648,7 +7648,13 @@ function edgeLoopMeasurer():
     const list = lazyEdges(node, call.over) ?? node[call.over];
     const all = [...list];
     if (light || all.length === 0) {
-      return {nodeId: id, edges: all.length, perCallMs: null, sampled: 0};
+      return {
+        nodeId: id,
+        edges: all.length,
+        perCallMs: null,
+        sampled: 0,
+        light,
+      };
     }
     stableKeyOf(snapshot, node);
     const want = Math.min(12, all.length);
@@ -7678,7 +7684,7 @@ function measureFullWalk(
 ): EdgeLoopMeasure {
   const count = snapshot.nodes.length;
   if (light || count === 0) {
-    return {nodeId: 0, edges: count, perCallMs: null, sampled: 0};
+    return {nodeId: 0, edges: count, perCallMs: null, sampled: 0, light};
   }
   const want = Math.min(12, count);
   const times: number[] = [];

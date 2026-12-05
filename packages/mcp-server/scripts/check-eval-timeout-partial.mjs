@@ -245,3 +245,46 @@ test('a full-heap walk by for-of is a full walk, and stableKey in it is priced',
     text,
   );
 });
+
+test('a local `nodes` subset is not priced as a full-heap walk', () => {
+  assert.deepEqual(
+    pathWalksPerEdge(
+      'const nodes = helpers.byClass("X"); nodes.forEach(n => helpers.stableKey(n));',
+    ),
+    [],
+  );
+  assert.deepEqual(
+    pathWalksPerEdge('snapshot . nodes.forEach(n => helpers.stableKey(n));'),
+    [{helper: 'stableKey', over: 'nodes'}],
+  );
+});
+
+test('on a light load the cost hint says stableKey returns at once, not to load the snapshot', () => {
+  const light = (call, id) => ({
+    nodeId: id,
+    edges: call.over === 'nodes' ? 5000 : 200,
+    perCallMs: null,
+    sampled: 0,
+    light: true,
+  });
+  const [full] = edgeLoopCostHints(
+    'snapshot.nodes.forEach(n => helpers.stableKey(n));',
+    light,
+    60000,
+  );
+  assert.match(
+    full,
+    /^Cost: `helpers\.stableKey` per node of a full-heap walk \(`snapshot\.nodes`\) × 5,000 nodes\. This snapshot is a light load: it has no retainer paths, so each call returns at once/,
+  );
+  assert.doesNotMatch(full, /With the snapshot loaded/);
+  const [edge] = edgeLoopCostHints(
+    'for (const e of snapshot.getNodeById(1805005).references) helpers.stableKey(e.toNode);',
+    light,
+    60000,
+  );
+  assert.match(
+    edge,
+    /^Cost: `helpers\.stableKey` per edge × 200 edges of @1805005\. This snapshot is a light load/,
+  );
+  assert.doesNotMatch(edge, /one path walk per edge\./);
+});
