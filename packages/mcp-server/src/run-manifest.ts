@@ -929,6 +929,7 @@ export function resolveLadderInputs(input: {
         args.run_dir,
         chosen.paths,
         chosen.cyclesPerRung,
+        manifest.elapsedPerRung.slice(chosen.firstRung, chosen.lastRung + 1),
       );
       return {
         paths: kept.paths,
@@ -944,7 +945,8 @@ export function resolveLadderInputs(input: {
         manifest,
         segment: chosen,
         segmentCount: segments.length,
-        spanSeconds: chosen.spanSeconds,
+        spanSeconds:
+          kept.missing.length > 0 ? kept.spanSeconds : chosen.spanSeconds,
         missingRungs: kept.missing,
       };
     }
@@ -967,16 +969,20 @@ export function resolveLadderInputs(input: {
       args.run_dir,
       manifest.paths,
       manifest.cyclesPerRung,
+      manifest.elapsedPerRung,
     );
+    // With rungs gone, the run's totals no longer span the rungs read.
     return {
       paths: kept.paths,
       cyclesPerRung: kept.cyclesPerRung,
-      cycles: manifest.cycles,
+      cycles:
+        kept.missing.length > 0 ? spanOf(kept.cyclesPerRung) : manifest.cycles,
       source: 'manifest',
       manifest,
       segment: segments.length === 1 ? segments[0] : null,
       segmentCount: segments.length,
-      spanSeconds: manifest.wallClockSeconds,
+      spanSeconds:
+        kept.missing.length > 0 ? kept.spanSeconds : manifest.wallClockSeconds,
       missingRungs: kept.missing,
     };
   }
@@ -1014,20 +1020,36 @@ function presentRungs(
   runDir: string,
   paths: string[],
   cyclesPerRung: number[],
-): {paths: string[]; cyclesPerRung: number[]; missing: string[]} {
-  const base = runDir.endsWith('.json') ? path.dirname(runDir) : runDir;
+  elapsedPerRung: ReadonlyArray<number | null>,
+): {
+  paths: string[];
+  cyclesPerRung: number[];
+  missing: string[];
+  /** Wall clock between the first and last rung kept, when both recorded it. */
+  spanSeconds: number | null;
+} {
+  const base = runDirOf(runDir);
   const here = (p: string): boolean =>
     snapshotExists(p) ||
     (!path.isAbsolute(p) && snapshotExists(path.resolve(base, p)));
   const keep = paths.map(here);
   if (keep.every(Boolean) || keep.filter(Boolean).length < 2) {
-    return {paths, cyclesPerRung, missing: []};
+    return {paths, cyclesPerRung, missing: [], spanSeconds: null};
   }
+  const first = keep.indexOf(true);
+  const last = keep.lastIndexOf(true);
+  const [startS, endS] = [elapsedPerRung[first], elapsedPerRung[last]];
   return {
     paths: paths.filter((_, i) => keep[i]),
     cyclesPerRung: cyclesPerRung.filter((_, i) => keep[i]),
     missing: paths.filter((_, i) => !keep[i]),
+    spanSeconds: startS != null && endS != null ? endS - startS : null,
   };
+}
+
+/** The round directory of a `run_dir` that may name its run.json. */
+function runDirOf(runDir: string): string {
+  return runDir.endsWith('.json') ? path.dirname(runDir) : runDir;
 }
 
 function spanOf(cycles: number[]): number | undefined {
@@ -1044,7 +1066,7 @@ export function missingRungsNote(
     path.basename(p).replace(/\.heapsnapshot$/, ''),
   );
   const pruned =
-    runDir != null && fs.existsSync(path.join(runDir, 'pruned.json'))
+    runDir != null && fs.existsSync(path.join(runDirOf(runDir), 'pruned.json'))
       ? ' (removed by a prune: pruned.json)'
       : '';
   return `_${names.length} rung(s) listed in run.json are gone from disk${pruned}: ${names.join(', ')}. Only the rungs left are read._`;

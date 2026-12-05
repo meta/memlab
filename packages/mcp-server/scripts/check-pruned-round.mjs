@@ -34,7 +34,7 @@ if (!fs.existsSync(path.join(dist, 'run-manifest.js'))) {
   process.exit(1);
 }
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
-const {resolveLadderInputs} = await load('run-manifest.js');
+const {missingRungsNote, resolveLadderInputs} = await load('run-manifest.js');
 const {missingSnapshotMessage} = await load('rung-select.js');
 const {registerVerdictTable} = await load('tools/verdict-table.js');
 const {z} = await import('zod');
@@ -75,6 +75,45 @@ test('the ladder is the rungs left, with the gone ones named', () => {
   assert.deepEqual(inputs.paths, [files[0], files[3]]);
   assert.deepEqual(inputs.cyclesPerRung, [0, 30]);
   assert.deepEqual(inputs.missingRungs, [files[1], files[2]]);
+});
+
+test('a run_dir that names run.json finds pruned.json beside it', () => {
+  const runJson = path.join(dir, 'run.json');
+  const inputs = resolveLadderInputs({run_dir: runJson});
+  assert.deepEqual(inputs.paths, [files[0], files[3]]);
+  assert.match(
+    missingRungsNote(runJson, inputs.missingRungs) ?? '',
+    /gone from disk \(removed by a prune: pruned\.json\): rung_01_c10, rung_02_c20\./,
+  );
+});
+
+test('a whole run whose first rung is gone spans the rungs left, in cycles and seconds', () => {
+  const round = fs.mkdtempSync(path.join(dir, 'first-gone-'));
+  const rungs = names.map(n => path.join(round, `${n}.heapsnapshot`));
+  for (const f of rungs.slice(1)) fs.copyFileSync(files[0], f);
+  fs.writeFileSync(
+    path.join(round, 'run.json'),
+    JSON.stringify({
+      rungs: rungs.map((f, i) => ({
+        index: i,
+        path: f,
+        cycles: i * 10,
+        elapsed_s: i * 100,
+      })),
+      totals: {cycles: 30},
+      elapsed_s: 300,
+    }),
+  );
+  const inputs = resolveLadderInputs({run_dir: round});
+  assert.deepEqual(inputs.missingRungs, [rungs[0]]);
+  assert.deepEqual(inputs.cyclesPerRung, [10, 20, 30]);
+  assert.equal(inputs.cycles, 20);
+  assert.equal(inputs.spanSeconds, 200);
+  // Nothing gone: the run's own totals.
+  fs.copyFileSync(files[0], rungs[0]);
+  const whole = resolveLadderInputs({run_dir: round});
+  assert.equal(whole.cycles, 30);
+  assert.equal(whole.spanSeconds, 300);
 });
 
 test('memlab_verdict_table reads a pruned round and says what is gone', async () => {
