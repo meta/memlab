@@ -50,9 +50,10 @@ const CLAIM_WORDS: Array<[ClaimClass, RegExp]> = [
     // and a conjunction, a clause word or a dash ends the negated phrase: in
     // "is never removed and leaks" or "is never freed -- leaks" the negation
     // is the verb's, and the line says it leaks. A hyphenated word that starts
-    // with a stop word ("a so-called leak") is a modifier, not a stop word.
+    // with a stop word ("a so-called leak") is a modifier, not a stop word, and
+    // a dash at either end of a word ("freed-- leaks") still ends the phrase.
     'not-leak',
-    /\b(?:not|no|isn'?t|aren'?t|never|nor)\s+(?:(?!(?:only|just|doubt|surprisingly|stops?|stopped|ceases?|and|or|but|so|then|thus|hence|therefore|because|since|while|until|unless|when|once|after|before|if|as|which|that|who|it|they|this|these|those|still)(?![\w-]))\w[\w-]*\s+){0,3}leak(?:s|ing)?\b/i,
+    /\b(?:not|no|isn'?t|aren'?t|never|nor)\s+(?:(?!(?:only|just|doubt|surprisingly|stops?|stopped|ceases?|and|or|but|so|then|thus|hence|therefore|because|since|while|until|unless|when|once|after|before|if|as|which|that|who|it|they|this|these|those|still)(?![\w-]))\w+(?:-\w+)*\s+){0,3}leak(?:s|ing)?\b/i,
   ],
   ['dev-only', /\bdev(?:elopment)?[- ]only\b|\bdev(?:tools)? artifacts?\b/i],
   [

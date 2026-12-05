@@ -179,6 +179,9 @@ test('parseReportClaims: a negation that belongs to an earlier verb is not a not
   assert.deepEqual(of('`Foo` is not a memory leak.'), [['not-leak']]);
   assert.deepEqual(of('`Foo` is never freed -- leaks.'), []);
   assert.deepEqual(of('`Foo` is never freed - leaks.'), []);
+  assert.deepEqual(of('`Foo` is never freed-- leaks.'), []);
+  assert.deepEqual(of('`Foo` is never freed- leaks.'), []);
+  assert.deepEqual(of('`Foo` is not a -- leak.'), []);
 });
 
 test('parseReportClaims: a hyphenated modifier that starts with a stop word keeps the negation', () => {
