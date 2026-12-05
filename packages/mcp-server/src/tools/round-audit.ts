@@ -816,12 +816,14 @@ function networkCheck(m: RunManifest): AuditCheck | null {
           .filter(([r]) => r !== 'inspector')
           .reduce((n, [, c]) => n + c, 0)
       : (p.blocked ?? 0);
+  // Without recorded reasons, a round that blocks URLs may have blocked
+  // these itself; with them, its `--block-url` blocks are already left out.
   const blockedMedia = patterns.filter(
     p =>
       p.media === true &&
       (p.requests ?? 0) >= MIN_MEDIA_REQUESTS &&
       browserBlocked(p) / Math.max(p.requests ?? 0, 1) >= MEDIA_FAILURE_RATE &&
-      !blocksUrls(m),
+      (p.blocked_reasons != null || !blocksUrls(m)),
   );
   const failing = patterns.filter(
     p =>
