@@ -581,7 +581,7 @@ test('normalizeEvalCode reads regular expression literals whole', () => {
   );
 });
 
-test('a regexp after a control-statement head is hashed, a division after a postfix ++ is not', () => {
+test('a regexp after a control-statement head (also `for await`) is hashed, a division after a postfix ++ is not', () => {
   const head = code => evalCodeFields(code).code_head;
   const ctl = head(
     'if (ok) /secret-term/.test(s); while (n) /other words/i.exec(t); f(x) / 2 / y;',
@@ -591,6 +591,15 @@ test('a regexp after a control-statement head is hashed, a division after a post
     ctl,
     /^if \(ok\) \(regexp [0-9a-f]{12}\)\.test\(s\); while \(n\) \(regexp [0-9a-f]{12}\)\.exec\(t\); f\(x\) \/ 2 \/ y;$/,
   );
+  const forAwait = head(
+    'for await (const n of gen()) /user@example\\.com/.test(n.name);',
+  );
+  assert.doesNotMatch(forAwait, /user|example|com/);
+  assert.match(
+    forAwait,
+    /^for await \(const n of gen\(\)\) \(regexp [0-9a-f]{12}\)\.test\(n\.name\);$/,
+  );
+  assert.equal(normalizeEvalCode('x = await (p) / 2 / y'), 'x=await(p)/0/y');
   assert.equal(normalizeEvalCode('i++ / 2 / 3'), 'i++/0/0');
   assert.equal(normalizeEvalCode('x = a-- / 2 / b'), 'x=a--/0/b');
   assert.equal(normalizeEvalCode('x = ++/a/.lastIndex'), 'x=++/a/.lastIndex');

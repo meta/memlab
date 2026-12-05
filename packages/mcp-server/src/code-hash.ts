@@ -28,8 +28,8 @@ interface Token {
   text: string;
   /**
    * For a `)` or a `++` / `--`: whether a `/` after it starts a regular
-   * expression. A `)` that closes an `if (…)`, `while (…)`, `for (…)` or
-   * `with (…)` head ends a statement head, so an operand comes next; a
+   * expression. A `)` that closes an `if (…)`, `while (…)`, `for (…)`,
+   * `for await (…)` or `with (…)` head ends a statement head, so an operand comes next; a
    * postfix `++` ends an operand, so a `/` after it divides.
    */
   regexpNext?: boolean;
@@ -187,14 +187,20 @@ function literalEnd(
 function tokenize(code: string): Token[] {
   const out: Token[] = [];
   let prev: Token | undefined;
+  let beforePrev: Token | undefined;
   // One entry per open `(`: whether it opens a control statement's head.
   const parens: boolean[] = [];
   let i = 0;
+  const isWord = (t: Token | undefined, text: string): boolean =>
+    t?.kind === 'word' && t.text === text;
   const push = (kind: TokenKind, end: number): void => {
     const t: Token = {kind, text: code.slice(i, end)};
     if (kind === 'punct') {
       if (t.text === '(') {
-        parens.push(prev?.kind === 'word' && CONTROL_HEADS.has(prev.text));
+        parens.push(
+          (prev?.kind === 'word' && CONTROL_HEADS.has(prev.text)) ||
+            (isWord(prev, 'await') && isWord(beforePrev, 'for')),
+        );
       } else if (t.text === ')') {
         t.regexpNext = parens.pop() ?? false;
       } else if (t.text === '++' || t.text === '--') {
@@ -202,7 +208,10 @@ function tokenize(code: string): Token[] {
       }
     }
     out.push(t);
-    if (kind !== 'comment' && kind !== 'space') prev = t;
+    if (kind !== 'comment' && kind !== 'space') {
+      beforePrev = prev;
+      prev = t;
+    }
     i = end;
   };
   while (i < code.length) {
