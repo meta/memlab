@@ -514,7 +514,8 @@ Some leaks are invisible in every heap figure. These tools find them:
   head (at a fork, the deeper branch; ties go to the older promise), so a
   chain keeps the same root, and row, from rung to rung. A chain whose depth,
   or whose reaction-chain length at a flat depth, grows every rung and
-  survives settle is flagged: it is the recursive `step().then(() => step())` retry or poll
+  survives settle is flagged (when both grow, it drains only if both are back
+  at settle): it is the recursive `step().then(() => step())` retry or poll
   loop, where every link has a single reaction, so a ranking by reactions
   per promise misses it.
   Every view also reads each root's **reaction chain**: the reactions reached

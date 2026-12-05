@@ -542,6 +542,35 @@ function chainCell(r: ChainRow | undefined): string {
   return r == null ? '—' : withChain(r.depth, r.length, r.lengthCapped);
 }
 
+/**
+ * Whether a chain row grows across the driven rungs, in depth or in length
+ * (a root whose depth stays 2 while its chain goes 6 → 102 → 174 → 225
+ * grows), and whether it drained at settle: only when every measure that grew
+ * drained. A depth back at its baseline beside a chain length still held is
+ * a held chain, named by its length (`byDepth` false).
+ */
+export function chainGrowth(
+  xs: readonly number[],
+  depths: readonly number[],
+  settledDepth: number | null,
+  lengths: readonly number[],
+  settledLength: number | null,
+): {grows: boolean; drained: boolean; byDepth: boolean} {
+  const grew = (v: readonly number[]): boolean =>
+    v[v.length - 1] > v[0] && linearFit([...xs], [...v]).slope > 0;
+  const drainedOf = (v: readonly number[], at: number | null): boolean =>
+    settleVerdict(v[0], v[v.length - 1], at) === 'DRAINED';
+  const depthGrows = grew(depths);
+  const lengthGrows = grew(lengths);
+  const depthDrained = drainedOf(depths, settledDepth);
+  const lengthDrained = drainedOf(lengths, settledLength);
+  return {
+    grows: depthGrows || lengthGrows,
+    drained: (!depthGrows || depthDrained) && (!lengthGrows || lengthDrained),
+    byDepth: depthGrows && !(depthDrained && lengthGrows),
+  };
+}
+
 /** Chain depth per `<owner> ⟵ <creator>` at every rung, with settle. */
 async function chainLadder(
   rungPaths: string[],
@@ -586,23 +615,15 @@ async function chainLadder(
       series[series.length - 1],
       settled,
     );
-    // The chain LENGTH too: a root whose depth stays 2 while its chain goes
-    // 6 → 102 → 174 → 225 grows, and the header said no chain did.
     const lens = perRung.map(m => m.get(k)?.length ?? 0);
-    const lenSlope = linearFit(xs, lens).slope;
     const settledLen = atSettle != null ? (atSettle.get(k)?.length ?? 0) : null;
-    const depthGrows = series[series.length - 1] > series[0] && slope > 0;
-    const lengthGrows = lens[lens.length - 1] > lens[0] && lenSlope > 0;
-    const grows = depthGrows || lengthGrows;
-    const drainedNow = depthGrows
-      ? verdict === 'DRAINED'
-      : settleVerdict(lens[0], lens[lens.length - 1], settledLen) === 'DRAINED';
-    if (grows && drainedNow) drained++;
-    else if (grows) {
+    const growth = chainGrowth(xs, series, settled, lens, settledLen);
+    if (growth.grows && growth.drained) drained++;
+    else if (growth.grows) {
       growing++;
       flagged.push(
         `\`${r.owner}\` ⟵ ${r.creator}: ` +
-          (depthGrows
+          (growth.byDepth
             ? `depth ${series.map(formatNumber).join(' → ')}` +
               (settled != null ? ` → ${formatNumber(settled)} at settle` : '')
             : `chain length ${lens.map(formatNumber).join(' → ')}` +

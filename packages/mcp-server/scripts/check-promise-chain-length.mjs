@@ -42,6 +42,7 @@ if (!fs.existsSync(path.join(dist, 'promise-chains.js'))) {
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
 const {reactionChain, reactionChainRoots} = await load('promise-chains.js');
 const {
+  chainGrowth,
   registerPendingPromises,
   settleChainFlags,
   chainBaselineIndex,
@@ -198,6 +199,40 @@ test('the chain view counts a chain that grows in length at a flat depth', async
   assert.match(
     text,
     /\*\*\d+ chain\(s\) grew while driven but DRAINED at settle\*\*/,
+  );
+});
+
+test('a chain drains at settle only when every measure that grew drained', () => {
+  const xs = [0, 10, 20];
+  // Depth 2 → 4 → 6, back to 2 at settle; length 6 → 102 → 225, still 225.
+  assert.deepEqual(chainGrowth(xs, [2, 4, 6], 2, [6, 102, 225], 225), {
+    grows: true,
+    drained: false,
+    byDepth: false,
+  });
+  // Both back at settle: drained.
+  assert.deepEqual(chainGrowth(xs, [2, 4, 6], 2, [6, 102, 225], 6), {
+    grows: true,
+    drained: true,
+    byDepth: false,
+  });
+  // Depth held, length drained: held, named by depth.
+  assert.deepEqual(chainGrowth(xs, [2, 4, 6], 6, [6, 102, 225], 6), {
+    grows: true,
+    drained: false,
+    byDepth: true,
+  });
+  // Only the length grows, at a flat depth.
+  assert.deepEqual(chainGrowth(xs, [2, 2, 2], 2, [6, 102, 225], 225), {
+    grows: true,
+    drained: false,
+    byDepth: false,
+  });
+  // Nothing grows; without a settle rung nothing drained.
+  assert.equal(chainGrowth(xs, [3, 3, 3], 3, [6, 6, 6], 6).grows, false);
+  assert.equal(
+    chainGrowth(xs, [2, 4, 6], null, [6, 6, 6], null).drained,
+    false,
   );
 });
 
