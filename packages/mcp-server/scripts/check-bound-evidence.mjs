@@ -39,7 +39,8 @@ if (!fs.existsSync(path.join(dist, 'bound-evidence.js'))) {
   process.exit(1);
 }
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
-const {boundEvidence, isCapName} = await load('bound-evidence.js');
+const {boundEvidence, capLine, capUnit, isCapName} =
+  await load('bound-evidence.js');
 const {numberValue, numbersCaptured, propertyNumber} =
   await load('numeric-values.js');
 const {registerBoundEvidence} = await load('tools/bound-evidence.js');
@@ -132,6 +133,25 @@ class LogStoreFixture {
 }
 const logStore = new LogStoreFixture();
 for (let i = 0; i < 40; i++) logStore.logs.set(`l${i}`, {i});
+// A per-item limit in bytes beside a growing Map, and a retention period and
+// a character count beside a small one: none of them caps its Map.
+class MessageQueueFixture {
+  constructor() {
+    this.maxMessageBytes = 1024;
+    this.pending = new Map();
+  }
+}
+const queue = new MessageQueueFixture();
+for (let i = 0; i < 60; i++) queue.pending.set(`m${i}`, {i});
+class RetentionFixture {
+  constructor() {
+    this.maxRetentionDays = 30;
+    this.maxCharacterCount = 50;
+    this.items = new Map();
+  }
+}
+const retention = new RetentionFixture();
+for (let i = 0; i < 10; i++) retention.items.set(`r${i}`, {i});
 const scopeReader = () => [
   RENDER_INFO_SIZE_LIMIT,
   tracedScope,
@@ -142,6 +162,8 @@ await new Promise(resolve => setTimeout(resolve, 50));
 globalThis.__boundFixture = {
   scopeReader,
   logStore,
+  queue,
+  retention,
   capped,
   lru,
   unboundedFixture,
@@ -261,6 +283,56 @@ test('a cap in characters is not compared with the entry count', () => {
     b.lines.join('\n'),
   );
   assert.ok(!b.lines.some(l => /≥ 40 entries now/.test(l)));
+});
+
+test('a per-item limit in bytes is listed but does not bound the collection', () => {
+  const b = boundEvidence(
+    snapN,
+    mapOf(snapN, 'MessageQueueFixture', 'pending'),
+  );
+  assert.equal(b.verdict, 'no-bound-found', b.lines.join('\n'));
+  assert.ok(
+    b.lines.some(l =>
+      /maxMessageBytes` = 1,024 bytes \(not comparable with the 60 entries now\); not read as this collection's bound/.test(
+        l,
+      ),
+    ),
+    b.lines.join('\n'),
+  );
+});
+
+test('a retention period is not a cap, and a character count is not an entry count', () => {
+  const b = boundEvidence(snapN, mapOf(snapN, 'RetentionFixture', 'items'));
+  assert.equal(b.verdict, 'no-bound-found', b.lines.join('\n'));
+  assert.ok(!b.lines.some(l => /maxRetentionDays/.test(l)), b.lines.join('\n'));
+  assert.ok(
+    b.lines.some(l =>
+      /maxCharacterCount` = 50 characters \(not comparable/.test(l),
+    ),
+    b.lines.join('\n'),
+  );
+  assert.equal(capUnit('maxCharacterCount'), 'characters');
+});
+
+test('a unit cap line with no entry count names no count', () => {
+  const cap = (name, governs) => ({
+    field: {owner: {name: 'LogStoreFixture'}, name},
+    value: 100,
+    unit: 'characters',
+    governs,
+  });
+  assert.equal(
+    capLine(cap('maxLogChars', true), null, true),
+    'cap: `LogStoreFixture.maxLogChars` = 100 characters',
+  );
+  assert.doesNotMatch(
+    capLine(cap('maxLogChars', true), null, true),
+    /0 entries/,
+  );
+  assert.equal(
+    capLine({...cap('limit', true), unit: null}, null, true),
+    'cap: `LogStoreFixture.limit` = 100',
+  );
 });
 
 test('a Map plus a linked list is an LRU: bounded-by-cap', () => {

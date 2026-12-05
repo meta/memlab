@@ -147,26 +147,54 @@ function nameWords(name: string): string[] {
 const SIZE_UNIT_WORDS: Record<string, string> = {
   char: 'characters',
   chars: 'characters',
+  character: 'characters',
   characters: 'characters',
   byte: 'bytes',
   bytes: 'bytes',
   kb: 'KB',
+  kilobytes: 'KB',
   mb: 'MB',
+  megabytes: 'MB',
   gb: 'GB',
+  gigabytes: 'GB',
 };
 // A duration is not a cap on how many entries a collection holds.
 const TIME_WORDS = new Set([
   'ms',
   'millis',
+  'millisecond',
+  'milliseconds',
   'sec',
   'secs',
+  'second',
   'seconds',
+  'min',
+  'mins',
+  'minute',
   'minutes',
+  'hour',
+  'hours',
+  'day',
+  'days',
+  'week',
+  'weeks',
   'age',
   'ttl',
   'timeout',
   'delay',
   'interval',
+]);
+// A cap in characters or bytes bounds the collection when its name says it
+// caps what is kept (`maxRetainedLogChars`), not one item (`maxMessageBytes`).
+const RETAINED_WORDS = new Set([
+  'retained',
+  'retain',
+  'kept',
+  'stored',
+  'buffered',
+  'buffer',
+  'total',
+  'all',
 ]);
 // Words a cap name and a collection name share without naming one thing.
 const GENERIC_WORDS = new Set([
@@ -216,24 +244,79 @@ function heldAsNames(owner: IHeapNode, c: IHeapNode): string[] {
   return out;
 }
 
+/**
+ * Whether a cap in characters or bytes caps what the collection keeps: its
+ * name says so (`maxRetainedLogChars`, `maxTotalBytes`), or names the
+ * collection (`maxLogChars` beside `logs`). A per-item limit
+ * (`maxMessageBytes` beside `pending`) does neither.
+ */
+function unitCapGoverns(capName: string, heldAs: readonly string[]): boolean {
+  const own = nameWords(capName);
+  if (own.some(w => RETAINED_WORDS.has(w))) return true;
+  const stem = (w: string): string => w.replace(/s$/, '');
+  const ownStems = own
+    .filter(w => !GENERIC_WORDS.has(w) && SIZE_UNIT_WORDS[w] == null)
+    .map(stem);
+  return heldAs.some(h =>
+    nameWords(h).some(w => !GENERIC_WORDS.has(w) && ownStems.includes(stem(w))),
+  );
+}
+
+export interface Cap {
+  field: Field;
+  value: number | null;
+  /** What it counts in when not entries (`characters`, `bytes`), else null. */
+  unit: string | null;
+  /** A unit cap that caps what the collection keeps (always true for entries). */
+  governs: boolean;
+}
+
 /** Cap fields next to the collection, with their values when captured. */
-function capsOf(
-  owners: readonly IHeapNode[],
-  c: IHeapNode,
-): Array<{field: Field; value: number | null; unit: string | null}> {
-  const out: Array<{field: Field; value: number | null; unit: string | null}> =
-    [];
+function capsOf(owners: readonly IHeapNode[], c: IHeapNode): Cap[] {
+  const out: Cap[] = [];
   for (const o of owners) {
     const scope = o.name.startsWith('system / Context');
-    const heldAs = scope ? heldAsNames(o, c) : [];
+    const heldAs = heldAsNames(o, c);
     for (const f of fieldsOf(o)) {
       if (!isNumberNode(f.node) || !isCapName(f.name)) continue;
       if (nameWords(f.name).some(w => TIME_WORDS.has(w))) continue;
       if (scope && !scopeCapNamesCollection(f.name, heldAs)) continue;
-      out.push({field: f, value: numberValue(f.node), unit: capUnit(f.name)});
+      const unit = capUnit(f.name);
+      out.push({
+        field: f,
+        value: numberValue(f.node),
+        unit,
+        governs: unit == null || unitCapGoverns(f.name, heldAs),
+      });
     }
   }
   return out;
+}
+
+/** A `cap:` line of the evidence; `entries` is null when not counted. */
+export function capLine(
+  cap: Cap,
+  entries: number | null,
+  numbers: boolean,
+): string {
+  const {field, value, unit, governs} = cap;
+  const head = `cap: \`${ownerName(field.owner)}.${field.name}\` = ${value != null ? fmt(value) : numbers ? '(no value)' : '(value not captured)'}`;
+  if (value == null) return head;
+  if (unit != null) {
+    return (
+      `${head} ${unit}` +
+      (entries != null
+        ? ` (not comparable with the ${fmt(entries)} entries now)`
+        : '') +
+      (governs
+        ? ''
+        : `; not read as this collection's bound: its name names neither the collection nor what it keeps (a per-item limit)`)
+    );
+  }
+  if (entries == null) return head;
+  return value >= entries
+    ? `${head} (≥ ${fmt(entries)} entries now)`
+    : `${head} (below the ${fmt(entries)} entries now: not enforced on this collection)`;
 }
 
 /** Numeric constants in the owning closure scope (any name), for context. */
@@ -491,18 +574,8 @@ export function boundEvidence(
   }
   const caps = capsOf(owners, c);
   const size = entries ?? 0;
-  for (const {field, value, unit} of caps.slice(0, 5)) {
-    lines.push(
-      `cap: \`${ownerName(field.owner)}.${field.name}\` = ${value != null ? fmt(value) : numbers ? '(no value)' : '(value not captured)'}` +
-        (value != null && unit != null
-          ? ` ${unit} (not comparable with the ${fmt(size)} entries now)`
-          : value != null && entries != null
-            ? value >= size
-              ? ` (≥ ${fmt(size)} entries now)`
-              : ` (below the ${fmt(size)} entries now: not enforced on this collection)`
-            : ''),
-    );
-  }
+  for (const cap of caps.slice(0, 5))
+    lines.push(capLine(cap, entries, numbers));
   const lru = lruShape(c, owners);
   if (lru != null) {
     lines.push(
@@ -520,11 +593,11 @@ export function boundEvidence(
         .join(', ')}`,
     );
   }
-  // A cap in characters or bytes on the owner bounds it too, but its value
-  // says nothing about the entry count.
+  // A cap in characters or bytes on what the owner keeps bounds it too, but
+  // its value says nothing about the entry count.
   const enforced =
     caps.find(x => x.value != null && x.unit == null && x.value >= size) ??
-    caps.find(x => x.value != null && x.unit != null);
+    caps.find(x => x.value != null && x.unit != null && x.governs);
   let verdict: BoundVerdict;
   let summary: string;
   if (holding.length > 0) {

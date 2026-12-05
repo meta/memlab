@@ -248,7 +248,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_bound_evidence',
-        'Is the app bounding this collection? A pending per-entry expiry / cleanup timer (its callback holds one of the entries; with its delay), a `max` / `limit` / `capacity` field of its owner at or above its size (a scope constant only when its name names the collection; a characters / bytes cap in its unit), or an LRU shape: `bounded-by-time`, `bounded-by-cap`, `no-bound-found`, or `numbers not captured` when the capture has no numeric values.',
+        'Is the app bounding this collection? A pending per-entry expiry / cleanup timer (its callback holds one of the entries; with its delay), a `max` / `limit` / `capacity` field of its owner at or above its size (a scope constant only when its name names the collection; a characters / bytes cap of what it keeps, in its unit, not a per-item limit), or an LRU shape: `bounded-by-time`, `bounded-by-cap`, `no-bound-found`, or `numbers not captured` when the capture has no numeric values.',
       ],
       [
         'memlab_rate_model',
