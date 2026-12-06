@@ -303,40 +303,159 @@ function equalityOf(ops: Token[]): string | null {
   return ops.every(t => t.kind === 'punct') && EQUALITY.has(text) ? text : null;
 }
 
+const CLOSE: Record<string, string> = {'(': ')', '[': ']'};
+const OPEN: Record<string, string> = {')': '(', ']': '['};
+
+/**
+ * Where the balanced group opening (or, going back, closing) at `k` ends in
+ * `solid`, one past it; -1 when it never does.
+ */
+function skipGroup(solid: Token[], k: number, step: 1 | -1): number {
+  const open = solid[k].text;
+  const close = step === 1 ? CLOSE[open] : OPEN[open];
+  let depth = 0;
+  for (let j = k; j >= 0 && j < solid.length; j += step) {
+    if (solid[j].kind !== 'punct') continue;
+    if (solid[j].text === open) depth++;
+    else if (solid[j].text === close && --depth === 0) return j + step;
+  }
+  return -1;
+}
+
+// Words that end a member and call chain: `return n.name === 'Foo'` compares
+// `n.name`, and `if (a.value) n.name === 'Foo'` is two statements.
+const CHAIN_KEYWORDS = new Set([
+  'await',
+  'case',
+  'const',
+  'delete',
+  'do',
+  'else',
+  'for',
+  'if',
+  'in',
+  'instanceof',
+  'let',
+  'new',
+  'of',
+  'return',
+  'switch',
+  'throw',
+  'typeof',
+  'var',
+  'void',
+  'while',
+  'yield',
+]);
+
+type ChainUnit = 'word' | 'dot' | 'q' | 'group' | 'literal';
+
+// Which unit may follow which, left to right, inside one chain: `a.b`,
+// `a(…)`, `a[…]`, `a?.b`, `'x'.trim()`. Two words, or a group and a word,
+// side by side are two expressions.
+const CHAIN_NEXT: Record<ChainUnit, readonly ChainUnit[]> = {
+  word: ['dot', 'group', 'q'],
+  group: ['dot', 'group', 'q'],
+  literal: ['dot', 'group'],
+  dot: ['word', 'group'],
+  q: ['dot'],
+};
+
+function chainUnit(t: Token, step: 1 | -1): ChainUnit | null {
+  if (t.kind === 'word') return CHAIN_KEYWORDS.has(t.text) ? null : 'word';
+  if (t.kind !== 'punct') return null;
+  if (t.text === '.') return 'dot';
+  if (t.text === '?') return 'q';
+  return (step === 1 ? t.text in CLOSE : t.text in OPEN) ? 'group' : null;
+}
+
+/**
+ * The member and call chain read from `from` in direction `step`, next to a
+ * unit `after` (null: it starts at `from`), as the first and last index it
+ * covers; null when there is none.
+ */
+function chainSpan(
+  solid: Token[],
+  from: number,
+  step: 1 | -1,
+  after: ChainUnit | null,
+): [number, number] | null {
+  let k = from;
+  let prev = after;
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (;;) {
+    const t = solid[k];
+    if (t == null) break;
+    const unit = chainUnit(t, step);
+    if (unit == null) break;
+    if (prev == null) {
+      if (unit === 'dot' || unit === 'q') break;
+    } else if (
+      !(step === 1 ? CHAIN_NEXT[prev] : CHAIN_NEXT[unit]).includes(
+        step === 1 ? unit : prev,
+      )
+    ) {
+      break;
+    }
+    // A `?` not followed by `.` is a conditional, not `?.`.
+    if (unit === 'q' && solid[k + 1]?.text !== '.') break;
+    const next = unit === 'group' ? skipGroup(solid, k, step) : k + step;
+    if (next < 0) break;
+    lo = Math.min(lo, k, next - step);
+    hi = Math.max(hi, k, next - step);
+    prev = unit;
+    k = next;
+  }
+  return lo <= hi ? [lo, hi] : null;
+}
+
+/**
+ * The operand next to an operator, read from `from` in direction `step` as
+ * one member and call chain (`s.value.trim()`, `(t.value)`, `a?.b[0]`).
+ * Whether it reads a `.value` member anywhere, parentheses included; the
+ * type name `typeof s.value` yields is not one.
+ */
+function operandReadsValue(
+  solid: Token[],
+  from: number,
+  step: 1 | -1,
+): boolean {
+  const span = chainSpan(solid, from, step, null);
+  if (span == null) return false;
+  const [lo, hi] = span;
+  if (step === -1 && solid[lo - 1]?.text === 'typeof') return false;
+  for (let j = Math.max(lo, 1); j <= hi; j++) {
+    if (solid[j].text === 'value' && solid[j - 1].text === '.') return true;
+  }
+  return false;
+}
+
 /**
  * Whether the string literal `solid[at]` (code without comments and spaces)
- * is compared with `==` / `===` / `!=` / `!==` to a `.value`, a string node's
- * text: `s.value === 'x'` or `'x' === s.value`. A comparison with a name
+ * is compared with `==` / `===` / `!=` / `!==` to an operand that reads a
+ * `.value`, a string node's text: `s.value === 'x'`,
+ * `s.value.toLowerCase() === 'x'`, `'x' === s.value.trim()`,
+ * `'x'.toLowerCase() === s.value`. A comparison with a name
  * (`n.name === 'Foo'`) is left to `isCodeName`.
  */
 function comparesValue(solid: Token[], at: number): boolean {
   const opAt = (from: number): number => {
     for (const n of [3, 2]) {
       const ops = solid.slice(from, from + n);
-      if (ops.length === n && equalityOf(ops) != null) return n;
+      if (from >= 0 && ops.length === n && equalityOf(ops) != null) return n;
     }
     return 0;
   };
   for (const n of [3, 2]) {
-    if (
-      at - n >= 0 &&
-      opAt(at - n) === n &&
-      solid[at - n - 1]?.text === 'value' &&
-      solid[at - n - 2]?.text === '.'
-    ) {
+    if (opAt(at - n) === n && operandReadsValue(solid, at - n - 1, -1)) {
       return true;
     }
   }
-  const n = opAt(at + 1);
-  if (n === 0) return false;
-  let k = at + 1 + n;
-  while (
-    solid[k] != null &&
-    (solid[k].kind === 'word' || solid[k].text === '.' || solid[k].text === '?')
-  ) {
-    k++;
-  }
-  return solid[k - 1]?.text === 'value' && solid[k - 2]?.text === '.';
+  // Past the literal's own calls: `'x'.toLowerCase() === s.value`.
+  const end = chainSpan(solid, at + 1, 1, 'literal')?.[1] ?? at;
+  const n = opAt(end + 1);
+  return n > 0 && operandReadsValue(solid, end + 1 + n, 1);
 }
 
 /**

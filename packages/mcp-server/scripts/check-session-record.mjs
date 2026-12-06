@@ -615,6 +615,41 @@ test('code_head hashes a string prefix search and a compared string value', () =
   );
 });
 
+test('code_head hashes a string compared to a `.value` through calls and parentheses', () => {
+  const head = code => evalCodeFields(code).code_head;
+  const chained = head(
+    "result = [nodes.filter(s => s.value.toLowerCase() === 'johnson'), 'smith' === s.value.trim(), (t.value) !== 'jones', s?.value?.at?.(0) == 'carter']",
+  );
+  assert.doesNotMatch(chained, /johnson|smith|jones|carter/);
+  assert.match(
+    chained,
+    /^result = \[nodes\.filter\(s => s\.value\.toLowerCase\(\) === \(string [0-9a-f]{12}\)\), \(string [0-9a-f]{12}\) === s\.value\.trim\(\), \(t\.value\) !== \(string [0-9a-f]{12}\), s\?\.value\?\.at\?\.\(0\) == \(string [0-9a-f]{12}\)\]$/,
+  );
+  const names = head(
+    "result = [n.name === 'FiberNode', n.name.trim() === 'Fiber', getName(n) === 'Node', 'Edge' === e.type, values === 'kept']",
+  );
+  assert.equal(
+    names,
+    "result = [n.name === 'FiberNode', n.name.trim() === 'Fiber', getName(n) === 'Node', 'Edge' === e.type, values === 'kept']",
+  );
+});
+
+test('code_head reads a comparison operand as one member and call chain', () => {
+  const head = code => evalCodeFields(code).code_head;
+  const hidden = head(
+    "result = [nodes.filter(s => 'johnson'.toLowerCase() === s.value.toLowerCase()), 'smith' === s.value ? 'hit' : 'miss']",
+  );
+  assert.doesNotMatch(hidden, /johnson|smith/, hidden);
+  assert.match(hidden, /'hit' : 'miss'\]$/, hidden);
+  const kept = head(
+    "if(a.value)return n.name==='Foo'; if (b.value) n.name === 'Bar'; x = typeof v.value === 'string'",
+  );
+  assert.equal(
+    kept,
+    "if(a.value)return n.name==='Foo'; if (b.value) n.name === 'Bar'; x = typeof v.value === 'string'",
+  );
+});
+
 test('normalizeEvalCode reads regular expression literals whole', () => {
   const hash = code => evalCodeFields(code).code_hash;
   assert.notEqual(
