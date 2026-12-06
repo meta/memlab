@@ -245,20 +245,39 @@ function heldAsNames(owner: IHeapNode, c: IHeapNode): string[] {
 }
 
 /**
- * Whether a cap in characters or bytes caps what the collection keeps: its
- * name says so (`maxRetainedLogChars`, `maxTotalBytes`), or names the
- * collection (`maxLogChars` beside `logs`). A per-item limit
- * (`maxMessageBytes` beside `pending`) does neither.
+ * Whether a cap in characters or bytes caps what the collection keeps: only
+ * when its name says so (`maxRetainedLogChars`, `maxTotalBytes`). A name
+ * that only names the collection (`maxMessageBytes` beside `messageQueue`)
+ * may as well cap each entry, and reading a per-item limit as the bound
+ * clears a growing collection.
  */
-function unitCapGoverns(capName: string, heldAs: readonly string[]): boolean {
-  const own = nameWords(capName);
-  if (own.some(w => RETAINED_WORDS.has(w))) return true;
-  const stem = (w: string): string => w.replace(/s$/, '');
-  const ownStems = own
-    .filter(w => !GENERIC_WORDS.has(w) && SIZE_UNIT_WORDS[w] == null)
-    .map(stem);
+function unitCapGoverns(capName: string): boolean {
+  return nameWords(capName).some(w => RETAINED_WORDS.has(w));
+}
+
+/** A word and the singulars it may be the plural of. */
+function singulars(w: string): string[] {
+  const out = [w];
+  if (w.endsWith('ies')) out.push(`${w.slice(0, -3)}y`);
+  if (w.endsWith('es')) out.push(w.slice(0, -2));
+  if (w.endsWith('s') && !w.endsWith('ss')) out.push(w.slice(0, -1));
+  return out;
+}
+
+/** Whether a cap's name shares a word with a name the collection is held as. */
+function capNamesCollection(
+  capName: string,
+  heldAs: readonly string[],
+): boolean {
+  const own = new Set(
+    nameWords(capName)
+      .filter(w => !GENERIC_WORDS.has(w) && SIZE_UNIT_WORDS[w] == null)
+      .flatMap(singulars),
+  );
   return heldAs.some(h =>
-    nameWords(h).some(w => !GENERIC_WORDS.has(w) && ownStems.includes(stem(w))),
+    nameWords(h).some(
+      w => !GENERIC_WORDS.has(w) && singulars(w).some(x => own.has(x)),
+    ),
   );
 }
 
@@ -269,6 +288,8 @@ export interface Cap {
   unit: string | null;
   /** A unit cap that caps what the collection keeps (always true for entries). */
   governs: boolean;
+  /** A unit cap whose name names the collection (it still may cap one entry). */
+  names: boolean;
 }
 
 /** Cap fields next to the collection, with their values when captured. */
@@ -286,7 +307,8 @@ function capsOf(owners: readonly IHeapNode[], c: IHeapNode): Cap[] {
         field: f,
         value: numberValue(f.node),
         unit,
-        governs: unit == null || unitCapGoverns(f.name, heldAs),
+        governs: unit == null || unitCapGoverns(f.name),
+        names: unit != null && capNamesCollection(f.name, heldAs),
       });
     }
   }
@@ -299,7 +321,7 @@ export function capLine(
   entries: number | null,
   numbers: boolean,
 ): string {
-  const {field, value, unit, governs} = cap;
+  const {field, value, unit, governs, names} = cap;
   const head = `cap: \`${ownerName(field.owner)}.${field.name}\` = ${value != null ? fmt(value) : numbers ? '(no value)' : '(value not captured)'}`;
   if (value == null) return head;
   if (unit != null) {
@@ -310,7 +332,9 @@ export function capLine(
         : '') +
       (governs
         ? ''
-        : `; not read as this collection's bound: its name names neither the collection nor what it keeps (a per-item limit)`)
+        : names === true
+          ? `; names this collection, but a ${unit} cap may be per item, so it is not read as this collection's bound`
+          : `; not read as this collection's bound: its name does not say it caps what the collection keeps (a per-item limit)`)
     );
   }
   if (entries == null) return head;

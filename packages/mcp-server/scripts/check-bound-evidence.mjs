@@ -152,6 +152,32 @@ class RetentionFixture {
 }
 const retention = new RetentionFixture();
 for (let i = 0; i < 10; i++) retention.items.set(`r${i}`, {i});
+// Byte and character limits named for the collection, not for what it keeps:
+// each may cap one entry, so none bounds its Map.
+class QueryLogFixture {
+  constructor() {
+    this.maxQueryBytes = 4096;
+    this.queries = new Map();
+  }
+}
+const queryLog = new QueryLogFixture();
+for (let i = 0; i < 30; i++) queryLog.queries.set(`q${i}`, {i});
+class OutboxFixture {
+  constructor() {
+    this.maxMessageBytes = 1024;
+    this.messageQueue = new Map();
+  }
+}
+const outbox = new OutboxFixture();
+for (let i = 0; i < 70; i++) outbox.messageQueue.set(`o${i}`, {i});
+class LogTailFixture {
+  constructor() {
+    this.maxLogChars = 100_000;
+    this.logs = new Map();
+  }
+}
+const logTail = new LogTailFixture();
+for (let i = 0; i < 25; i++) logTail.logs.set(`lt${i}`, {i});
 const scopeReader = () => [
   RENDER_INFO_SIZE_LIMIT,
   tracedScope,
@@ -164,6 +190,9 @@ globalThis.__boundFixture = {
   logStore,
   queue,
   retention,
+  queryLog,
+  outbox,
+  logTail,
   capped,
   lru,
   unboundedFixture,
@@ -301,6 +330,37 @@ test('a per-item limit in bytes is listed but does not bound the collection', ()
   );
 });
 
+test('a unit cap that names the collection but not what it keeps does not bound it', () => {
+  for (const [holder, prop, line] of [
+    [
+      'QueryLogFixture',
+      'queries',
+      /maxQueryBytes` = 4,096 bytes \(not comparable with the 30 entries now\); names this collection, but a bytes cap may be per item, so it is not read as this collection's bound/,
+    ],
+    [
+      'OutboxFixture',
+      'messageQueue',
+      /maxMessageBytes` = 1,024 bytes \(not comparable with the 70 entries now\); names this collection, but a bytes cap may be per item/,
+    ],
+    [
+      'LogTailFixture',
+      'logs',
+      /maxLogChars` = 100,000 characters \(not comparable with the 25 entries now\); names this collection, but a characters cap may be per item/,
+    ],
+  ]) {
+    const b = boundEvidence(snapN, mapOf(snapN, holder, prop));
+    assert.equal(
+      b.verdict,
+      'no-bound-found',
+      `${holder}\n${b.lines.join('\n')}`,
+    );
+    assert.ok(
+      b.lines.some(l => line.test(l)),
+      b.lines.join('\n'),
+    );
+  }
+});
+
 test('a retention period is not a cap, and a character count is not an entry count', () => {
   const b = boundEvidence(snapN, mapOf(snapN, 'RetentionFixture', 'items'));
   assert.equal(b.verdict, 'no-bound-found', b.lines.join('\n'));
@@ -322,12 +382,16 @@ test('a unit cap line with no entry count names no count', () => {
     governs,
   });
   assert.equal(
-    capLine(cap('maxLogChars', true), null, true),
-    'cap: `LogStoreFixture.maxLogChars` = 100 characters',
+    capLine(cap('maxRetainedLogChars', true), null, true),
+    'cap: `LogStoreFixture.maxRetainedLogChars` = 100 characters',
   );
   assert.doesNotMatch(
-    capLine(cap('maxLogChars', true), null, true),
+    capLine(cap('maxRetainedLogChars', true), null, true),
     /0 entries/,
+  );
+  assert.equal(
+    capLine({...cap('maxLogChars', false), names: true}, null, true),
+    "cap: `LogStoreFixture.maxLogChars` = 100 characters; names this collection, but a characters cap may be per item, so it is not read as this collection's bound",
   );
   assert.equal(
     capLine({...cap('limit', true), unit: null}, null, true),
