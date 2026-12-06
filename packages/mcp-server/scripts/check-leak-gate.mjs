@@ -126,6 +126,22 @@ test('dev-only and a bounded family win over the shape', () => {
   assert.equal(base([0, 40, 80, 120], 120, {family: leak}).pass, true);
 });
 
+test('with no owner read, the Shape decides the class of a FAIL', () => {
+  // No instance left on the last driven rung, so no example node to read.
+  const gone = base([0, 100, 200, 0], 0, {ownerKind: 'unknown'});
+  assert.equal(gone.classification, 'transient');
+  assert.equal(gone.reasons[0].id, 'shape');
+  assert.ok(gone.reasons.some(r => r.id === 'production'));
+  assert.equal(
+    base([0, 200, 200, 200], 200, {ownerKind: 'unknown'}).classification,
+    'one-time',
+  );
+  // A row that passes every other check is still unknown without an owner.
+  const linear = base([0, 40, 80, 120], 120, {ownerKind: 'unknown'});
+  assert.equal(linear.classification, 'unknown');
+  assert.equal(linear.reasons[0].id, 'production');
+});
+
 test('bound evidence fails the gate as bounded', () => {
   const g = base([0, 40, 80, 120], 120, {
     bound: {verdict: 'bounded-by-cap', detail: 'size check against 1000'},

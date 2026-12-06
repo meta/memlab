@@ -193,6 +193,18 @@ const PRIORITY: GateCheckId[] = [
   'aggregate',
   'artifact',
 ];
+// With no owner read (a population that left no instance to trace), the
+// missing owner says nothing about what the row is; its Shape does.
+const PRIORITY_NO_OWNER: GateCheckId[] = [
+  'known_family',
+  'bound',
+  'settle',
+  'shape',
+  'last_interval',
+  'production',
+  'aggregate',
+  'artifact',
+];
 
 export function leakGate(i: GateInput): GateResult {
   const s = i.shape;
@@ -291,9 +303,10 @@ export function leakGate(i: GateInput): GateResult {
       failClass: 'bounded',
     });
   }
+  const order = i.ownerKind === 'unknown' ? PRIORITY_NO_OWNER : PRIORITY;
   const reasons = checks
     .filter(c => !c.ok)
-    .sort((a, b) => PRIORITY.indexOf(a.id) - PRIORITY.indexOf(b.id));
+    .sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
   return {
     pass: reasons.length === 0,
     classification: reasons.length === 0 ? 'leak' : reasons[0].failClass,
