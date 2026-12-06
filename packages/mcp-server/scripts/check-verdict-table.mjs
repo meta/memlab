@@ -744,3 +744,39 @@ test('counterevidence takes a saved population', async () => {
   assert.match(t, /saved:leakItems/);
   assert.equal(out.structuredContent.rows[0].gate, 'PASS');
 });
+
+test('the census cache holds a ladder longer than its default size', async () => {
+  const {shouldAutoJob} = await import(
+    pathToFileURL(path.join(dist, 'auto-job.js')).href
+  );
+  const long = fs.mkdtempSync(path.join(os.tmpdir(), 'verdict-long-'));
+  const items = [];
+  globalThis.__verdictLongFixture = items;
+  const files = [];
+  for (let i = 0; i < 13; i++) {
+    for (let k = 0; k < 10; k++) items.push(new LeakItemFixture());
+    files.push(
+      v8.writeHeapSnapshot(
+        path.join(
+          long,
+          i < 12
+            ? `rung_${String(i).padStart(2, '0')}_c${i * 10}.heapsnapshot`
+            : 'rung_99_settle.heapsnapshot',
+        ),
+      ),
+    );
+  }
+  delete globalThis.__verdictLongFixture;
+  const out = await handler(z.object(shape).parse({paths: files, top: 5}), {});
+  assert.notEqual(out.isError, true);
+  // A validate_finding over the same 13 rungs right after parses and scans
+  // none of them.
+  const est = shouldAutoJob('memlab_validate_finding', {
+    paths: files,
+    key: 'LeakItemFixture',
+    background: true,
+  });
+  assert.equal(est.toParse, 0, JSON.stringify(est));
+  assert.equal(est.scanMs, 0, JSON.stringify(est));
+  fs.rmSync(long, {recursive: true, force: true});
+});

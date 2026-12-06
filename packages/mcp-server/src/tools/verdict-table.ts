@@ -681,6 +681,11 @@ function scanCensus(
 // The last few rung censuses, by file and its size and mtime: a
 // memlab_validate_finding call after the table reads the same rungs again.
 const CENSUS_CACHE_MAX = 12;
+// A longer ladder raises the cap to its length, up to this: read in order,
+// a cap one short of the ladder evicts the rung the next call needs first,
+// and every call scans every rung again.
+const CENSUS_CACHE_LIMIT = 48;
+let censusCacheMax = CENSUS_CACHE_MAX;
 const censusCache = new Map<string, RungCensus>();
 
 for (const tool of [
@@ -729,7 +734,7 @@ async function rungCensus(
   }));
   if (key != null) {
     censusCache.set(key, census);
-    while (censusCache.size > CENSUS_CACHE_MAX) {
+    while (censusCache.size > censusCacheMax) {
       censusCache.delete(censusCache.keys().next().value as string);
     }
   }
@@ -844,6 +849,10 @@ export async function computeVerdictTable(
   );
   const drivenRungs = rungs.slice(0, driven.length);
   const settleRung = settlePath != null ? (rungs[driven.length] ?? null) : null;
+  censusCacheMax = Math.min(
+    Math.max(censusCacheMax, rungs.length),
+    CENSUS_CACHE_LIMIT,
+  );
   const censuses: RungCensus[] = [];
   for (const r of drivenRungs) {
     censuses.push(await rungCensus(r.localPath, r.sizeMB, input.timeout_ms));
