@@ -208,6 +208,15 @@ test('accelerating growth is linear; slowing growth is not', () => {
   assert.match(SHAPE_RULE, /similar or rising rate/);
 });
 
+test('growth that doubles every interval is linear, however small its first steps', () => {
+  const doubling = growthShape([1, 2, 4, 8, 16, 32, 64], {settle: 64});
+  assert.equal(doubling.shape, 'linear');
+  assert.equal(doubling.leakCandidate, true);
+  assert.equal(growthShape([0, 2, 10, 50, 250]).shape, 'linear');
+  // One late jump over a quiet ladder is still a step, even though no rate fell.
+  assert.equal(growthShape([0, 1, 2, 100]).shape, 'late-step');
+});
+
 test('leak_report excludes a linear-driven row whose growth arrives late at settle', async () => {
   const {registerLeakReport} = await import(
     pathToFileURL(path.join(here, '..', 'dist', 'tools', 'leak-report.js')).href

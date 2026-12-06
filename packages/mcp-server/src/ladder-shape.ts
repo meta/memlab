@@ -244,6 +244,14 @@ function drivenShape(
   ) {
     return 'late-step';
   }
+  // Growth that compounds (doubling every cycle) puts its early intervals
+  // under the quiet bar only because the late ones are so large.
+  if (
+    deltas.every(d => d > 0) &&
+    rates.every((r, i) => i === 0 || r >= rates[i - 1])
+  ) {
+    return 'linear';
+  }
   return 'unknown';
 }
 
