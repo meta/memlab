@@ -1948,9 +1948,15 @@ export function registerLoadSnapshot(server: McpServer): void {
         }
         const taken = /^(.*)#\d+$/.exec(meta.handle)?.[1];
         if (taken != null) {
-          const holder = listSnapshots().find(m => m.handle === taken);
+          const holder = listSnapshots({includeCached: true}).find(
+            m => m.handle === taken,
+          );
+          const why =
+            holder != null
+              ? `Handle \`${taken}\` is taken by \`${holder.sourcePath ?? holder.filePath}\`, so this snapshot is`
+              : `\`${taken}\` named another capture earlier in this session, so this one is`;
           lines.push(
-            `⚠ Handle \`${taken}\` is taken${holder != null ? ` by \`${holder.filePath}\`` : ''}, so this snapshot is \`${meta.handle}\`. Pass a distinct \`alias\` (e.g. the round name plus the rung) to name it.`,
+            `⚠ ${why} \`${meta.handle}\`. Pass a distinct \`alias\` (e.g. the round name plus the rung) to name it.`,
           );
         }
         if (evicted.length > 0) {

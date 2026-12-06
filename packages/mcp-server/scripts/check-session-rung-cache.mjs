@@ -769,6 +769,40 @@ test("a full load waiting on a ladder read's parse pins and reuses that full cop
   });
 });
 
+test('a load says whether its name is held now or named another capture earlier', async () => {
+  hs.clearAllSnapshots();
+  let shape;
+  let handler;
+  registerLoadSnapshot({
+    tool: (...a) => {
+      shape = a[2];
+      handler = a.at(-1);
+    },
+  });
+  const load = async params =>
+    (await handler(z.object(shape).parse(params), {})).content
+      .map(c => c.text)
+      .join('\n');
+  const [a, b, c] = ['round-a', 'round-b', 'round-c'].map(name => {
+    const d = fs.mkdtempSync(path.join(dir, `${name}-`));
+    return v8.writeHeapSnapshot(path.join(d, 'rung_07_c70.heapsnapshot'));
+  });
+  await load({file_path: a});
+  const held = await load({file_path: b, keep_previous: true});
+  assert.match(
+    held,
+    new RegExp(
+      `⚠ Handle \`rung_07_c70\` is taken by \`${a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\`, so this snapshot is \`rung_07_c70#2\``,
+    ),
+  );
+  const earlier = await load({file_path: c});
+  assert.doesNotMatch(earlier, /is taken/);
+  assert.match(
+    earlier,
+    /⚠ `rung_07_c70` named another capture earlier in this session, so this one is `rung_07_c70#3`\./,
+  );
+});
+
 test('a second resident of the same file does not make `first` / `last` ambiguous', () => {
   hs.clearAllSnapshots();
   const ladder = fs.mkdtempSync(path.join(dir, 'dup-'));
