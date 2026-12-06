@@ -138,6 +138,18 @@ test('a growth table leaves out the print-truncation note, not other warnings', 
   ]);
 });
 
+test('a warning that opens the footer is repeated under the comparison', () => {
+  const body = [
+    '1503',
+    '',
+    '--- ⚠️ WALL-CLOCK TIMEOUT after 1,500ms — the value above is PARTIAL.',
+    'nodes_visited: 1,502',
+  ].join('\n');
+  assert.deepEqual(rungWarnings(body, false, true), [
+    '--- ⚠️ WALL-CLOCK TIMEOUT after 1,500ms — the value above is PARTIAL.',
+  ]);
+});
+
 test('Δ/cycle keeps a slow rate visible', () => {
   assert.equal(perCycleText(0.3), '+0.30');
   assert.equal(perCycleText(3 / 1000), '+0.0030');

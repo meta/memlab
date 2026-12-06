@@ -41,6 +41,11 @@ const {lazyEdgesForTest, runEval} = await load('tools/eval.js');
 const {edgeLoopCostHints, pathWalksPerEdge} = await load('eval-cost.js');
 const {withSnapshotAt} = await load('snapshot-borrow.js');
 const {getSnapshot} = await load('heap-state.js');
+const {probeRung} = await load('tools/ladder-probe.js');
+const {registerEvalAcross} = await load('tools/eval-across.js');
+const {getPopulation} = await load('result-handles.js');
+const {endAnalysisBudget} = await load('analysis-budget.js');
+const {z} = await import('zod');
 const core = (await import('@memlab/core')).default;
 core.config.errorHandling = core.ErrorHandling.Throw;
 
@@ -160,6 +165,76 @@ test('a timeout with nothing to keep says how to keep the next one', async () =>
   assert.match(text, /timed out after 300ms with nothing assigned to `result`/);
   assert.match(text, /BEFORE the loop/);
   assert.match(text, /partial: \{"edges_visited":0,"nodes_visited":0,/);
+});
+
+test('a probe that timed out is a failed reading, not its partial value', async () => {
+  const out = await probeRung(
+    file,
+    [
+      {name: 'spin', code: 'result = 0; for (;;) result++;'},
+      {
+        name: 'count',
+        code: "result = helpers.byClass('TimeoutPartialRegistry').length;",
+      },
+    ],
+    300,
+    10_000_000,
+  );
+  assert.equal(out.get('spin').value, null);
+  assert.match(out.get('spin').error, /timed out after 300ms/);
+  assert.deepEqual(out.get('count'), {value: 1, error: null});
+});
+
+test('eval_across saves no population on a rung whose eval timed out', async () => {
+  let shape;
+  let handler;
+  registerEvalAcross({
+    tool: (...a) => {
+      shape = a[2];
+      handler = a.at(-1);
+    },
+  });
+  const res = await handler(
+    z.object(shape).parse({
+      paths: [file],
+      code: "result = helpers.byClass('TimeoutPartialRegistry'); for (;;) {}",
+      timeout_ms: 300,
+      save_as: 'partial_pop',
+    }),
+    {},
+  );
+  // The guardrail disarms the budget a tool arms; this calls the bare handler.
+  endAnalysisBudget();
+  const text = res.content.map(c => c.text).join('\n');
+  assert.equal(getPopulation('partial_pop'), null, text);
+  assert.match(text, /Not saved as "partial_pop"/, text);
+  assert.match(text, /WALL-CLOCK TIMEOUT/, text);
+});
+
+test('eval_across compare: "growth" fits no rung whose eval timed out', async () => {
+  const second = path.join(dir, 'partial_c20.heapsnapshot');
+  fs.copyFileSync(file, second);
+  let shape;
+  let handler;
+  registerEvalAcross({
+    tool: (...a) => {
+      shape = a[2];
+      handler = a.at(-1);
+    },
+  });
+  const res = await handler(
+    z.object(shape).parse({
+      paths: [file, second],
+      code: 'result = {spins: 0}; for (;;) result.spins++;',
+      timeout_ms: 300,
+      compare: 'growth',
+    }),
+    {},
+  );
+  endAnalysisBudget();
+  const text = res.content.map(c => c.text).join('\n');
+  assert.match(text, /result; 0 had one/, text);
+  assert.match(text, /`partial_c20\.heapsnapshot`: stopped at its/, text);
 });
 
 test('lint measures a per-edge stableKey loop on the loaded snapshot', async () => {

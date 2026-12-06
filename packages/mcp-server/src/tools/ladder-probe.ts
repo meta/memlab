@@ -577,23 +577,36 @@ export async function probeRung(
     await withSnapshotAt(localPath, async () => {
       for (const metric of metrics) {
         try {
+          let stopped: 'timeout' | 'max_nodes' | null = null;
           const res = await runEval({
             mode: 'eval',
             code: metric.code,
             prelude,
             timeout_ms: timeoutMs,
             max_nodes: maxNodes,
+            onResult: (_, why) => {
+              stopped = why;
+            },
           });
           const text = textOf(res);
           const value = extractNumber(text);
           out.set(
             metric.name,
-            value == null
+            stopped != null
               ? {
                   value: null,
-                  error: `probe did not yield a number (got: ${summarizeProbeText(text)})`,
+                  error:
+                    (stopped === 'timeout'
+                      ? `probe timed out after ${timeoutMs}ms`
+                      : `probe walk stopped at max_nodes (${maxNodes})`) +
+                    `, so its value${value == null ? '' : ` ${value}`} is a partial floor, not a reading; raise ${stopped === 'timeout' ? 'timeout_ms' : 'max_nodes'} or narrow the probe`,
                 }
-              : {value, error: null},
+              : value == null
+                ? {
+                    value: null,
+                    error: `probe did not yield a number (got: ${summarizeProbeText(text)})`,
+                  }
+                : {value, error: null},
           );
         } catch (e) {
           // One metric failing must not cost the others their rung: the whole

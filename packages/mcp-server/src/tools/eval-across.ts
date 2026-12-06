@@ -803,10 +803,19 @@ async function runEvalAcross({
               target.path ?? target.label.replace(/^.* — /, ''),
               {index: ti, of: targets.length, cycles: cyclesAt[ti]},
             ),
-            onResult: v => {
+            onResult: (v, stopped) => {
               value = tableCells(v);
-              if (save_as != null) savedAt[ti] = populationRungOf(target, v);
-              if (compare != null) growth = growthInput(v);
+              if (save_as != null && stopped == null) {
+                savedAt[ti] = populationRungOf(target, v);
+              }
+              if (compare != null) {
+                growth =
+                  stopped == null
+                    ? growthInput(v)
+                    : {
+                        error: `stopped at its ${stopped === 'timeout' ? 'timeout' : 'max_nodes'} with a partial value, which is not a reading`,
+                      };
+              }
               if (format === 'json') {
                 jsonAt[ti] = {
                   label: target.label
@@ -997,7 +1006,7 @@ export function savePopulationOf(
   return [
     `**Saved population \`${name}\`: ${rungs.map(r => formatNumber(r.ids.length)).join(' → ')} node id(s)** over ${rungs.length} rung(s) (${rungs.map(r => `\`${r.label}\``).join(' → ')}).` +
       (gaps.length > 0
-        ? ` Not saved on ${quote(gaps)} (no node-id list, or the code failed there): the leak gate reads its Shape as \`unknown\`.`
+        ? ` Not saved on ${quote(gaps)} (no node-id list, the code failed there, or it stopped at its timeout or max_nodes with a partial list): the leak gate reads its Shape as \`unknown\`.`
         : '') +
       (missingSettle.length > 0
         ? readSettle != null
@@ -1068,7 +1077,7 @@ export function rungWarnings(
 ): string[] {
   return body
     .split('\n')
-    .filter(l => (failed ? /^Error:/.test(l) : /^[_>*\s]*⚠/.test(l)))
+    .filter(l => (failed ? /^Error:/.test(l) : /^(?:--- )?[_>*\s]*⚠/.test(l)))
     .filter(l => !(fullGrowth && /⚠️ truncated: true/.test(l)));
 }
 

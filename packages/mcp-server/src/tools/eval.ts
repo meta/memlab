@@ -3145,8 +3145,12 @@ export async function runEval({
    * ONE MCP call and each re-arm would reset the shared wall clock.
    */
   ownsScanBudget?: boolean;
-  /** Receives the run's `result` value, for an in-process caller that tabulates it. */
-  onResult?: (value: unknown) => void;
+  /**
+   * Receives the run's `result` value, for an in-process caller that
+   * tabulates it. `stopped`: the run was cut short at its wall clock or its
+   * `max_nodes`, so the value is a floor, not a reading.
+   */
+  onResult?: (value: unknown, stopped: 'timeout' | 'max_nodes' | null) => void;
   /**
    * `helpers.rung` for this run (`memlab_eval_across` passes each rung's).
    * Unset: read from the active snapshot's file name.
@@ -7347,7 +7351,10 @@ export async function runEval({
       dropPopulationAcross(save_as);
     }
 
-    onResult?.(sandbox.result);
+    onResult?.(
+      sandbox.result,
+      wallClockTimedOut ? 'timeout' : budget.exceeded ? 'max_nodes' : null,
+    );
     const budgetBytes = max_result_bytes ?? MAX_OUTPUT_SIZE;
     let safeResult: unknown;
     try {
