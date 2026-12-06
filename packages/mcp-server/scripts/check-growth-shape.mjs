@@ -120,6 +120,23 @@ test('an unread rung is skipped, not read as zero', () => {
   assert.deepEqual(r.intervalRates, [1, 1]);
 });
 
+test('without cycles an unread rung keeps its place on the rung axis', () => {
+  const r = growthShape([0, null, null, null, 100, 120, 140]);
+  assert.equal(r.shape, 'linear');
+  assert.deepEqual(r.intervalRates, [25, 20, 20]);
+  assert.equal(r.perCycle, false);
+});
+
+test('a cycle axis that does not increase is read by rung position', () => {
+  const repeated = growthShape([0, 10, 20, 30], {cycles: [0, 10, 10, 20]});
+  assert.equal(repeated.perCycle, false);
+  assert.deepEqual(repeated.intervalRates, [10, 10, 10]);
+  assert.equal(repeated.shape, 'linear');
+  const idle = growthShape([0, 10, 20], {cycles: [0, 0, 0]});
+  assert.equal(idle.perCycle, false);
+  assert.deepEqual(idle.intervalRates, [10, 10]);
+});
+
 test('growth that appears only at the settle rung is a late step', () => {
   const r = growthShape([0, 0, 0, 0], {settle: 7416});
   assert.equal(r.shape, 'late-step');

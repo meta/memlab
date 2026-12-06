@@ -306,14 +306,21 @@ export function growthShape(
     settle?: number | null;
   } = {},
 ): GrowthShapeResult {
-  const pts: Array<{x: number; y: number}> = [];
+  const pts: Array<{x: number; y: number; at: number}> = [];
   driven.forEach((y, i) => {
     if (y != null && Number.isFinite(y)) {
-      pts.push({x: opts.cycles?.[i] ?? Number.NaN, y});
+      pts.push({x: opts.cycles?.[i] ?? Number.NaN, y, at: i});
     }
   });
-  const perCycle = pts.length > 1 && pts.every(p => Number.isFinite(p.x));
-  if (!perCycle) pts.forEach((p, i) => (p.x = i));
+  // A cycle axis that does not rise at every rung (a rung re-captured at the
+  // same count, an idle round, two arms' axes end to end) is no rate axis:
+  // read the rungs by position, which keeps an unread rung's place.
+  const perCycle =
+    pts.length > 1 &&
+    pts.every(
+      (p, k) => Number.isFinite(p.x) && (k === 0 || p.x > pts[k - 1].x),
+    );
+  if (!perCycle) pts.forEach(p => (p.x = p.at));
   const deltas = pts.slice(1).map((p, i) => p.y - pts[i].y);
   const rates = pts
     .slice(1)
