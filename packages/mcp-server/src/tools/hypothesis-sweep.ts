@@ -38,6 +38,7 @@ import {isDetachedElementName} from '../dom-names.js';
 import {withFileLock} from '../judge-ledger.js';
 import {resolveRoundDir} from '../round-index.js';
 import {withSnapshotAt} from '../snapshot-borrow.js';
+import {snapshotExists} from '../snapshot-index.js';
 import {
   errorResult,
   formatNumber,
@@ -550,7 +551,7 @@ export function registerHypothesisSweep(server: McpServer): void {
         const dir = resolveRoundDir(run_dir);
         const facts = roundFacts(dir);
         const rungPath = facts.settlePath;
-        if (rungPath == null || !fs.existsSync(rungPath)) {
+        if (rungPath == null || !snapshotExists(rungPath)) {
           return errorResult(
             new Error(
               rungPath == null

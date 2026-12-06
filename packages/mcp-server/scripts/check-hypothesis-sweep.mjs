@@ -24,6 +24,7 @@ import assert from 'assert/strict';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import zlib from 'zlib';
 import {test} from 'node:test';
 import {fileURLToPath, pathToFileURL} from 'url';
 import v8 from 'v8';
@@ -414,6 +415,25 @@ test('a ledger that cannot be written still answers and says so', async t => {
     process.env.MEMLAB_STATE_DIR = saved;
     fs.chmodSync(state, 0o700);
   }
+});
+
+test('a settle rung compressed in place is read from its archive', async () => {
+  const dir = makeRound('gz', {
+    combo: 'open-z',
+    started: 300,
+    pending: 3,
+    deleted: 0,
+  });
+  const rung = path.join(dir, 'snapshots', 'rung_99_settle.heapsnapshot');
+  fs.writeFileSync(`${rung}.gz`, zlib.gzipSync(fs.readFileSync(rung)));
+  fs.rmSync(rung);
+  const r = await handler({
+    run_dir: dir,
+    out_dir: path.join(root, 'out-gz'),
+    record: false,
+  });
+  assert.ok(!r.isError, textOf(r));
+  assert.match(textOf(r), /\| `pending_promises` /);
 });
 
 test('a round with no settle rung is refused', async () => {
