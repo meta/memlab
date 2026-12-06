@@ -359,3 +359,59 @@ test('memlab_census reads one segment of a split run, with its own settle rung',
   const second = textOf(await call({segment: 1}));
   assert.match(second, /3 rung\(s\) \+ a settle rung/, second);
 });
+
+test('memlab_census reads settle with the shared drain bar and prints the shared Shape', async () => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'settle-census-'));
+  fs.mkdirSync(path.join(out, 'snapshots'));
+  const plan = [
+    ['rung_00_c0', 100, 0],
+    ['rung_01_c10', 120, 10],
+    ['rung_02_c20', 140, 20],
+    ['rung_03_c30', 150, 30],
+    ['rung_99_settle', 101, 30],
+  ];
+  const files = plan.map(([name, divs, spans]) => {
+    globalThis.__settleFixture = {
+      divs: Array.from({length: divs}, () => new DetachedDiv()),
+      spans: Array.from({length: spans}, () => new DetachedSpan()),
+    };
+    return v8.writeHeapSnapshot(
+      path.join(out, 'snapshots', `${name}.heapsnapshot`),
+    );
+  });
+  delete globalThis.__settleFixture;
+  fs.writeFileSync(
+    path.join(out, 'run.json'),
+    JSON.stringify({
+      rungs: files
+        .slice(0, 4)
+        .map((f, i) => ({index: i, path: f, cycles: i * 10})),
+      settle_rung: {path: files[4], after_rung_index: 3},
+    }),
+  );
+  const handler = handlerOf(registerCensus);
+  const text = textOf(
+    await handler({
+      run_dir: out,
+      metrics: ['detached'],
+      class_names: ['Detached HTMLDivElement', 'Detached HTMLSpanElement'],
+    }),
+  );
+  assert.match(
+    text,
+    /\|\s*Shape\s*\|\s*Last Δ\s*\|\s*Settle verdict\s*\|/,
+    text,
+  );
+  const row = name => text.split('\n').find(l => l.startsWith(`| ${name}`));
+  // 2% of the growth kept: drained, as every other ladder tool reads it.
+  assert.match(
+    row('class:Detached HTMLDivElement'),
+    /drains-at-settle \(driven: linear\)\s*\|\s*\+10\s*\|\s*\*\*DRAINED\*\*/,
+    text,
+  );
+  assert.match(
+    row('class:Detached HTMLSpanElement'),
+    /\|\s*linear\s*\|\s*\+10\s*\|\s*\*\*HELD\*\*\s*\|$/,
+    text,
+  );
+});

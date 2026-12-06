@@ -20,6 +20,13 @@ import {
   segmentArg,
 } from '../run-manifest.js';
 import {resolveRungs} from '../snapshot-borrow.js';
+import {
+  growthShape,
+  lastDeltaCell,
+  settleVerdict,
+  SHAPE_RULE,
+  shapeCell,
+} from '../ladder-shape.js';
 import {settleFor} from './pending-promises.js';
 import {
   errorResult,
@@ -404,25 +411,27 @@ export function registerCensus(server: McpServer): void {
           const s = slope(xs, ys);
           const settled = settleRow?.counts.get(k);
           const last = ys[ys.length - 1];
+          const shape = growthShape(ys, {
+            cycles: haveCycles ? xs : null,
+            settle: settled ?? null,
+          });
+          // The shared bar (`settleVerdict`): DRAINED when a tenth of the
+          // growth or less is left at settle, as every other ladder tool reads it.
           let verdict = '—';
           if (settled != null) {
-            // `settled > last` and `last === 0 && settled > 0` are their own
-            // answers, not weaker forms of "drained". A population that is
-            // LARGER after idle drained nothing, and one that appears only on
-            // the settle rung is the signal the old `absent` label hid.
-            if (last === 0)
-              verdict = settled > 0 ? 'appeared only after settle' : 'absent';
-            else if (settled > last) verdict = 'grew after settle';
-            else if (settled === last) verdict = '**PERMANENT** (no drain)';
-            else if (settled <= last * 0.1)
-              verdict = '**BACKLOG** (drained ≥90%)';
-            else verdict = 'partial drain';
+            const v = settleVerdict(ys[0], last, settled);
+            if (v != null) verdict = `**${v}**`;
+            else if (last === 0 && settled > 0) {
+              verdict = 'appeared only after settle';
+            }
           }
           return [
             k,
             ...ys.map(v => formatNumber(v)),
             ...(settled != null ? [formatNumber(settled)] : []),
             s == null ? '—' : s.toFixed(2),
+            shapeCell(shape, settleRow != null),
+            lastDeltaCell(shape),
             verdict,
           ];
         });
@@ -434,6 +443,8 @@ export function registerCensus(server: McpServer): void {
           ),
           ...(settleRow != null ? ['settled'] : []),
           haveCycles ? 'Δ/cycle' : 'Δ/rung',
+          'Shape',
+          'Last Δ',
           'Settle verdict',
         ];
 
@@ -444,6 +455,8 @@ export function registerCensus(server: McpServer): void {
             `${formatNumber(keys.length)} population(s), one pass per snapshot.`,
           '',
           markdownTable(headers, table),
+          '',
+          SHAPE_RULE,
           '',
           // NOT `''` — a `.filter(Boolean)` over `lines` would strip the
           // deliberate blank-line separators too and collapse the whole report
@@ -460,7 +473,7 @@ export function registerCensus(server: McpServer): void {
               roundSettled
               ? ''
               : '_⚠ No settle rung in this round, so no population here can be called a leak — a rising count is equally consistent with in-flight backlog. Re-drive with the runner default (`--settle-minutes 7`)._'
-            : '_A population that rises across the driven rungs and does NOT move across the settle rung is retention. One that collapses was backlog. Both look identical on a growth ladder._',
+            : '_Settle verdict: **HELD** when more than a tenth of the driven growth is still there at the settle rung (retention), **DRAINED** when a tenth or less is (backlog); a population that did not grow has none. Both look identical on a growth ladder._',
         ];
         return toolResult(lines.join('\n'));
       } catch (err) {
