@@ -1724,14 +1724,11 @@ export function registerLeakReport(server: McpServer): void {
             verdict =
               settleError != null || settleMissing
                 ? '↑ every step — UNSETTLED, the settle rung could not be read'
-                : settle != null
-                  ? `↑ every step${postStepNote(r.counts, ladderAxis)} AND survived settle — LEAK candidate`
-                  : `↑ every step${postStepNote(r.counts, ladderAxis)} — LEAK candidate`;
-            kind =
-              settleError != null || settleMissing
-                ? 'unsettled'
-                : 'leak_candidate';
-            if (settleError == null && !settleMissing) {
+                : settledCounts == null
+                  ? `↑ every step${postStepNote(r.counts, ladderAxis)} — UNSETTLED, no settle rung was read`
+                  : `↑ every step${postStepNote(r.counts, ladderAxis)} AND survived settle — LEAK candidate`;
+            kind = settledCounts == null ? 'unsettled' : 'leak_candidate';
+            if (settledCounts != null) {
               leakCandidates++;
               // Counted HERE, in the branch that already survived every
               // exclusion above it, rather than re-testing the trend beside

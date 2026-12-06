@@ -826,9 +826,10 @@ test('leak_report records one row per class with its verdict, and its answer is 
   assert.ok(row, JSON.stringify(data.rows.map(r => r.class)));
   assert.equal(row.net_count, 600);
   assert.equal(row.per_cycle, 30);
-  assert.equal(row.verdict, 'leak_candidate');
+  // No settle rung was read, so the linear row is unsettled, not a candidate.
+  assert.equal(row.verdict, 'unsettled');
   assert.equal(row.settled, null);
-  assert.ok(data.leak_candidates >= 1);
+  assert.equal(data.leak_candidates, 0);
   // The path from a GC root to one of the newest LeakyThings, through the
   // global `kept` array, with no snapshot path in it.
   assert.ok(Array.isArray(row.retainer_path), JSON.stringify(row));

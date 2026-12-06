@@ -271,6 +271,35 @@ test('leak_report excludes a linear-driven row whose growth arrives late at sett
     assert.match(late, /every step but late-step .*not a leak candidate/);
     assert.doesNotMatch(late, /LEAK candidate/);
     assert.match(row('SteadyGrowth'), /survived settle — LEAK candidate/);
+    // The same ladder with its settle rung not read: nothing is a candidate.
+    for (const args of [{include_settle: false}, {}]) {
+      if (Object.keys(args).length === 0) {
+        fs.writeFileSync(
+          path.join(dir, 'run.json'),
+          JSON.stringify({
+            rungs: paths
+              .slice(0, 4)
+              .map((p, i) => ({index: i, path: p, cycles: i * 10})),
+          }),
+        );
+      }
+      const unsettled = await handler(
+        schema.parse({
+          run_dir: dir,
+          auto_baseline: false,
+          compact: false,
+          limit: 100,
+          ...args,
+        }),
+        {},
+      );
+      const t = unsettled.content.map(c => c.text ?? '').join('\n');
+      const steady =
+        t.split('\n').find(l => l.startsWith('| SteadyGrowth')) ?? '';
+      assert.match(steady, /UNSETTLED, no settle rung was read/, t);
+      assert.doesNotMatch(t, /LEAK candidate/, t);
+      assert.match(t, /\*\*0 leak candidate\(s\)\*\*/, t);
+    }
   } finally {
     delete globalThis.__growthShapeFixture;
     fs.rmSync(dir, {recursive: true, force: true});
