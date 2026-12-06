@@ -30,6 +30,7 @@ import {
 } from '../utils.js';
 import {matchesShape} from './unit-cost.js';
 import {collectDevRoots} from './dev-artifacts.js';
+import {classInstances} from './eval.js';
 
 const {NumericSet} = memlabCore;
 
@@ -464,10 +465,12 @@ export function registerWhatIf(server: McpServer): void {
             );
           }
         } else {
+          const named: IHeapNode[] = [];
           snapshot.nodes.forEach(node => {
             if (node.id <= 3) return;
             if (class_name != null) {
-              if (node.name !== class_name) return;
+              if (node.name === class_name) named.push(node);
+              return;
             } else if (typename != null) {
               if (typenameOf(node) !== typename) return;
             } else if (shape != null && !matchesShape(node, shape)) {
@@ -475,6 +478,9 @@ export function registerWhatIf(server: McpServer): void {
             }
             ids.push(node.id);
           });
+          if (class_name != null) {
+            for (const n of classInstances(named, class_name)) ids.push(n.id);
+          }
         }
 
         if (ids.length === 0) {

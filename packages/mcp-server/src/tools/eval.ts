@@ -1304,6 +1304,74 @@ function forEachRef(
 }
 
 /**
+ * A class index entry is not necessarily an INSTANCE of that class. V8 names
+ * the constructor closure, the prototype object and the `SharedFunctionInfo`
+ * after the class too, so `iterByClass('Resolvable')` hands back nodes whose
+ * only "properties" are `length`/`map` — and a per-instance loop over them
+ * produces confident garbage. (Measured: `Resolvable` and `JobInfoEvent`
+ * both came back looking like empty objects for exactly this reason.)
+ *
+ * `instancesOnly` (default true) drops those three shapes. Pass false to get
+ * the raw index back.
+ */
+function isClassScaffolding(n: IHeapNode, className: string): boolean {
+  if (isCertainScaffolding(n, className)) return true;
+  // A closure named like the class with a `prototype` property: the
+  // constructor of a function-style class. An ordinary function has one
+  // too, so this is the part of the heuristic that can be wrong.
+  if (n.type === 'closure') {
+    let isCtor = false;
+    forEachRef(n, e => {
+      if (e.type === 'property' && String(e.name_or_index) === 'prototype') {
+        isCtor = true;
+        return false;
+      }
+    });
+    return isCtor;
+  }
+  return false;
+}
+/**
+ * Nodes named after a class that are never one of its instances:
+ * `Foo (prototype) / https://…` and `system / SharedFunctionInfo / Foo`,
+ * code, the `class Foo` constructor (V8 gives it a `ClassPositions`
+ * property), and the string `"Foo"` — a string node is named by its value,
+ * so every named class has one.
+ */
+function isCertainScaffolding(n: IHeapNode, className: string): boolean {
+  if (n.name !== className) return true;
+  if (n.type === 'code' || n.type === 'synthetic' || n.isString) {
+    return true;
+  }
+  if (n.type !== 'closure') return false;
+  let isClassCtor = false;
+  forEachRef(n, e => {
+    if (e.toNode.name === 'system / ClassPositions') {
+      isClassCtor = true;
+      return false;
+    }
+  });
+  return isClassCtor;
+}
+/**
+ * The instances among nodes named `className`: `helpers.iterByClass`'s
+ * default, and what a tool selecting by `class_name` means by "every
+ * instance".
+ */
+export function classInstances(
+  nodes: IHeapNode[],
+  className: string,
+): IHeapNode[] {
+  const filtered = nodes.filter(n => !isClassScaffolding(n, className));
+  if (filtered.length > 0) return filtered;
+  // The filter emptied the class. That is right when only certain
+  // scaffolding was dropped (a class with no live instances counts 0); if
+  // anything else was dropped, the heuristic is wrong for this shape, so
+  // hand that back rather than report "not present".
+  return nodes.filter(n => !isCertainScaffolding(n, className));
+}
+
+/**
  * Is this edge readable at all? Checked once, at iteration time, so anything
  * handed to user code is safe to destructure.
  */
@@ -4928,59 +4996,6 @@ export async function runEval({
       if (miss.unresolved + miss.shared > 0) idMisses.set(name, miss);
       return nodes;
     };
-    /**
-     * A class index entry is not necessarily an INSTANCE of that class. V8 names
-     * the constructor closure, the prototype object and the `SharedFunctionInfo`
-     * after the class too, so `iterByClass('Resolvable')` hands back nodes whose
-     * only "properties" are `length`/`map` — and a per-instance loop over them
-     * produces confident garbage. (Measured: `Resolvable` and `JobInfoEvent`
-     * both came back looking like empty objects for exactly this reason.)
-     *
-     * `instancesOnly` (default true) drops those three shapes. Pass false to get
-     * the raw index back.
-     */
-    const isClassScaffolding = (n: IHeapNode, className: string): boolean => {
-      if (isCertainScaffolding(n, className)) return true;
-      // A closure named like the class with a `prototype` property: the
-      // constructor of a function-style class. An ordinary function has one
-      // too, so this is the part of the heuristic that can be wrong.
-      if (n.type === 'closure') {
-        let isCtor = false;
-        forEachRef(n, e => {
-          if (
-            e.type === 'property' &&
-            String(e.name_or_index) === 'prototype'
-          ) {
-            isCtor = true;
-            return false;
-          }
-        });
-        return isCtor;
-      }
-      return false;
-    };
-    /**
-     * Nodes named after a class that are never one of its instances:
-     * `Foo (prototype) / https://…` and `system / SharedFunctionInfo / Foo`,
-     * code, the `class Foo` constructor (V8 gives it a `ClassPositions`
-     * property), and the string `"Foo"` — a string node is named by its value,
-     * so every named class has one.
-     */
-    const isCertainScaffolding = (n: IHeapNode, className: string): boolean => {
-      if (n.name !== className) return true;
-      if (n.type === 'code' || n.type === 'synthetic' || n.isString) {
-        return true;
-      }
-      if (n.type !== 'closure') return false;
-      let isClassCtor = false;
-      forEachRef(n, e => {
-        if (e.toNode.name === 'system / ClassPositions') {
-          isClassCtor = true;
-          return false;
-        }
-      });
-      return isClassCtor;
-    };
     const byClass = (
       name: string,
       opts?: {type?: string; instancesOnly?: boolean},
@@ -4995,13 +5010,7 @@ export async function runEval({
       const all = classNodes(name);
       const typed = want == null ? all : all.filter(n => n.type === want);
       if (opts?.instancesOnly === false) return typed;
-      const filtered = typed.filter(n => !isClassScaffolding(n, name));
-      if (filtered.length > 0) return filtered;
-      // The filter emptied the class. That is right when only certain
-      // scaffolding was dropped (a class with no live instances counts 0); if
-      // anything else was dropped, the heuristic is wrong for this shape, so
-      // hand that back rather than report "not present".
-      return typed.filter(n => !isCertainScaffolding(n, name));
+      return classInstances(typed, name);
     };
     const byTypename = (name: string): number[] =>
       buildClassTypeIndex().byTypename.get(name) ?? [];

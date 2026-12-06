@@ -36,6 +36,7 @@ import {
   stratifyNodes,
   toolResult,
 } from '../utils.js';
+import {classInstances} from './eval.js';
 
 const {NumericSet} = memlabCore;
 
@@ -76,9 +77,18 @@ export function renderClusterChain(steps: TraceStep[]): string {
   return last?.edgeName != null ? `${base} --${last.edgeName}--> ⋯` : base;
 }
 
+/**
+ * The nodes `sel` names. `instancesOnly`: a `className` selects the class's
+ * instances, not the constructor, code or string V8 names after it.
+ */
 export function selectPopulation(
   snapshot: IHeapSnapshot,
-  sel: {nodeIds?: number[]; className?: string; shape?: string[]},
+  sel: {
+    nodeIds?: number[];
+    className?: string;
+    shape?: string[];
+    instancesOnly?: boolean;
+  },
 ): IHeapNode[] {
   const out: IHeapNode[] = [];
   if (sel.nodeIds != null && sel.nodeIds.length > 0) {
@@ -104,7 +114,9 @@ export function selectPopulation(
     }
     out.push(node);
   });
-  return out;
+  return sel.className != null && sel.instancesOnly === true
+    ? classInstances(out, sel.className)
+    : out;
 }
 
 /**
@@ -338,6 +350,7 @@ export function registerTraceAll(server: McpServer): void {
           nodeIds: node_ids,
           className: class_name,
           shape,
+          instancesOnly: true,
         });
         if (nodes.length === 0) {
           return toolResult(

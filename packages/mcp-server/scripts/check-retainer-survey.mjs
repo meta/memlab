@@ -12,7 +12,9 @@
  * Unit tests for the retainer survey: `memlab_trace_all` with
  * `sample_order: "newest"` (tools/trace-all.ts), `n` / `sample` read as
  * `sample_target` (param-aliases.ts), and `memlab_retainer_summary` on one
- * listed id pointing at the survey instead of claiming a single root cause.
+ * listed id pointing at the survey instead of claiming a single root cause;
+ * `class_name` in trace_all and `memlab_what_if` selecting instances only,
+ * not the constructor, prototype, code or string named after the class.
  *
  *   npm run build-pkg && node scripts/check-retainer-survey.mjs
  *
@@ -37,6 +39,7 @@ const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
 const {registerTraceAll, newestNodes, cohortIdRange} =
   await load('tools/trace-all.js');
 const {registerRetainerSummary} = await load('tools/retainer-summary.js');
+const {registerWhatIf} = await load('tools/what-if.js');
 const {translateAliases} = await load('param-aliases.js');
 const {withSnapshotAt} = await load('snapshot-borrow.js');
 const core = (await import('@memlab/core')).default;
@@ -77,6 +80,7 @@ holders.surveyNewMap = new Map(
 const file = v8.writeHeapSnapshot(path.join(dir, 's.heapsnapshot'));
 
 const trace = handlerOf(registerTraceAll);
+const whatIf = handlerOf(registerWhatIf);
 const summary = handlerOf(registerRetainerSummary);
 const defaults = {
   framework_filter: true,
@@ -168,5 +172,24 @@ test('retainer_summary on one listed id points at the survey', async () => {
       /memlab_trace_all\(\{class_name: "SurveyItemFixture", sample_target: 200, sample_order: "newest"\}\)/,
     );
     assert.doesNotMatch(text, /single root cause/);
+  });
+});
+
+test('class_name selects the instances, not what V8 names after the class', async () => {
+  await withSnapshotAt(file, async () => {
+    const traced = textOf(
+      await trace.handler({...defaults, class_name: 'SurveyItemFixture'}),
+    );
+    assert.match(traced, /\*\*80 of 80 traced\*\*/, traced);
+    assert.doesNotMatch(traced, /awaiting collection/, traced);
+    const freed = textOf(
+      await whatIf.handler({
+        class_name: 'SurveyItemFixture',
+        breakdown: true,
+        limit: 12,
+        cascade: false,
+      }),
+    );
+    assert.match(freed, /- Population: 80 object\(s\)/, freed);
   });
 });
