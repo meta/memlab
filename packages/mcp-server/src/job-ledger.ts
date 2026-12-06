@@ -76,14 +76,23 @@ function pruneOnce(): void {
   }
 }
 
+/**
+ * The ledger directory, created if need be. A result holds heap strings
+ * (URLs, tokens, user text): readable by this user only.
+ */
+function ensureLedgerDir(): void {
+  fs.mkdirSync(ledgerDir(), {recursive: true, mode: 0o700});
+  fs.chmodSync(ledgerDir(), 0o700);
+}
+
 /** Best effort: a ledger that cannot be written never fails the work. */
 export function writeLedger(entry: LedgerEntry): void {
   try {
-    fs.mkdirSync(ledgerDir(), {recursive: true});
+    ensureLedgerDir();
     pruneOnce();
     const p = entryPath(entry.id);
     const tmp = `${p}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(entry, null, 2));
+    fs.writeFileSync(tmp, JSON.stringify(entry, null, 2), {mode: 0o600});
     fs.renameSync(tmp, p);
   } catch {
     // Ignored on purpose.
@@ -93,13 +102,13 @@ export function writeLedger(entry: LedgerEntry): void {
 /** Store a finished job's result text next to its entry; the file path. */
 export function writeLedgerResult(id: string, text: string): string | null {
   try {
-    fs.mkdirSync(ledgerDir(), {recursive: true});
+    ensureLedgerDir();
     const p = entryPath(id).replace(/\.json$/, '.md');
     const body =
       text.length > MAX_RESULT_BYTES
         ? `${text.slice(0, MAX_RESULT_BYTES)}\n\n_(truncated at ${MAX_RESULT_BYTES} bytes)_`
         : text;
-    fs.writeFileSync(p, body, 'utf8');
+    fs.writeFileSync(p, body, {encoding: 'utf8', mode: 0o600});
     return p;
   } catch {
     return null;

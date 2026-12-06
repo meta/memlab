@@ -12,7 +12,8 @@
  * `memlab_job_status` long-polling (tools/jobs.ts): `wait_s` returns as soon
  * as the job finishes, a running job is one compact `{state, pct, eta_s}`
  * line (its notes behind `detail: "notes"`), and `jobProgress` reads the
- * percent and ETA from the job's phases or its prediction.
+ * percent and ETA from the job's phases or its prediction. The job ledger
+ * (job-ledger.ts) is readable by this user only.
  *
  *   npm run build-pkg && node scripts/check-job-long-poll.mjs
  *
@@ -82,6 +83,18 @@ test('wait_s returns as soon as the job finishes, not when the wait ends', async
   assert.ok(took < 5000, `took ${took} ms`);
   assert.match(text, /\*\*done\*\*/);
   assert.match(text, /the full slow result/);
+});
+
+test('the job ledger and its result file are readable by this user only', async () => {
+  const job = slowJob(1, 10);
+  await status({job_id: job.id, wait_s: 30});
+  const dir = path.join(process.env.MEMLAB_STATE_DIR, 'jobs');
+  assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+  const files = fs.readdirSync(dir).filter(f => f.startsWith(job.id));
+  assert.deepEqual(files.sort(), [`${job.id}.json`, `${job.id}.md`]);
+  for (const f of files) {
+    assert.equal(fs.statSync(path.join(dir, f)).mode & 0o777, 0o600, f);
+  }
 });
 
 test('a running job is one compact {state, pct, eta_s} line', async () => {
