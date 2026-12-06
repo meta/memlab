@@ -83,6 +83,11 @@ export interface SnapshotMetadata {
    */
   light: boolean;
   /**
+   * The rung's own path when `filePath` is a decompressed temporary copy of
+   * `<rung>.gz`: it names the rung's round, and its resident.
+   */
+  sourcePath?: string;
+  /**
    * The file's size and mtime when it was parsed, to spot a rewritten rung,
    * and its device and inode, to know the file under another name.
    */
@@ -95,6 +100,23 @@ export interface FileStat {
   mtimeMs: number;
   dev?: number;
   ino?: number;
+}
+
+// Decompressed temporary copies of compressed rungs, to the rung's path.
+const decompressedFrom = new Map<string, string>();
+
+/** Note that `copyPath` is a decompressed copy of the rung at `rungPath`. */
+export function noteDecompressedCopy(copyPath: string, rungPath: string): void {
+  decompressedFrom.set(path.resolve(copyPath), path.resolve(rungPath));
+}
+
+/** The rung a path is a decompressed copy of, else the path itself. */
+export function sourcePathOf(filePath: string): string {
+  return decompressedFrom.get(path.resolve(filePath)) ?? filePath;
+}
+
+function sourceOf(m: SnapshotMetadata): string {
+  return m.sourcePath ?? m.filePath;
 }
 
 interface LoadedSnapshot {
@@ -701,6 +723,7 @@ export function setSnapshot(
   const replace = opts.replace ?? true;
   if (replace) unloadAllExcept(null);
   const fileStat = metadata.fileStat ?? statOrNull(filePath);
+  const sourcePath = sourcePathOf(filePath);
   const handle = uniqueHandle(
     opts.alias || metadata.fileName,
     captureIdentity(filePath, fileStat),
@@ -711,6 +734,7 @@ export function setSnapshot(
     ...metadata,
     light: metadata.light === true,
     fileStat,
+    ...(sourcePath !== filePath ? {sourcePath} : {}),
   };
   loaded.set(handle, {snapshot, metadata: full});
   currentHandle = handle;
@@ -802,8 +826,20 @@ function isUnchangedOnDisk(m: SnapshotMetadata): boolean {
 
 function* residentsByPath(filePath: string): Generator<SnapshotMetadata> {
   const seen = new Set<string>();
+  // A rung parsed before it was compressed: the same rung while its bytes
+  // are as long as the parsed ones. One parsed through a decompressed copy
+  // matches only that copy, which is named for its archive's size and mtime:
+  // another copy is another archive.
+  const source = parseKey(filePath);
+  const size = statOrNull(filePath)?.size;
   for (const {metadata} of loaded.values()) {
-    if (metadata.filePath === filePath) {
+    const sameRung =
+      metadata.filePath !== filePath &&
+      metadata.sourcePath == null &&
+      size != null &&
+      parseKey(sourceOf(metadata)) === source &&
+      (metadata.fileStat == null || metadata.fileStat.size === size);
+    if (metadata.filePath === filePath || sameRung) {
       seen.add(metadata.handle);
       yield metadata;
     }
@@ -849,7 +885,8 @@ function* residentsByPath(filePath: string): Generator<SnapshotMetadata> {
 const inFlightParses = new Map<string, Promise<void>>();
 
 function parseKey(filePath: string): string {
-  return realPathOrNull(filePath) ?? path.resolve(filePath);
+  const source = sourcePathOf(filePath);
+  return realPathOrNull(source) ?? path.resolve(source);
 }
 
 /**
@@ -978,7 +1015,7 @@ function aliasCandidates(): Array<{
 }> {
   const byFile = new Map<string, SnapshotMetadata>();
   for (const {metadata: m} of loaded.values()) {
-    const key = parseKey(m.filePath);
+    const key = parseKey(sourceOf(m));
     const seen = byFile.get(key);
     if (seen == null || (!isUnchangedOnDisk(seen) && isUnchangedOnDisk(m))) {
       byFile.set(key, m);
@@ -987,7 +1024,7 @@ function aliasCandidates(): Array<{
   return [...byFile.values()].map(m => ({
     handle: m.handle,
     fileName: m.fileName,
-    filePath: m.filePath,
+    filePath: sourceOf(m),
   }));
 }
 

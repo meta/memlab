@@ -16,7 +16,7 @@ import os from 'os';
 import path from 'path';
 
 import {evalCodeFields} from './code-hash.js';
-import {getSnapshotMetadata} from './heap-state.js';
+import {getSnapshotMetadata, sourcePathOf} from './heap-state.js';
 import {lastSnapshotReadInScope, noteRoundPath} from './read-scope.js';
 import {
   recordsDir,
@@ -506,7 +506,7 @@ export function roundOf(dir: string): RecordRound {
  */
 function currentRound(): RecordRound | undefined {
   const file = lastSnapshotReadInScope() ?? activeFilePath();
-  return file == null ? undefined : roundOf(roundDirOf(file));
+  return file == null ? undefined : roundOf(roundDirOf(sourcePathOf(file)));
 }
 
 /** The active snapshot's file; none when a borrowed one was unloaded. */

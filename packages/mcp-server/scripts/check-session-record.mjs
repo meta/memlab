@@ -24,6 +24,8 @@ import fs from 'fs';
 import {test} from 'node:test';
 import os from 'os';
 import path from 'path';
+import v8 from 'v8';
+import zlib from 'zlib';
 import {fileURLToPath, pathToFileURL} from 'url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -48,7 +50,10 @@ const {registerRoundAudit} = await load('tools/round-audit.js');
 const {registerLeakReport} = await load('tools/leak-report.js');
 const {registerVerifyFix} = await load('tools/verify-fix.js');
 const {registerFindingIndex} = await load('tools/finding-index.js');
-const {registerLoadSnapshot} = await load('tools/load-snapshot.js');
+const {registerLoadSnapshot, resolveSnapshotPath} = await load(
+  'tools/load-snapshot.js',
+);
+const {withSnapshotAt} = await load('snapshot-borrow.js');
 const {registerDuplicatedStrings} = await load('tools/duplicated-strings.js');
 const {registerLargestObjects} = await load('tools/largest-objects.js');
 const {getSnapshot, resetEmittedNotes} = await load('heap-state.js');
@@ -318,6 +323,30 @@ test("a round's combos come from hunt_runner's config.combos too", async () => {
     label: 'r45',
     app: 'whatsapp-web',
     combos: ['wa-idle-control'],
+  });
+});
+
+test("a call that reads a compressed rung names the rung's round, not the decompression cache", async () => {
+  const {dir, rung} = roundWithRung('r46', {app: 'testapp'});
+  v8.writeHeapSnapshot(rung);
+  fs.writeFileSync(`${rung}.gz`, zlib.gzipSync(fs.readFileSync(rung)));
+  fs.unlinkSync(rung);
+  const {localPath} = resolveSnapshotPath(rung);
+  assert.notEqual(localPath, rung);
+  const file = path.join(tmp(), 'records.jsonl');
+  await withRecordFile(file, () =>
+    runWithReadScope(() =>
+      withToolCallRecord('memlab_ladder_probe', {paths: [localPath]}, () =>
+        withSnapshotAt(localPath, () => ({})),
+      ),
+    ),
+  );
+  const [rec] = readRecords(file);
+  assert.deepEqual(rec.round, {
+    key: roundKey(dir),
+    label: 'r46',
+    app: 'testapp',
+    combos: [],
   });
 });
 

@@ -781,6 +781,69 @@ test("a compressed rung's handle and `r<N>` are the rung's, not its temp file's"
   assert.equal(hs.resolveHandle('r1'), handle);
 });
 
+test('a resident rung compressed afterwards is reused through its decompressed copy, not parsed again', async () => {
+  hs.clearAllSnapshots();
+  const {resolveSnapshotPath} = await import(
+    pathToFileURL(path.join(dist, 'tools', 'load-snapshot.js')).href
+  );
+  const zlib = await import('zlib');
+  const ladder = fs.mkdtempSync(path.join(dir, 'pruned-'));
+  const compress = p => {
+    fs.writeFileSync(`${p}.gz`, zlib.gzipSync(fs.readFileSync(p)));
+    fs.unlinkSync(p);
+  };
+  const [p0, p1] = ['rung_00_c0', 'rung_01_c20'].map(n => {
+    const p = path.join(ladder, `${n}.heapsnapshot`);
+    fs.writeFileSync(p, `capture ${n}`);
+    return p;
+  });
+  hs.setSnapshot({}, p0, meta('rung_00_c0.heapsnapshot'), {replace: false});
+  const h1 = hs.setSnapshot({}, p1, meta('rung_01_c20.heapsnapshot'), {
+    replace: false,
+  }).handle;
+  compress(p1);
+  const copy = resolveSnapshotPath(p1).localPath;
+  assert.notEqual(copy, p1);
+  assert.equal(hs.findResidentByPath(copy)?.handle, h1);
+  const again = await runWithRungStats(() =>
+    withSnapshotAt(copy, () => hs.getCurrentHandle()),
+  );
+  assert.equal(again.result, h1);
+  assert.deepEqual(again.stats, {parsed: 0, cached: 1});
+  assert.equal(hs.resolveHandle('last'), h1);
+  assert.equal(hs.snapshotRefAmbiguity('last'), null);
+  // Re-driven into the same directory and compressed again: another capture.
+  fs.unlinkSync(`${p1}.gz`);
+  fs.writeFileSync(p1, 'the capture of the re-driven round');
+  compress(p1);
+  assert.equal(hs.findResidentByPath(resolveSnapshotPath(p1).localPath), null);
+});
+
+test('a rung read through one decompressed copy is not the resident of a later archive of the same length', async () => {
+  hs.clearAllSnapshots();
+  const {resolveSnapshotPath} = await import(
+    pathToFileURL(path.join(dist, 'tools', 'load-snapshot.js')).href
+  );
+  const zlib = await import('zlib');
+  const ladder = fs.mkdtempSync(path.join(dir, 'recompressed-'));
+  const rung = path.join(ladder, 'rung_02_c40.heapsnapshot');
+  const archive = (text, mtime) => {
+    fs.writeFileSync(`${rung}.gz`, zlib.gzipSync(text));
+    fs.utimesSync(`${rung}.gz`, mtime, mtime);
+  };
+  archive('capture one', new Date(Date.now() - 60_000));
+  const first = resolveSnapshotPath(rung).localPath;
+  const h = hs.setSnapshot({}, first, meta('rung_02_c40.heapsnapshot'), {
+    replace: false,
+  }).handle;
+  assert.equal(hs.findResidentByPath(first)?.handle, h);
+  // Re-driven, the same length, and compressed again.
+  archive('capture two', new Date());
+  const second = resolveSnapshotPath(rung).localPath;
+  assert.notEqual(second, first);
+  assert.equal(hs.findResidentByPath(second), null);
+});
+
 test('the rung cache is listed where the resident snapshots are', async () => {
   hs.clearAllSnapshots();
   assert.equal(hs.cachedRungLine(), null);

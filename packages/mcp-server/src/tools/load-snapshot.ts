@@ -47,6 +47,7 @@ import {
   beginParse,
   findResidentByPath,
   isParseInFlight,
+  noteDecompressedCopy,
   residentAfterParse,
   unpinHandle,
   retainOnlySnapshot,
@@ -828,6 +829,7 @@ export function resolveSnapshotPath(filePath: string): {
       process.stderr.write(`Decompressing ${gzPath} → ${dest}…\n`);
       gunzipToFile(gzPath, dest);
     }
+    noteDecompressedCopy(dest, asLocal);
     return {localPath: dest, fetchedFrom: null, sidecarBase: asLocal};
   }
 

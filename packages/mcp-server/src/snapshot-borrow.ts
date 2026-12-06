@@ -40,6 +40,7 @@ import {
   setSnapshot,
   isCachedHandle,
   setCachedHandle,
+  sourcePathOf,
   statOrNull,
   beginParse,
   isParseInFlight,
@@ -532,7 +533,7 @@ export async function withSnapshotAt<T>(
     endParse?.();
     endParse = null;
     // Only once the rung is loaded: a failed load was not read.
-    noteSnapshotRead(localPath);
+    noteSnapshotRead(sourcePathOf(localPath));
     const borrowed = temporaryHandle ?? resident?.handle;
     // Never fall back to the session's snapshot: that would answer about
     // the wrong capture without saying so.
