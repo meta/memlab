@@ -30,7 +30,8 @@ import zlib from 'zlib';
 import crypto from 'crypto';
 import {execFileSync} from 'child_process';
 import {z} from 'zod';
-import {loadRunManifest} from '../run-manifest.js';
+import {ladderSegments, loadRunManifest} from '../run-manifest.js';
+import type {LadderSegment} from '../run-manifest.js';
 import {rekeySidecarToArchive, sidecarPathFor} from '../snapshot-index.js';
 import {
   errorResult,
@@ -42,12 +43,21 @@ import {
 
 type Keep = 'baseline+final+settle' | 'baseline+final' | 'settle' | 'none';
 
-/** Which rungs a keep policy protects, by index and by settle-ness. */
-function keptIndices(keep: Keep, driven: number): Set<number> {
+/**
+ * Which driven rungs a keep policy protects: the first and last of each
+ * segment. Each A/B arm, and each side of a mid-ladder reload, is its own
+ * ladder, and its verdict needs its own baseline and final rung.
+ */
+function keptIndices(
+  keep: Keep,
+  segments: readonly LadderSegment[],
+): Set<number> {
   const out = new Set<number>();
   if (keep === 'none' || keep === 'settle') return out;
-  out.add(0);
-  if (driven > 0) out.add(driven - 1);
+  for (const s of segments) {
+    out.add(s.firstRung);
+    out.add(s.lastRung);
+  }
   return out;
 }
 
@@ -333,7 +343,7 @@ export function registerPruneRun(server: McpServer): void {
         .optional()
         .default('baseline+final+settle')
         .describe(
-          'Which rungs to leave untouched. The default keeps the three that carry the verdict: the baseline, the last driven rung, and the settle rung — enough for a census diff, an artifact budget and a backlog-vs-retention call, but NOT enough for a per-cycle rate, which needs the intermediate rungs.',
+          "Which rungs to leave untouched. The default keeps the rungs that carry the verdict: the baseline, the last driven rung, and the settle rung — of each ladder segment (each A/B arm, each side of a reload) and every arm's own settle rung — enough for a census diff, an artifact budget and a backlog-vs-retention call, but NOT enough for a per-cycle rate, which needs the intermediate rungs.",
         ),
       keep_sidecars: z
         .boolean()
@@ -346,8 +356,7 @@ export function registerPruneRun(server: McpServer): void {
     async ({run_dir, mode, keep, keep_sidecars}) => {
       try {
         const manifest = loadRunManifest(run_dir);
-        const driven = manifest.paths.length;
-        const protectedIdx = keptIndices(keep, driven);
+        const protectedIdx = keptIndices(keep, ladderSegments(manifest));
         const keepSettle =
           keep === 'baseline+final+settle' || keep === 'settle';
 
@@ -384,8 +393,16 @@ export function registerPruneRun(server: McpServer): void {
                   : 'compress',
           });
         });
-        if (manifest.settleRungPath != null) {
-          const p = manifest.settleRungPath;
+        // Every settle rung: the round's and each A/B arm's own.
+        const settles = [
+          ...new Set(
+            [
+              manifest.settleRungPath,
+              ...manifest.settleRungs.map(r => r.path),
+            ].filter((p): p is string => p != null),
+          ),
+        ];
+        for (const p of settles) {
           const exists = fs.existsSync(p);
           const gz = fs.existsSync(`${p}.gz`);
           rows.push({

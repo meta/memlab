@@ -217,3 +217,56 @@ test('a marker that cannot be removed is reported, not read as gone', async () =
   );
   assert.doesNotMatch(text, /rung_02_c20\.heapsnapshot\.ready/);
 });
+
+test("an A/B round keeps every arm's first and last rung, and every settle rung", async () => {
+  const dir = path.join(tmp, 'ab');
+  const snaps = path.join(dir, 'snapshots');
+  fs.mkdirSync(snaps, {recursive: true});
+  const names = [
+    'rung_00_c0',
+    'rung_01_c10',
+    'rung_02_c20',
+    'rung_03_c0',
+    'rung_04_c10',
+    'rung_05_c20',
+  ];
+  const file = n => {
+    const f = path.join(snaps, `${n}.heapsnapshot`);
+    fs.writeFileSync(f, '{"snapshot":{}}'.repeat(100));
+    return f;
+  };
+  const files = names.map(file);
+  const offSettle = file('rung_98_settle_off');
+  const settle = file('rung_99_settle');
+  fs.writeFileSync(
+    path.join(dir, 'run.json'),
+    JSON.stringify({
+      rungs: names.map((n, i) => ({
+        index: i,
+        path: files[i],
+        cycles: (i % 3) * 10,
+      })),
+      settle_rung: {path: settle, after_rung_index: 5},
+      ab: {
+        off: {
+          rungs: [0, 1, 2],
+          settle_rung: {path: offSettle, after_rung_index: 2},
+        },
+        on: {rungs: [3, 4, 5]},
+      },
+    }),
+  );
+  const text = await prune({run_dir: dir, mode: 'delete'});
+  assert.deepEqual(
+    [...files, offSettle, settle].map(f => fs.existsSync(f)),
+    [true, false, true, true, false, true, true, true],
+    text,
+  );
+  await prune({run_dir: dir, mode: 'delete', keep: 'none'});
+  assert.equal(
+    fs.existsSync(offSettle),
+    false,
+    'keep none prunes every settle rung',
+  );
+  assert.equal(fs.existsSync(settle), false);
+});
