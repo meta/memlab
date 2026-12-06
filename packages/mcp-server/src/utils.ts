@@ -764,31 +764,29 @@ export function queryNodes(
     return {total_count: total, timed_out: timedOut || undefined};
   }
 
-  // Collect all matching nodes sorted by retained size desc
-  const sorted: IHeapNode[] = [];
+  // Largest retained size first; ties keep scan order.
+  const start = Math.max(0, offset);
+  const top = topKBy<{node: IHeapNode; size: number; order: number}>(
+    start + Math.max(0, limit),
+    (a, b) => b.size - a.size || a.order - b.order,
+  );
+  let total_count = 0;
   try {
     snapshot.nodes.forEach(node => {
       budget?.tick();
       if (!filter(node)) return;
-      const size = node.retainedSize;
-      let i: number;
-      for (i = sorted.length - 1; i >= 0; --i) {
-        if (sorted[i].retainedSize >= size) {
-          sorted.splice(i + 1, 0, node);
-          break;
-        }
-      }
-      if (i < 0) {
-        sorted.unshift(node);
-      }
+      top.push({node, size: node.retainedSize, order: total_count});
+      total_count++;
     });
   } catch (e) {
     if (e instanceof ScanTimeoutError) timedOut = true;
     else throw e;
   }
 
-  const total_count = sorted.length;
-  const sliced = sorted.slice(offset, offset + limit);
+  const sliced = top
+    .sorted()
+    .slice(start)
+    .map(e => e.node);
 
   if (outputMode === 'ids') {
     return {
@@ -2238,22 +2236,24 @@ export function formatQueryNodesResult(
   const partial = result.timed_out
     ? '\n\n⚠ Scan hit its time budget and returned PARTIAL results (counts shown are a lower bound). Raise timeout_ms, add filters, or use an indexed tool — large browser heaps are slow to full-scan.'
     : '';
+  const total =
+    (result.timed_out ? 'at least ' : '') + formatNumber(result.total_count);
   if (result.nodes != null) {
     if (result.nodes.length === 0) {
-      return `No matching nodes found (total: ${formatNumber(result.total_count)})${partial}`;
+      return `No matching nodes found (total: ${total})${partial}`;
     }
-    const lines = [`Total: ${formatNumber(result.total_count)} nodes\n`];
+    const lines = [`Total: ${total} nodes\n`];
     lines.push(formatNodeSummaryTable(result.nodes));
     return lines.join('\n') + footer(result.nodes.length) + partial;
   }
   if (result.ids != null) {
     const lines = [
-      `Total: ${formatNumber(result.total_count)} | Showing ${formatNumber(result.ids.length)} (offset ${offset ?? 0})`,
+      `Total: ${total} | Showing ${formatNumber(result.ids.length)} (offset ${offset ?? 0})`,
     ];
     lines.push(`IDs: ${result.ids.join(', ')}`);
     return lines.join('\n') + footer(result.ids.length) + partial;
   }
-  return `Total matching nodes: ${formatNumber(result.total_count)}${partial}`;
+  return `Total matching nodes: ${total}${partial}`;
 }
 
 /**

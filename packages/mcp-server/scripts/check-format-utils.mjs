@@ -37,6 +37,8 @@ const {
   collapseRepeatedLabels,
   collapseRepeatedRuns,
   markdownTable,
+  queryNodes,
+  formatQueryNodesResult,
 } = await import(pathToFileURL(built).href);
 
 test('formatBytes: binary steps with one decimal, and N/A for non-sizes', () => {
@@ -146,4 +148,80 @@ test('markdownTable: separators are at least three dashes, even for an empty hea
   assert.equal(markdownTable(['N'], [['a']]), '| N |\n|---|\n| a |');
   assert.equal(markdownTable([''], [['']]), '|  |\n|---|\n|  |');
   assert.equal(markdownTable(['A', 'B'], []), '| A | B |\n|---|---|');
+});
+
+function fakeSnapshot(sizes) {
+  const counter = {reads: 0};
+  const nodes = sizes.map((size, i) => ({
+    id: i + 1,
+    get retainedSize() {
+      counter.reads++;
+      return size;
+    },
+  }));
+  return {
+    counter,
+    snapshot: {
+      nodes: {
+        forEach(cb) {
+          for (const n of nodes) if (cb(n) === false) break;
+        },
+      },
+    },
+  };
+}
+
+test('queryNodes: ranks by retained size, ties in scan order, and pages', () => {
+  const sizes = [5, 9, 1, 9, 7, 5, 3];
+  const {snapshot} = fakeSnapshot(sizes);
+  const page = (offset, limit) =>
+    queryNodes(snapshot, () => true, {offset, limit, outputMode: 'ids'});
+  assert.deepEqual(page(0, 3), {
+    total_count: 7,
+    ids: [2, 4, 5],
+    timed_out: undefined,
+  });
+  assert.deepEqual(page(3, 3).ids, [1, 6, 7]);
+  assert.deepEqual(page(6, 3).ids, [3]);
+  assert.deepEqual(page(9, 3).ids, []);
+});
+
+test('queryNodes: ranking a large match set reads each size once, not once per comparison', () => {
+  const n = 20000;
+  const {snapshot, counter} = fakeSnapshot(
+    Array.from({length: n}, (_, i) => i),
+  );
+  const result = queryNodes(snapshot, () => true, {
+    offset: 0,
+    limit: 5,
+    outputMode: 'ids',
+  });
+  assert.equal(result.total_count, n);
+  assert.deepEqual(result.ids, [n, n - 1, n - 2, n - 3, n - 4]);
+  assert.ok(counter.reads <= n, `read retainedSize ${counter.reads} times`);
+});
+
+test('formatQueryNodesResult: a timed-out scan states its total as a lower bound up front', () => {
+  const partial = {total_count: 1234, timed_out: true};
+  const node = {
+    id: 7,
+    name: 'Foo',
+    type: 'object',
+    self_size: 16,
+    retained_size: 32,
+  };
+  const full = formatQueryNodesResult({...partial, nodes: [node]}, 0, 20);
+  assert.match(full.split('\n')[0], /^Total: at least 1,234 nodes/);
+  const ids = formatQueryNodesResult({...partial, ids: [7]}, 0, 20);
+  assert.match(ids.split('\n')[0], /^Total: at least 1,234 \|/);
+  assert.match(
+    formatQueryNodesResult(partial),
+    /^Total matching nodes: at least 1,234/,
+  );
+  assert.match(
+    formatQueryNodesResult({...partial, total_count: 0, nodes: []}, 0, 20),
+    /^No matching nodes found \(total: at least 0\)/,
+  );
+  const exact = formatQueryNodesResult({total_count: 1, nodes: [node]}, 0, 20);
+  assert.match(exact.split('\n')[0], /^Total: 1 nodes/);
 });
