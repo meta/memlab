@@ -147,25 +147,31 @@ export function evalAcrossRungPaths(
     return out;
   }
   const segment = inputs.segment as NonNullable<typeof inputs.segment>;
+  const own = settleRungForSegment(manifest, segment, inputs.segmentCount);
   let out = [...inputs.paths];
   if (picked) {
-    out = resolveRungSelectors(runDir, rungs);
-    const outside = out.filter(
-      p => manifest.paths.includes(p) && !segment.paths.includes(p),
+    // "settle" is this segment's own settle rung: the round's is captured in
+    // the last segment's isolate.
+    out = rungs.flatMap(sel => {
+      if (typeof sel !== 'string' || sel.trim().toLowerCase() !== 'settle') {
+        return resolveRungSelectors(runDir, [sel]);
+      }
+      if (own.path == null) {
+        throw new Error(`\`rungs\` names "settle", but ${own.note}`);
+      }
+      return [own.path];
+    });
+    const outside = out.filter(p =>
+      manifest.paths.includes(p) ? !segment.paths.includes(p) : p !== own.path,
     );
     if (outside.length > 0) {
       throw new Error(
-        `\`rungs\` names ${outside.map(p => `\`${path.basename(p)}\``).join(', ')}, outside segment ${segment.index} (rungs ${segment.firstRung}-${segment.lastRung}): a series across segments spans two isolates. Pick rungs of one segment, or pass \`segment: "all"\` to override.`,
+        `\`rungs\` names ${outside.map(p => `\`${path.basename(p)}\``).join(', ')}, outside segment ${segment.index} (rungs ${segment.firstRung}-${segment.lastRung}) and its own settle rung: a series across segments spans two isolates. Pick rungs of one segment, or pass \`segment: "all"\` to override.`,
       );
     }
   }
-  if (opts.includeSettle) {
-    const settle = settleRungForSegment(
-      manifest,
-      segment,
-      inputs.segmentCount,
-    ).path;
-    if (settle != null && !out.includes(settle)) out = [...out, settle];
+  if (opts.includeSettle && own.path != null && !out.includes(own.path)) {
+    out = [...out, own.path];
   }
   return out;
 }

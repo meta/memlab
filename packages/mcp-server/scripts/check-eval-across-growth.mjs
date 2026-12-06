@@ -236,6 +236,19 @@ test('evalAcrossRungPaths: a split run reads one segment with its own settle run
     /outside segment 1/,
   );
   assert.throws(() => evalAcrossRungPaths(dir, [0, 5]), /ladder is split/);
+  // "settle" in `rungs` is the segment's own settle rung, never another's.
+  assert.throws(
+    () => evalAcrossRungPaths(dir, [0, 1, 2, 'settle'], {segment: 0}),
+    /names "settle", but segment 0 .*has no settle rung of its own/,
+  );
+  assert.throws(
+    () => evalAcrossRungPaths(dir, [0, 'rung_99_settle'], {segment: 0}),
+    /`rung_99_settle\.heapsnapshot`, outside segment 0/,
+  );
+  assert.deepEqual(evalAcrossRungPaths(dir, [3, 'settle'], {segment: 1}), [
+    paths[3],
+    settle,
+  ]);
   assert.deepEqual(
     evalAcrossRungPaths(dir, undefined, {segment: 'all', includeSettle: true}),
     [...paths, settle],

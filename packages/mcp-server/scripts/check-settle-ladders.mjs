@@ -27,6 +27,7 @@ import path from 'path';
 import {test} from 'node:test';
 import {fileURLToPath, pathToFileURL} from 'url';
 import v8 from 'v8';
+import zlib from 'zlib';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(here, '..', 'dist');
@@ -358,6 +359,25 @@ test('memlab_census reads one segment of a split run, with its own settle rung',
   assert.doesNotMatch(first, /No settle rung in this round|Re-drive/, first);
   const second = textOf(await call({segment: 1}));
   assert.match(second, /3 rung\(s\) \+ a settle rung/, second);
+  // `segment` with `paths` would merge the isolates the paths span.
+  const loose = await handler({
+    paths: fs
+      .readdirSync(path.join(split, 'snapshots'))
+      .map(f => path.join(split, 'snapshots', f)),
+    segment: 0,
+    metrics: ['detached'],
+  });
+  assert.equal(loose.isError, true, textOf(loose));
+  assert.match(textOf(loose), /`segment` needs `run_dir`/);
+  // A settle rung kept only compressed is read like a compressed driven rung.
+  for (const name of ['rung_05_c20', 'rung_99_settle']) {
+    const f = path.join(split, 'snapshots', `${name}.heapsnapshot`);
+    fs.writeFileSync(`${f}.gz`, zlib.gzipSync(fs.readFileSync(f)));
+    fs.unlinkSync(f);
+  }
+  const gz = await call({segment: 1});
+  assert.notEqual(gz.isError, true, textOf(gz));
+  assert.match(textOf(gz), /3 rung\(s\) \+ a settle rung/, textOf(gz));
 });
 
 test('memlab_census reads settle with the shared drain bar and prints the shared Shape', async () => {

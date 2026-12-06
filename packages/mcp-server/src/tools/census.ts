@@ -311,6 +311,13 @@ export function registerCensus(server: McpServer): void {
         let settleNote: string | null = null;
         let roundSettled = false;
 
+        if (segment != null && run_dir == null) {
+          return errorResult(
+            new Error(
+              '`segment` needs `run_dir`: with `paths` the rungs are read as one ladder, so pass only the rungs of one segment.',
+            ),
+          );
+        }
         if (run_dir != null) {
           // One segment of a split run (a reload, or each A/B arm), the
           // rungs still on disk, and that segment's own settle rung.
