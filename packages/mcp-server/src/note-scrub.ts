@@ -15,10 +15,11 @@ import {createHash} from 'crypto';
  * rationale, a round write-up) leaves the host in a record, so it is scrubbed
  * first. What an agent quotes from a heap or a page is replaced by a short
  * hash: URLs, file paths under a home or temp directory, email addresses,
- * quoted strings, long digit and hex runs (ids, tokens) and identifiers
- * carrying such a run. A hash is the same in every
- * session, so two notes that quote the same value still match. Class names,
- * edge names, code identifiers, counts and diff numbers stay readable.
+ * quoted strings, tokens, UUIDs, long hex runs and identifiers carrying a
+ * digit run. A hash is the same in every session, so two notes that quote the
+ * same value still match. A long digit run or a phone number is replaced by
+ * its digit count instead. Class names, edge names, code identifiers, counts
+ * and diff numbers stay readable.
  *
  * The plugin's `run_record.py` applies the same rules to round write-ups;
  * `note-scrub-vectors.json` holds the cases both must agree on.
@@ -46,14 +47,31 @@ const RULES: ReadonlyArray<{kind: string; pattern: RegExp}> = [
       // eslint-disable-next-line no-control-regex -- stops at a placeholder's delimiter
       /\b(?:https?|wss?|ftp|file|blob|data|mailto|javascript|chrome-extension):[^\s<>"'`)\]\u0000]+/gi,
   },
-  // A snapshot, screenshot or home path names the person and the round.
+  // A snapshot, screenshot or home path names the person and the round: one
+  // under a home, temp, data or scratch root, a relative `./` or `../` one, or
+  // a Windows one (`C:\…` or `C:/…`).
   {
     kind: 'path',
     pattern:
       // eslint-disable-next-line no-control-regex -- stops at a placeholder's delimiter
-      /(?<![\w.~/-])(?:~|\/(?:tmp|home|data|Users|var|private|root|mnt|run|opt))\/[^\s<>"'`()[\],;\u0000]*/g,
+      /(?<![\w.~/-])(?:~|\.\.?|\/(?:tmp|home|data|Users|var|private|root|mnt|run|opt|scratch|srv|Volumes|workspace))\/[^\s<>"'`()[\],;\u0000]*|(?<![\w\\])[A-Za-z]:[\\/][^\s<>"'`()[\],;\u0000]*/g,
   },
   {kind: 'email', pattern: /[\w.%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g},
+  // A JSON Web Token: base64url segments, the first an encoded `{"`.
+  {kind: 'token', pattern: /\beyJ[\w-]{6,}\.[\w-]{6,}(?:\.[\w-]+)?/g},
+  {
+    kind: 'uuid',
+    pattern:
+      /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi,
+  },
+  // A base64 or base62 token: 20 or more characters mixing upper and lower
+  // case with at least two digits. A class or edge name rarely has two digits
+  // in it, and `$` or `.` ends the run, so a React key's suffix is not one.
+  {
+    kind: 'token',
+    pattern:
+      /(?<![\w+/=-])(?=[\w+/-]*\d[\w+/-]*\d)(?=[\w+/-]*[A-Z])(?=[\w+/-]*[a-z])[\w+/-]{20,}={0,2}(?![\w+/=-])/g,
+  },
   {kind: 'value', pattern: /\b[A-Za-z][A-Za-z0-9]*[_-]\d{4,}\w*/g},
   // Not the digits after a decimal point: `0.025000005960464478` is a
   // number's value, never an id. A run with a letter in it is never a
@@ -64,8 +82,30 @@ const RULES: ReadonlyArray<{kind: string; pattern: RegExp}> = [
     pattern:
       /(?<!\d\.)\b[0-9a-f]{16,}\b|\b(?!\d*e[+-]?\d{1,3}\b)(?=\d*[a-f])[0-9a-f]{16,}\b/gi,
   },
+  // A phone number as written: with a `+` country code (any grouping of 8
+  // or more digits), a `(area)` code, or `-` or `.` before its last group,
+  // a bare country code allowed (`1-650-555-1234`). Spaces alone do not make
+  // one: `128 256 1024` is a series of sizes.
+  {
+    kind: 'phone',
+    pattern:
+      /(?<![\w+(.-])(?:\+\d{1,3}[ .-]?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}|\+(?=(?:[ .()-]{0,2}\d){8})\d{1,3}(?:[ .-](?:\(\d{1,4}\)|\d{1,5})){2,5}|\(\d{3}\)[ .-]?\d{3}[ .-]\d{4}|(?:\d{1,3}[.-])?\d{3}([.-])\d{3}\1\d{4}|(?:\d{1,3} )?\d{3} \d{3}-\d{4})(?![\w-]|\.\d)/g,
+  },
   {kind: 'number', pattern: /(?<!\d\.)\b\d{9,}\b/g},
 ];
+
+/**
+ * Kinds replaced by their digit count, not a hash: a 9 to 12 digit value is
+ * recovered from its hash by trying every one. So is an identifier carrying
+ * such a run (`uid_100012345678`): its prefix is easily guessed.
+ */
+const COUNTED = new Set(['number', 'phone']);
+
+function placeholder(kind: string, match: string): string {
+  return COUNTED.has(kind) || (kind === 'value' && /\d{9}/.test(match))
+    ? `(${kind} ${match.replace(/\D/g, '').length} digits)`
+    : `(${kind} ${shortHash(match)})`;
+}
 
 // Control characters other than tab and newline.
 // eslint-disable-next-line no-control-regex
@@ -91,8 +131,8 @@ export function scrubNote(
   const replacements: string[] = [];
   let out = text.replace(CONTROL, '').replace(/\r\n?/g, '\n');
   for (const {kind, pattern} of RULES) {
-    out = out.replace(pattern, match => {
-      replacements.push(`(${kind} ${shortHash(match)})`);
+    out = out.replace(pattern, (match: string) => {
+      replacements.push(placeholder(kind, match));
       return `\u0000${replacements.length - 1}\u0000`;
     });
   }

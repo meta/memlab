@@ -39,7 +39,7 @@
     {
       "name": "long ids, hex tokens and id-carrying identifiers are hashed",
       "in": "chat 100012345678 under user_88123 with token 0123456789abcdef0123",
-      "out": "chat (number 8efac64590a1) under (value 40f143cdce01) with token (hex 1bd8fd472970)"
+      "out": "chat (number 12 digits) under (value 40f143cdce01) with token (hex 1bd8fd472970)"
     },
     {
       "name": "control characters are dropped and CRLF becomes LF",
@@ -69,7 +69,7 @@
     {
       "name": "a long decimal value stays; a long integer is still hashed",
       "in": "Class rows 0.025000005960464478 and 0.030000001192092896 came from number values; id 1234567890 did not.",
-      "out": "Class rows 0.025000005960464478 and 0.030000001192092896 came from number values; id (number c775e7b757ed) did not."
+      "out": "Class rows 0.025000005960464478 and 0.030000001192092896 came from number values; id (number 10 digits) did not."
     },
     {
       "name": "a hex run with a letter after a decimal point is still hashed",
@@ -90,6 +90,56 @@
       "name": "an exponent longer than three digits is not a float's: the run is hashed",
       "in": "Id 0.1e12345678901234567 and 2.5E1234567890123456789 hide a long run behind an exponent; 1.7976931348623157e+308 and 5e-324 stay.",
       "out": "Id 0.(hex 16d0d977d79b) and 2.(hex 3ae4dda2e618) hide a long run behind an exponent; 1.7976931348623157e+308 and 5e-324 stay."
+    },
+    {
+      "name": "a long digit run is replaced by its digit count, not a reversible hash",
+      "in": "phone 16505551234 seen, chat 100012345678",
+      "out": "phone (number 11 digits) seen, chat (number 12 digits)"
+    },
+    {
+      "name": "a formatted phone number is replaced by its digit count",
+      "in": "call +1 650-555-0134, (415) 555 0199 or 650.555.1234 later",
+      "out": "call (phone 11 digits), (phone 10 digits) or (phone 10 digits) later"
+    },
+    {
+      "name": "sizes, dates, versions and class names with digits stay",
+      "in": "sizes 128 256 1024 on 2026-12-04 in 1.824.0: WebGL2RenderingContext held 3 HTMLCanvasElement via __reactProps$k8b3xq2l9dn",
+      "out": "sizes 128 256 1024 on 2026-12-04 in 1.824.0: WebGL2RenderingContext held 3 HTMLCanvasElement via __reactProps$k8b3xq2l9dn"
+    },
+    {
+      "name": "a JSON Web Token, a mixed-case token and a UUID are hashed",
+      "in": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c, EAAGm0PX4ZCpsBAKZB2xQ and 9f1c2e7a-4b3d-4e8f-a1b2-c3d4e5f6a7b8 were in the store.",
+      "out": "Bearer (token 3908a0662c6e), (token 343204a5f733) and (uuid 1874f8309cf1) were in the store."
+    },
+    {
+      "name": "Windows, relative and scratch paths are hashed",
+      "in": "C:\\Users\\jdoe\\snaps\\s1.heapsnapshot, ./r522/snapshots/rung_03_c80.heapsnapshot and /scratch/jdoe/x.md were read",
+      "out": "(path 69b08958160c), (path 55cca6816219) and (path e11124b40f84) were read"
+    },
+    {
+      "name": "an identifier carrying a run of 9 or more digits is counted, not hashed",
+      "in": "ids phone_16505551234 and uid_100012345678 but user_88123 stays hashed",
+      "out": "ids (value 11 digits) and (value 12 digits) but (value 40f143cdce01) stays hashed"
+    },
+    {
+      "name": "a Windows path with forward slashes is hashed",
+      "in": "read D:/work/jdoe/s1.heapsnapshot today",
+      "out": "read (path 08c665dd539f) today"
+    },
+    {
+      "name": "an international phone number in any grouping is counted",
+      "in": "call +44 20 7946 0958, +33 1 23 45 67 89 or +91 98765 43210",
+      "out": "call (phone 12 digits), (phone 11 digits) or (phone 12 digits)"
+    },
+    {
+      "name": "a phone number with a bare country code or a space before its exchange is counted",
+      "in": "reach 1-650-555-1234, 1.650.555.1234 or 650 555-1234",
+      "out": "reach (phone 11 digits), (phone 11 digits) or (phone 10 digits)"
+    },
+    {
+      "name": "deltas, ratios and addresses stay",
+      "in": "grew +12345678 B, +1.5 2.3, +100 200, ratio 3:4, IP 10.0.0.1, +1,234,567",
+      "out": "grew +12345678 B, +1.5 2.3, +100 200, ratio 3:4, IP 10.0.0.1, +1,234,567"
     }
   ]
 }
