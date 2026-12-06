@@ -291,8 +291,53 @@ const SEARCH_CALLS = new Set([
   'split',
   'localeCompare',
   'countStrings',
+  'stringsWithPrefix',
   'RegExp',
 ]);
+
+const EQUALITY = new Set(['==', '===', '!=', '!==']);
+
+/** `ops`, one punctuator per character, read as an equality operator, or null. */
+function equalityOf(ops: Token[]): string | null {
+  const text = ops.map(t => t.text).join('');
+  return ops.every(t => t.kind === 'punct') && EQUALITY.has(text) ? text : null;
+}
+
+/**
+ * Whether the string literal `solid[at]` (code without comments and spaces)
+ * is compared with `==` / `===` / `!=` / `!==` to a `.value`, a string node's
+ * text: `s.value === 'x'` or `'x' === s.value`. A comparison with a name
+ * (`n.name === 'Foo'`) is left to `isCodeName`.
+ */
+function comparesValue(solid: Token[], at: number): boolean {
+  const opAt = (from: number): number => {
+    for (const n of [3, 2]) {
+      const ops = solid.slice(from, from + n);
+      if (ops.length === n && equalityOf(ops) != null) return n;
+    }
+    return 0;
+  };
+  for (const n of [3, 2]) {
+    if (
+      at - n >= 0 &&
+      opAt(at - n) === n &&
+      solid[at - n - 1]?.text === 'value' &&
+      solid[at - n - 2]?.text === '.'
+    ) {
+      return true;
+    }
+  }
+  const n = opAt(at + 1);
+  if (n === 0) return false;
+  let k = at + 1 + n;
+  while (
+    solid[k] != null &&
+    (solid[k].kind === 'word' || solid[k].text === '.' || solid[k].text === '?')
+  ) {
+    k++;
+  }
+  return solid[k - 1]?.text === 'value' && solid[k - 2]?.text === '.';
+}
 
 /**
  * Whether a string literal after these tokens is a search term: the first
@@ -325,15 +370,20 @@ const hashed = (t: Token): string =>
 export function scrubEvalCode(code: string): string {
   let out = '';
   const before: Token[] = [];
-  for (const t of tokenize(code)) {
+  const tokens = tokenize(code);
+  const solid = tokens.filter(t => t.kind !== 'comment' && t.kind !== 'space');
+  tokens.forEach(t => {
     if (t.kind === 'comment') {
       out += `/* (comment ${shortHash(t.text)}) */`;
     } else if (t.kind === 'regexp') {
       out += hashed(t);
     } else if (t.kind === 'string') {
-      const keep = isCodeName(t.text.slice(1, -1)) && !isSearchArgument(before);
+      const keep =
+        isCodeName(t.text.slice(1, -1)) &&
+        !isSearchArgument(before) &&
+        !comparesValue(solid, before.length);
       out += keep ? t.text : hashed(t);
-    } else if (t.kind === 'number' && /\d{9,}/.test(t.text)) {
+    } else if (t.kind === 'number' && /\d{9,}/.test(t.text.replace(/_/g, ''))) {
       // No hash: one over a 9 to 12 digit id is reversed by trying every
       // value, and `code_hash` already reads every number as 0.
       out += `(number ${t.text.length} chars)`;
@@ -341,7 +391,7 @@ export function scrubEvalCode(code: string): string {
       out += t.text;
     }
     if (t.kind !== 'comment' && t.kind !== 'space') before.push(t);
-  }
+  });
   return out;
 }
 

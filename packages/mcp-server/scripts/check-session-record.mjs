@@ -565,6 +565,27 @@ test('an optional search call hashes its search term', () => {
   assert.match(opt, /helpers\.byClass\?\.\('Foo'\)\]$/);
 });
 
+test('code_head hashes a string prefix search and a compared string value', () => {
+  const head = code => evalCodeFields(code).code_head;
+  const prefix = head(
+    "result = [helpers.stringsWithPrefix('Johnson'), helpers.findWithin(id, 'next')]",
+  );
+  assert.doesNotMatch(prefix, /Johnson/);
+  assert.match(prefix, /helpers\.findWithin\(id, 'next'\)\]$/);
+  const compared = head(
+    "result = [s.value === 'Johnson', s.value == `Johnson`, 'Johnson' !== t.value, n.name === 'FiberNode', e.type === 'property']",
+  );
+  assert.doesNotMatch(compared, /Johnson/);
+  assert.match(
+    compared,
+    /^result = \[s\.value === \(string [0-9a-f]{12}\), s\.value == \(string [0-9a-f]{12}\), \(string [0-9a-f]{12}\) !== t\.value, n\.name === 'FiberNode', e\.type === 'property'\]$/,
+  );
+  assert.equal(
+    head('const phone = 1_650_555_1234; x = 1_000;'),
+    'const phone = (number 14 chars); x = 1_000;',
+  );
+});
+
 test('normalizeEvalCode reads regular expression literals whole', () => {
   const hash = code => evalCodeFields(code).code_hash;
   assert.notEqual(
