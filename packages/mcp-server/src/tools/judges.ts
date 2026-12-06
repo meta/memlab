@@ -95,8 +95,9 @@ export function registerJudges(server: McpServer): void {
         .int()
         .min(1)
         .optional()
-        .default(20000000)
-        .describe('Per-rung node-visit budget for full-heap walks.'),
+        .describe(
+          'Per-rung node-visit budget for full-heap walks. Defaults to a budget scaled from each rung (6 full passes, floored at 20,000,000), as in `memlab_eval_across`.',
+        ),
       max_file_size_mb: z
         .number()
         .optional()

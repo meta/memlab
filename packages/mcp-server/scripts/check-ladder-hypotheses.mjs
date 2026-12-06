@@ -263,3 +263,49 @@ test('an UNRESOLVABLE `code` metric does not overturn a `metrics` hypothesis of 
     /\*\*1 PASS \/ 0 FAIL \/ 0 INCONCLUSIVE\*\* of 1 hypothesis\(es\)/,
   );
 });
+
+test('rung tools default max_nodes to the graph-scaled budget, as eval_across does', async () => {
+  const tools = [
+    ['tools/eval-across.js', 'registerEvalAcross'],
+    ['tools/ladder-probe.js', 'registerLadderProbe'],
+    ['tools/replicate.js', 'registerReplicate'],
+    ['tools/ab-compare.js', 'registerAbCompare'],
+    ['tools/judges.js', 'registerJudges'],
+    ['tools/calibrate-judges.js', 'registerCalibrateJudges'],
+    ['tools/switch-matrix.js', 'registerSwitchMatrix'],
+  ];
+  for (const [file, fn] of tools) {
+    const shapes = [];
+    (await load(file))[fn]({
+      tool: (...a) =>
+        shapes.push(
+          a.find((x, i) => i > 0 && x != null && typeof x === 'object'),
+        ),
+    });
+    for (const shape of shapes) {
+      assert.equal(shape.max_nodes.parse(undefined), undefined, fn);
+    }
+  }
+});
+
+test('when no metric has two usable rungs, the error carries each rung error', async () => {
+  const {shape, handler} = ladderProbe();
+  globalThis.__hypoItems = [];
+  const paths = [0, 1].map(i => {
+    for (let k = 0; k < 50; k++) globalThis.__hypoItems.push(new HypoItem(k));
+    return v8.writeHeapSnapshot(
+      path.join(tmp, `unusable_0${i}_c${i * 10}.heapsnapshot`),
+    );
+  });
+  const res = await handler(
+    z.object(shape).parse({
+      paths,
+      code: "result = helpers.byClass('HypoItem', {type: 'object'}).length > 75 ? missingOnLaterRung.x : 1",
+    }),
+    {},
+  );
+  const text = res.content.map(c => c.text).join('\n');
+  assert.ok(res.isError, text);
+  assert.match(text, /No metric produced two usable rungs/);
+  assert.match(text, /unusable_01_c10[^\n]*missingOnLaterRung/);
+});

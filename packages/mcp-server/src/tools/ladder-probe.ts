@@ -26,7 +26,7 @@ import {
   pathsHeader,
   toolResult,
 } from '../utils.js';
-import {runEval, storedFnSources} from './eval.js';
+import {runEval, scaledWalkBudget, storedFnSources} from './eval.js';
 import {snapshotExists} from '../snapshot-index.js';
 import {resolveLadderPaths} from './ladder.js';
 import fs from 'fs';
@@ -569,12 +569,13 @@ export async function probeRung(
   localPath: string,
   metrics: Array<{name: string; code: string}>,
   timeoutMs: number,
-  maxNodes: number,
+  maxNodes: number | undefined,
   prelude?: string,
 ): Promise<Map<string, ProbeOutcome>> {
   const out = new Map<string, ProbeOutcome>();
   try {
     await withSnapshotAt(localPath, async () => {
+      const budget = maxNodes ?? scaledWalkBudget();
       for (const metric of metrics) {
         try {
           let stopped: 'timeout' | 'max_nodes' | null = null;
@@ -583,7 +584,7 @@ export async function probeRung(
             code: metric.code,
             prelude,
             timeout_ms: timeoutMs,
-            max_nodes: maxNodes,
+            max_nodes: budget,
             onResult: (_, why) => {
               stopped = why;
             },
@@ -598,7 +599,7 @@ export async function probeRung(
                   error:
                     (stopped === 'timeout'
                       ? `probe timed out after ${timeoutMs}ms`
-                      : `probe walk stopped at max_nodes (${maxNodes})`) +
+                      : `probe walk stopped at max_nodes (${budget})`) +
                     `, so its value${value == null ? '' : ` ${value}`} is a partial floor, not a reading; raise ${stopped === 'timeout' ? 'timeout_ms' : 'max_nodes'} or narrow the probe`,
                 }
               : value == null
@@ -820,7 +821,7 @@ async function evalOnRung(
   localPath: string,
   code: string,
   timeoutMs: number,
-  maxNodes: number,
+  maxNodes: number | undefined,
 ): Promise<string> {
   let text = '';
   await withSnapshotAt(localPath, async () => {
@@ -1018,8 +1019,9 @@ export function registerLadderProbe(server: McpServer): void {
         .int()
         .min(1)
         .optional()
-        .default(20000000)
-        .describe('Per-rung node-visit budget for full-heap walks.'),
+        .describe(
+          'Per-rung node-visit budget for full-heap walks. Defaults to a budget scaled from each rung (6 full passes, floored at 20,000,000), as in `memlab_eval_across`.',
+        ),
       max_file_size_mb: z
         .number()
         .optional()
@@ -1979,7 +1981,7 @@ export function registerLadderProbe(server: McpServer): void {
         if (!anyUsable) {
           return errorResult(
             new Error(
-              `No metric produced two usable rungs, so nothing can be fitted. See the per-metric errors above; the probe must assign a NUMBER to \`result\`.`,
+              `No metric produced two usable rungs, so nothing can be fitted; the probe must assign a NUMBER to \`result\`. Each metric's rungs:\n\n${lines.join('\n').trim()}`,
             ),
           );
         }

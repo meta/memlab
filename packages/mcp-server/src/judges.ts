@@ -323,7 +323,7 @@ export async function measureJudges(
   ladder: string[],
   settlePath: string | null,
   timeoutMs: number,
-  maxNodes: number,
+  maxNodes: number | undefined,
   beforeRung?: () => void,
 ): Promise<JudgeMeasurement> {
   const metrics = spec.invariants.flatMap(inv => [
@@ -428,7 +428,7 @@ export async function measureRound(
   runDir: string,
   opts: {
     timeoutMs?: number;
-    maxNodes: number;
+    maxNodes?: number;
     maxFileSizeMB?: number;
     /**
      * Only these rung positions, e.g. one isolate segment. The settle rung is
