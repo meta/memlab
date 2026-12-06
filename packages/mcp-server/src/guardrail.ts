@@ -679,18 +679,24 @@ export function installAnalysisGuardrail(server: McpServer): void {
             ref != null ? snapshotRefConflict(params as object) : null;
           if (conflict != null) return errorResult(new Error(conflict));
           // The same output shaping for a foreground call and a promoted job.
+          // A job's result is not shown until `memlab_job_status` returns it,
+          // and that reply is trimmed then: trimmed here too, a note would be
+          // marked as shown and dropped from the only reply that carries it.
           const finish = (
             result: unknown,
             rungs: {parsed: number; cached: number},
             evicted: Evicted,
             reparsed?: {count: number; ms: number},
+            shownNow = true,
           ): unknown =>
             wantsJson(name, params)
               ? jsonOutput(name, params, result)
               : withFeedbackPointer(
                   name,
                   withRungLine(
-                    trimStandingNotes(terseOutput(name, result)),
+                    shownNow
+                      ? trimStandingNotes(terseOutput(name, result))
+                      : terseOutput(name, result),
                     rungs.parsed,
                     rungs.cached,
                     evicted,
@@ -725,7 +731,7 @@ export function installAnalysisGuardrail(server: McpServer): void {
                       ),
                     ),
                   );
-                return finish(result, stats, evicted, reparsed);
+                return finish(result, stats, evicted, reparsed, false);
               },
               key,
               {predictedMs: est.ms},

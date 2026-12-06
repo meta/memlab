@@ -10,7 +10,8 @@
 
 /**
  * Unit tests for auto-job promotion (auto-job.ts): a ladder call whose rungs
- * left to parse predict more than the foreground budget becomes a job.
+ * left to parse predict more than the foreground budget becomes a job; its
+ * result (guardrail.ts) reaches `memlab_job_status` with its notes intact.
  *
  *   npm run build-pkg && npm run test-units
  *
@@ -206,4 +207,56 @@ test('cached rungs a whole-heap scan reads are priced by node count', () => {
     process.env.MEMLAB_AUTO_JOB_MS = '150';
     hs.clearAllSnapshots();
   }
+});
+
+/** A server with the guardrail and the job tools, and a way to call a tool. */
+async function guardedServer() {
+  const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
+  const {installAnalysisGuardrail} = await load('guardrail.js');
+  const {registerJobs} = await load('tools/jobs.js');
+  const handlers = new Map();
+  const server = {
+    server: {setRequestHandler: () => {}},
+    tool: (...a) => {
+      handlers.set(a[0], a.at(-1));
+      return {enabled: true, enable() {}, disable() {}};
+    },
+  };
+  installAnalysisGuardrail(server);
+  registerJobs(server);
+  const call = async (name, args) => {
+    const r = await handlers.get(name)(args, {});
+    return r.content.map(c => c.text).join('\n');
+  };
+  const collect = async started => {
+    const id = /job `([0-9a-f]+)`/.exec(started)?.[1];
+    assert.ok(id != null, started);
+    return call('memlab_job_status', {job_id: id, wait_s: 10});
+  };
+  return {server, call, collect};
+}
+
+test('a job result keeps its explanatory notes until memlab_job_status shows them', async () => {
+  const {z} = await import('zod');
+  const {toolResult} = await import(
+    pathToFileURL(path.join(dist, 'utils.js')).href
+  );
+  const {server, call, collect} = await guardedServer();
+  const note =
+    '_' +
+    'This job-only note explains how to read the table above, and it is long enough to count as a standing note. '.repeat(
+      2,
+    ) +
+    '_';
+  server.tool(
+    'memlab_ladder_probe',
+    'fake',
+    {paths: z.array(z.string()).optional()},
+    async () => toolResult(`Result row\n\n${note}\n\nend`, null),
+  );
+  const text = await collect(
+    await call('memlab_ladder_probe', {background: true}),
+  );
+  assert.ok(text.includes(note), text);
+  assert.doesNotMatch(text, /already shown in this session were omitted/);
 });
