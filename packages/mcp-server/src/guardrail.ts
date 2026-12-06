@@ -64,6 +64,7 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {
   beginAnalysisBudget,
   endAnalysisBudget,
+  runWithOwnBudget,
   getAnalysisTimeoutMs,
   activeElapsedMs,
   activeTimeoutMs_,
@@ -647,7 +648,9 @@ export function installAnalysisGuardrail(server: McpServer): void {
         toolArgs.splice(lastIdx, 0, toolAnnotations(name, params));
       }
       const handlerIdx = toolArgs.length - 1;
-      const guarded = async (...hArgs: unknown[]): Promise<unknown> => {
+      const guarded = (...hArgs: unknown[]): Promise<unknown> =>
+        runWithOwnBudget(() => guardedCall(...hArgs));
+      const guardedCall = async (...hArgs: unknown[]): Promise<unknown> => {
         // The SDK calls handler(args, extra) for schema tools, handler(extra)
         // otherwise. Read an optional per-call timeout_ms off the params.
         const params = hArgs[0];

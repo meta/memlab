@@ -26,6 +26,7 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import crypto from 'crypto';
 import fs from 'fs';
 import {z} from 'zod';
+import {runWithOwnBudget} from '../analysis-budget.js';
 import {runWithProgress, type ProgressReporter} from '../progress.js';
 import {getRegisteredTool, listToolNames} from '../tool-registry.js';
 import {errorResult, markdownTable, toolResult} from '../utils.js';
@@ -344,10 +345,14 @@ export function startJob(
   abandon.unref();
   // Started on a later turn of the event loop, so the "started" reply is
   // written before a synchronous handler blocks the loop.
-  void runWithProgress(reporter, async () => {
-    await new Promise(resolve => setImmediate(resolve));
-    return run(extra);
-  })
+  // Its own scan budget, disarmed: the call that started the job disarms its
+  // budget as it returns, and a later call arms one for itself only.
+  void runWithOwnBudget(() =>
+    runWithProgress(reporter, async () => {
+      await new Promise(resolve => setImmediate(resolve));
+      return run(extra);
+    }),
+  )
     // finishedAt is set WITH the status, so no poll sees a finished job
     // whose elapsed time is still running.
     // An abandoned job stays abandoned: it may already have been evicted.

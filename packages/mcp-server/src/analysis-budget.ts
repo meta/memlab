@@ -15,14 +15,20 @@
  * full-heap loop mid-iteration — the guardrail has to be COOPERATIVE: hot loops
  * call `tick()` (cheap, clock checked only every few thousand iterations) and a
  * {@link ScanTimeoutError} is thrown once the budget is exceeded. The per-call
- * wrapper (see guardrail.ts) arms a process-global "active" budget around every
- * tool invocation, and the shared `snapshot.nodes`/`edges.forEach` funnels feed
- * it via {@link tickAnalysis}, so any tool that does a full-heap scan is bounded
+ * wrapper (see guardrail.ts) arms an "active" budget around every tool
+ * invocation, and the shared `snapshot.nodes`/`edges.forEach` funnels feed it
+ * via {@link tickAnalysis}, so any tool that does a full-heap scan is bounded
  * without per-tool wiring.
  *
- * This module imports nothing so it can be shared by utils, heap-state and the
- * guardrail wrapper without creating an import cycle.
+ * The active budget belongs to the call's async context
+ * ({@link runWithOwnBudget}), not to the process: a background job and the
+ * `memlab_job_status` long-poll waiting on it each see only their own.
+ *
+ * This module imports nothing of the server's, so it can be shared by utils,
+ * heap-state and the guardrail wrapper without creating an import cycle.
  */
+
+import {AsyncLocalStorage} from 'async_hooks';
 
 /**
  * Thrown by a budget when a heap walk exceeds its wall-clock limit. Callers
@@ -60,16 +66,42 @@ export function makeScanBudget(
 }
 
 // ---------------------------------------------------------------------------
-// Process-global "active" budget for the current tool call.
+// The "active" budget of the current tool call.
 // ---------------------------------------------------------------------------
 
 const DEFAULT_ANALYSIS_TIMEOUT_MS = 90_000;
 
-let activeBudget: {tick: () => void} | null = null;
-let activeStart = 0;
-let activeTimeoutMs = 0;
-// The budget came from the default, so a walked snapshot may widen it.
-let activeIsDefault = false;
+interface ActiveBudget {
+  budget: {tick: () => void} | null;
+  start: number;
+  timeoutMs: number;
+  /** The budget came from the default, so a walked snapshot may widen it. */
+  isDefault: boolean;
+}
+
+const disarmed = (): ActiveBudget => ({
+  budget: null,
+  start: 0,
+  timeoutMs: 0,
+  isDefault: false,
+});
+
+const perCall = new AsyncLocalStorage<ActiveBudget>();
+// Code running outside any call (a direct caller, a test) shares this one.
+const outsideCalls = disarmed();
+
+function active(): ActiveBudget {
+  return perCall.getStore() ?? outsideCalls;
+}
+
+/**
+ * Run `fn` with a budget of its own, disarmed until `fn` arms it: one per tool
+ * call and one per background job. Arming, widening or disarming inside `fn`
+ * never reaches a call running beside it.
+ */
+export function runWithOwnBudget<T>(fn: () => T): T {
+  return perCall.run(disarmed(), fn);
+}
 
 /** Default budget per node of the active snapshot: 90 s covers ~10M nodes. */
 const DEFAULT_TIMEOUT_MS_PER_NODE = 0.009;
@@ -106,10 +138,11 @@ export function beginAnalysisBudget(
   timeoutMs: number,
   isDefault = false,
 ): void {
-  activeStart = Date.now();
-  activeTimeoutMs = timeoutMs;
-  activeBudget = timeoutMs > 0 ? makeScanBudget(timeoutMs) : null;
-  activeIsDefault = isDefault && timeoutMs > 0;
+  const a = active();
+  a.start = Date.now();
+  a.timeoutMs = timeoutMs;
+  a.budget = timeoutMs > 0 ? makeScanBudget(timeoutMs) : null;
+  a.isDefault = isDefault && timeoutMs > 0;
 }
 
 /**
@@ -120,18 +153,20 @@ export function beginAnalysisBudget(
  * is never changed. The clock keeps running from the start of the call.
  */
 export function scaleBudgetToHeap(nodeCount: number): void {
-  if (!activeIsDefault) return;
+  const a = active();
+  if (!a.isDefault) return;
   const want = getAnalysisTimeoutMs(undefined, nodeCount);
-  if (want <= activeTimeoutMs) return;
-  activeTimeoutMs = want;
-  activeBudget = makeScanBudget(want, activeStart);
+  if (want <= a.timeoutMs) return;
+  a.timeoutMs = want;
+  a.budget = makeScanBudget(want, a.start);
 }
 
 /** Disarm the global budget at the end of a tool call. */
 export function endAnalysisBudget(): void {
-  activeBudget = null;
-  activeTimeoutMs = 0;
-  activeIsDefault = false;
+  const a = active();
+  a.budget = null;
+  a.timeoutMs = 0;
+  a.isDefault = false;
 }
 
 /**
@@ -142,7 +177,7 @@ export function endAnalysisBudget(): void {
  * use {@link checkAnalysisDeadline} instead.
  */
 export function tickAnalysis(): void {
-  activeBudget?.tick();
+  active().budget?.tick();
 }
 
 /**
@@ -151,19 +186,21 @@ export function tickAnalysis(): void {
  * {@link tickAnalysis} would not check often enough to be effective.
  */
 export function checkAnalysisDeadline(): void {
-  if (activeTimeoutMs > 0 && Date.now() - activeStart > activeTimeoutMs) {
-    throw new ScanTimeoutError(-1, activeTimeoutMs);
+  const a = active();
+  if (a.timeoutMs > 0 && Date.now() - a.start > a.timeoutMs) {
+    throw new ScanTimeoutError(-1, a.timeoutMs);
   }
 }
 
 /** Wall-clock ms elapsed in the current tool call (0 if none armed). */
 export function activeElapsedMs(): number {
-  return activeStart ? Date.now() - activeStart : 0;
+  const a = active();
+  return a.start ? Date.now() - a.start : 0;
 }
 
 /** The timeout the active budget was armed with (0 if disabled/none). */
 export function activeTimeoutMs_(): number {
-  return activeTimeoutMs;
+  return active().timeoutMs;
 }
 
 /**
