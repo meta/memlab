@@ -1538,7 +1538,8 @@ export function registerLoadSnapshot(server: McpServer): void {
           // A background job is parsing this file: reuse its graph, pinned
           // so the job does not drop its copy before the switch below.
           waitedFor =
-            (await residentAfterParse(resolved, {pin: true}))?.handle ?? null;
+            (await residentAfterParse(resolved, {pin: true, full: !light}))
+              ?.handle ?? null;
         }
         if (!force_reload) {
           const resident = findResidentByPath(resolved, {full: !light});

@@ -735,6 +735,40 @@ test('memlab_load_snapshot marks its parse in flight, so a ladder read of the fi
   assert.equal(hs.isParseInFlight(r1), false);
 });
 
+test("a full load waiting on a ladder read's parse pins and reuses that full copy, not a LIGHT resident", async () => {
+  hs.clearAllSnapshots();
+  let shape;
+  let handler;
+  registerLoadSnapshot({
+    tool: (...a) => {
+      shape = a[2];
+      handler = a.at(-1);
+    },
+  });
+  await withEnv({MEMLAB_SESSION_RUNGS: '0'}, async () => {
+    const ladder = fs.mkdtempSync(path.join(dir, 'light-wait-'));
+    const r1 = v8.writeHeapSnapshot(
+      path.join(ladder, 'rung_01_c35.heapsnapshot'),
+    );
+    const light = hs.setSnapshot({}, r1, {
+      ...meta('rung_01_c35.heapsnapshot'),
+      light: true,
+    }).handle;
+    const read = withSnapshotAt(r1, snap => snap);
+    for (let i = 0; i < 2000 && !hs.isParseInFlight(r1); i++) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.equal(hs.isParseInFlight(r1), true);
+    const load = handler(z.object(shape).parse({file_path: r1}), {});
+    const full = await read;
+    const loaded = await load;
+    assert.ok(!loaded.isError, JSON.stringify(loaded.content));
+    assert.match(loaded.content[0].text, /cache: \*\*hit\*\*/);
+    assert.equal(hs.getSnapshotByHandle(hs.getSessionHandle()), full);
+    assert.equal(hs.getMetadataByHandle(light), null);
+  });
+});
+
 test('a second resident of the same file does not make `first` / `last` ambiguous', () => {
   hs.clearAllSnapshots();
   const ladder = fs.mkdtempSync(path.join(dir, 'dup-'));
