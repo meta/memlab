@@ -7,7 +7,6 @@
  * @format
  * @oncall memory_lab
  */
-/// usr/bin/env node
 
 /**
  * Non-MCP command line for the memlab MCP server.

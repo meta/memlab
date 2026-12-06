@@ -82,6 +82,34 @@ function roundScript() {
   return steps;
 }
 
+test('every package bin runs as an executable, as npm links it', () => {
+  const pkgDir = path.join(here, '..');
+  const pkg = JSON.parse(
+    fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8'),
+  );
+  for (const [name, rel] of Object.entries(pkg.bin)) {
+    const first = fs
+      .readFileSync(path.join(pkgDir, rel), 'utf8')
+      .split('\n')[0];
+    assert.equal(first, '#!/usr/bin/env node', `${name} (${rel}) line 1`);
+  }
+  assert.equal(fs.readFileSync(cli, 'utf8').split('\n')[0], '/**');
+  const link = path.join(tmp(), 'memlab-cli');
+  fs.symlinkSync(path.join(pkgDir, pkg.bin['memlab-cli']), link);
+  const res = spawnSync(link, ['--help'], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PATH: [path.dirname(process.execPath), process.env.PATH].join(
+        path.delimiter,
+      ),
+    },
+  });
+  assert.equal(res.error, undefined, String(res.error));
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /^Usage: memlab-cli/);
+});
+
 test('script --record writes the records and leaves output and exit status alone', () => {
   const steps = roundScript();
   const file = path.join(tmp(), 'records.jsonl');
