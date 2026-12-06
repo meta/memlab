@@ -31,9 +31,8 @@ if (!fs.existsSync(built)) {
   );
   process.exit(1);
 }
-const {computeResidual, edgeSpecSplits, mergeNumberRows} = await import(
-  pathToFileURL(built).href
-);
+const {computeResidual, edgeSpecSplits, freedUnder, mergeNumberRows} =
+  await import(pathToFileURL(built).href);
 
 /**
  * A fake snapshot. `spec` is [{id, name, type?, self}] and edges are
@@ -200,4 +199,77 @@ test('heap-number holders of one record type fold into one row', () => {
   assert.deepEqual(rows[0].props, ['sortIndex', 'expirationTime']);
   assert.equal(rows[0].bytes, 150432);
   assert.equal(rows[1].prop, 'startTime');
+});
+
+test('freed bytes climb to their live dominator with no per-node map', () => {
+  // Root (live) -> a chain of 2000 freed nodes, each dominated by the last.
+  const n = 2001;
+  const nodeAt = i =>
+    i < 0 || i >= n
+      ? null
+      : {
+          nodeIndex: i,
+          self_size: i === 0 ? 0 : 4,
+          get dominatorNode() {
+            return nodeAt(i === 0 ? 0 : i - 1);
+          },
+        };
+  const snap = {nodes: {length: n, get: nodeAt}};
+  const after = new Uint8Array(n);
+  after[0] = 1;
+  const freed = Array.from({length: n - 1}, (_, i) => n - 1 - i);
+  const RealMap = globalThis.Map;
+  globalThis.Map = class extends RealMap {
+    set(k, v) {
+      if (this.size >= 100 && !this.has(k)) {
+        throw new RangeError('Map maximum size exceeded');
+      }
+      return super.set(k, v);
+    }
+  };
+  let sub;
+  try {
+    sub = freedUnder(snap, {after, freed});
+  } finally {
+    globalThis.Map = RealMap;
+  }
+  assert.equal(sub[0], 4 * (n - 1));
+  assert.equal(sub.filter(b => b > 0).length, 1);
+});
+
+test('freed bytes climb with no per-holder map when each freed node has its own live dominator', () => {
+  // Root 0 (live) -> live Y_1..Y_k -> each solely owns a freed X_i.
+  const k = 500;
+  const n = 1 + 2 * k;
+  const nodeAt = i =>
+    i < 0 || i >= n
+      ? null
+      : {
+          nodeIndex: i,
+          self_size: i > k ? 4 : 0,
+          get dominatorNode() {
+            return nodeAt(i === 0 ? 0 : i > k ? i - k : 0);
+          },
+        };
+  const snap = {nodes: {length: n, get: nodeAt}};
+  const after = new Uint8Array(n);
+  for (let i = 0; i <= k; i++) after[i] = 1;
+  const freed = Array.from({length: k}, (_, i) => k + 1 + i);
+  const RealMap = globalThis.Map;
+  globalThis.Map = class extends RealMap {
+    set(key, v) {
+      if (this.size >= 100 && !this.has(key)) {
+        throw new RangeError('Map maximum size exceeded');
+      }
+      return super.set(key, v);
+    }
+  };
+  let sub;
+  try {
+    sub = freedUnder(snap, {after, freed});
+  } finally {
+    globalThis.Map = RealMap;
+  }
+  assert.equal(sub[0], 4 * k);
+  for (let i = 1; i <= k; i++) assert.equal(sub[i], 4);
 });

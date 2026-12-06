@@ -235,34 +235,45 @@ export function computeResidual(
 }
 
 /**
- * Freed bytes under each surviving dominator. A survivor's dominator survives
- * too (every root path runs through it), so each freed node climbs to its
- * nearest live dominator (memoized), and each of those climbs to the root.
+ * Freed bytes under each surviving dominator, per node index. A survivor's
+ * dominator survives too (every root path runs through it), so each freed node
+ * climbs to its nearest live dominator (memoized), and each of those climbs to
+ * the root. Typed arrays, not maps: a broad cut can free most of the heap, and
+ * each freed node can have its own live dominator.
  */
-function freedUnder(snapshot: IHeapSnapshot, res: ResidualResult) {
-  const memo = new Map<number, number>();
-  const atLive = new Map<number, number>();
+export function freedUnder(
+  snapshot: IHeapSnapshot,
+  res: Pick<ResidualResult, 'after' | 'freed'>,
+): Float64Array {
+  // Per node index: its nearest live dominator, -1 for none, -2 not yet known.
+  const memo = new Int32Array(snapshot.nodes.length).fill(-2);
+  const known = (i: number): number => (memo[i] === -2 ? -1 : memo[i]);
+  const atLive = new Float64Array(snapshot.nodes.length);
+  const holders: number[] = [];
   for (const idx of res.freed) {
     const chain: number[] = [];
     let cur = idx;
-    let live = memo.get(cur) ?? -1;
-    while (!memo.has(cur)) {
+    let live = known(cur);
+    while (memo[cur] === -2) {
       chain.push(cur);
       const d = snapshot.nodes.get(cur)?.dominatorNode;
       if (d == null || d.nodeIndex === cur) break;
       cur = d.nodeIndex;
-      live = res.after[cur] === 1 ? cur : (memo.get(cur) ?? -1);
+      live = res.after[cur] === 1 ? cur : known(cur);
       if (res.after[cur] === 1) break;
     }
-    for (const c of chain) memo.set(c, live);
+    for (const c of chain) memo[c] = live;
     const s = snapshot.nodes.get(idx)?.self_size ?? 0;
-    if (live >= 0) atLive.set(live, (atLive.get(live) ?? 0) + s);
+    if (live < 0 || s === 0) continue;
+    if (atLive[live] === 0) holders.push(live);
+    atLive[live] += s;
   }
-  const sub = new Map<number, number>();
-  for (const [b, bytes] of atLive) {
+  const sub = new Float64Array(snapshot.nodes.length);
+  for (const b of holders) {
+    const bytes = atLive[b];
     let node = snapshot.nodes.get(b);
     while (node != null) {
-      sub.set(node.nodeIndex, (sub.get(node.nodeIndex) ?? 0) + bytes);
+      sub[node.nodeIndex] += bytes;
       const d: IHeapNode | null = node.dominatorNode;
       node = d == null || d.nodeIndex === node.nodeIndex ? null : d;
     }
@@ -370,7 +381,7 @@ function census(snapshot: IHeapSnapshot, res: ResidualResult, limit: number) {
     if (res.after[idx] !== 1) return;
     leftBytes += node.self_size;
     if (isNodeWorthInspecting(node)) {
-      top.push({node, left: node.retainedSize - (sub.get(idx) ?? 0)});
+      top.push({node, left: node.retainedSize - sub[idx]});
     }
     if (node.type === 'array' && node.self_size > BIG_ARRAY) arrays.push(node);
     if (node.type === 'number') {
