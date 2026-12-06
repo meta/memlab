@@ -31,6 +31,7 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import fs from 'fs';
 import {z} from 'zod';
 import {GATE_RULE, type GateResult} from '../leak-gate.js';
+import {splitClassKey} from './sequence-analysis.js';
 import {lastDeltaCell, shapeCell} from '../ladder-shape.js';
 import {structuredResult} from '../structured.js';
 import {
@@ -433,17 +434,25 @@ export async function evidenceGate(p: GateParams): Promise<{
 
 /**
  * The overall verdict of the rows a key matched. One population: its gate.
- * Several: PASS when they are one name in one kind (a class split by node
- * type) and any of them passes, since every row is that class; otherwise the
- * key does not say which population is meant, and any pass makes it
- * `ambiguous`.
+ * Several: PASS when they are one class split by node type (every row a
+ * `class` row of one name) and any of them passes, since every row is that
+ * class; otherwise the key does not say which population is meant (two
+ * pending chains under one owner, one collection in two modules), and any
+ * pass makes it `ambiguous`.
  */
 export function gateOutcome(
-  rows: ReadonlyArray<{kind: string; gate: {pass: boolean}}>,
+  rows: ReadonlyArray<{
+    kind: string;
+    classKey: string | null;
+    gate: {pass: boolean};
+  }>,
   exact: boolean,
 ): {pass: boolean; ambiguous: boolean} {
   const passing = rows.filter(r => r.gate.pass).length;
-  const oneName = exact && new Set(rows.map(r => r.kind)).size === 1;
+  const oneName =
+    exact &&
+    rows.every(r => r.kind === 'class' && r.classKey != null) &&
+    new Set(rows.map(r => splitClassKey(r.classKey as string).name)).size === 1;
   const pass = passing > 0 && (rows.length === 1 || oneName);
   return {pass, ambiguous: !pass && passing > 0};
 }

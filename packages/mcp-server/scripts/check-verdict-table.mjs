@@ -384,7 +384,11 @@ test('a substring key that matches several populations is AMBIGUOUS, not a PASS'
   const {gateOutcome} = await import(
     pathToFileURL(path.join(dist, 'tools', 'validate-finding.js')).href
   );
-  const row = (kind, pass) => ({kind, gate: {pass}});
+  const row = (kind, pass, key = 'object::LeakItemFixture') => ({
+    kind,
+    classKey: kind === 'class' ? key : null,
+    gate: {pass},
+  });
   // One name in two kinds (a class and a collection) is ambiguous.
   assert.deepEqual(
     gateOutcome([row('class', false), row('collection', true)], true),
@@ -408,6 +412,35 @@ test('a substring key that matches several populations is AMBIGUOUS, not a PASS'
     pass: false,
     ambiguous: false,
   });
+  // One class split by node type is one population.
+  assert.deepEqual(
+    gateOutcome(
+      [row('class', true, 'object::Foo'), row('class', false, 'closure::Foo')],
+      true,
+    ),
+    {pass: true, ambiguous: false},
+  );
+  // Two pending chains one owner roots are two populations, though one kind.
+  assert.deepEqual(
+    gateOutcome(
+      [
+        row('pending', true, 'Owner ⟵ creatorA'),
+        row('pending', false, 'Owner ⟵ creatorB'),
+      ],
+      true,
+    ),
+    {pass: false, ambiguous: true},
+  );
+  assert.deepEqual(
+    gateOutcome(
+      [
+        row('collection', true, 'mod:Store.items'),
+        row('collection', false, 'other:Store.items'),
+      ],
+      true,
+    ),
+    {pass: false, ambiguous: true},
+  );
 });
 
 test('validate_finding gates a population that did not grow', async () => {
