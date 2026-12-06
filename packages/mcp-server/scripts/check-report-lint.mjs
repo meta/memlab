@@ -260,6 +260,26 @@ const lintOf = async (body, name) => {
   return {res, text: res.content.map(c => c.text).join('\n')};
 };
 
+test('a key that matches several populations is judged as the gate judges it', async () => {
+  const {res, text} = await lintOf(
+    [
+      '# Report',
+      '',
+      '- `Lint` is a production leak.',
+      '- `Lint` is not a leak.',
+    ].join('\n'),
+    'AMBIGUOUS.md',
+  );
+  const rows = res.structuredContent.rows;
+  assert.equal(rows.length, 2, text);
+  for (const r of rows) {
+    assert.equal(r.verdict, 'ambiguous', text);
+    assert.match(r.why.join(' '), /matches \d+ populations/, text);
+  }
+  assert.match(text, /\| AMBIGUOUS \|/, text);
+  assert.match(text, /2 ambiguous/, text);
+});
+
 test('a dotted population named without backticks is checked', async () => {
   assert.deepEqual(
     parseReportClaims(

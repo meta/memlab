@@ -29,6 +29,7 @@ import {
   type VerdictRow,
   type VerdictTableInput,
 } from './verdict-table.js';
+import {gateOutcome} from './validate-finding.js';
 
 export type ClaimClass =
   'leak' | 'unbounded' | 'dev-only' | 'bounded' | 'transient' | 'not-leak';
@@ -216,7 +217,7 @@ export function parseReportClaims(markdown: string): ReportClaim[] {
   return out;
 }
 
-export type LintVerdict = 'ok' | 'contradiction' | 'not-found';
+export type LintVerdict = 'ok' | 'contradiction' | 'ambiguous' | 'not-found';
 
 export interface LintRow {
   claim: ReportClaim;
@@ -294,6 +295,7 @@ export function contradictions(claims: ClaimClass[], r: VerdictRow): string[] {
 const VERDICT_CELL: Record<LintVerdict, string> = {
   ok: 'OK',
   contradiction: '**CONTRADICTION**',
+  ambiguous: 'AMBIGUOUS',
   'not-found': 'not on the ladder',
 };
 
@@ -340,31 +342,59 @@ export async function lintReport(p: ReportLintParams): Promise<{
     timeout_ms: p.timeout_ms,
     top: 20,
   };
-  const byKey = new Map<string, VerdictRow | null>();
+  // Every row a key matched, judged as memlab_validate_finding judges them.
+  const byKey = new Map<
+    string,
+    {row: VerdictRow; ambiguous: string | null} | null
+  >();
   let labels: string[] = [];
   let settleLabel: string | null = null;
   for (const key of new Set(claims.map(c => c.key))) {
     const t = await computeVerdictTable(input, {key});
     labels = t.labels;
     settleLabel = t.settleLabel;
-    byKey.set(key, t.rows[0] ?? null);
+    if (t.rows.length === 0) {
+      byKey.set(key, null);
+      continue;
+    }
+    const outcome = gateOutcome(t.rows, t.exactMatch === true);
+    const passing = t.rows.filter(r => r.gate.pass);
+    byKey.set(key, {
+      row: passing[0] ?? t.rows[0],
+      ambiguous: outcome.ambiguous
+        ? `the key matches ${formatNumber(t.rows.length)} populations and ${formatNumber(passing.length)} PASS, so it does not say which one is meant (memlab_validate_finding reads it AMBIGUOUS): name one as memlab_verdict_table prints its Key, or gate it with \`population: "<kind>:<key>"\``
+        : null,
+    });
   }
   // A bare name that is no population was prose, not a claim.
   const checked = claims.filter(c => !c.bare || byKey.get(c.key) != null);
   const rows = checked.map((claim): LintRow => {
-    const row = byKey.get(claim.key) ?? null;
-    if (row == null) {
+    const match = byKey.get(claim.key) ?? null;
+    if (match == null) {
       return {
         claim,
-        row,
+        row: null,
         verdict: 'not-found',
         why: [
           'no class, collection, detached, pending or listener population on this ladder has this name',
         ],
       };
     }
-    const why = contradictions(claim.claims, row);
-    return {claim, row, verdict: why.length > 0 ? 'contradiction' : 'ok', why};
+    if (match.ambiguous != null) {
+      return {
+        claim,
+        row: match.row,
+        verdict: 'ambiguous',
+        why: [match.ambiguous],
+      };
+    }
+    const why = contradictions(claim.claims, match.row);
+    return {
+      claim,
+      row: match.row,
+      verdict: why.length > 0 ? 'contradiction' : 'ok',
+      why,
+    };
   });
   const proseNames = [
     ...new Set(
@@ -407,7 +437,7 @@ export function unnamedClaimLines(
 export function registerReportLint(server: McpServer): void {
   server.tool(
     'memlab_report_lint',
-    'Check a written leak report (markdown) against its ladder before it is filed. Reads each claim — a population named in backticks (a class, a collection key such as `Logger.logs`, as memlab_verdict_table prints it), or a dotted name such as Logger.logs written without them when a verdict row has that name, with a classification on the same line or under a heading that names it: "production leak", "unbounded", "dev-only", "bounded" / "plateau" / "one-time", "transient", "not a leak" — recomputes that population with the leak gate on the ladder (`run_dir`, or `paths` / `handles` oldest first with the settle rung), and flags every contradiction: "claims unbounded, but the last-interval Δ is 0", "claims dev-only, but a production path survives the dev cut", "claims a production leak, but the leak gate FAILs <class>", "claims bounded, but the gate PASSes". Lines that state a classification but name no population are counted as not checked, and a report with no named claim says NOTHING WAS CHECKED. The last step of a ladder report: fix every CONTRADICTION row (or name the evidence that overturns the gate) before filing.',
+    'Check a written leak report (markdown) against its ladder before it is filed. Reads each claim — a population named in backticks (a class, a collection key such as `Logger.logs`, as memlab_verdict_table prints it), or a dotted name such as Logger.logs written without them when a verdict row has that name, with a classification on the same line or under a heading that names it: "production leak", "unbounded", "dev-only", "bounded" / "plateau" / "one-time", "transient", "not a leak" — recomputes that population with the leak gate on the ladder (`run_dir`, or `paths` / `handles` oldest first with the settle rung), and flags every contradiction: "claims unbounded, but the last-interval Δ is 0", "claims dev-only, but a production path survives the dev cut", "claims a production leak, but the leak gate FAILs <class>", "claims bounded, but the gate PASSes". A key that matches several populations with one of them passing is AMBIGUOUS, as in memlab_validate_finding, and is not checked against any one of them. Lines that state a classification but name no population are counted as not checked, and a report with no named claim says NOTHING WAS CHECKED. The last step of a ladder report: fix every CONTRADICTION row (or name the evidence that overturns the gate) before filing.',
     {
       path: z.string().describe('The markdown report to check.'),
       run_dir: z
@@ -483,8 +513,9 @@ export function registerReportLint(server: McpServer): void {
         }
         const bad = res.rows.filter(r => r.verdict === 'contradiction');
         const missing = res.rows.filter(r => r.verdict === 'not-found');
+        const ambiguous = res.rows.filter(r => r.verdict === 'ambiguous');
         const lines = [
-          `## Report lint: ${formatNumber(res.claims)} claim(s), ${formatNumber(bad.length)} contradiction(s)${missing.length > 0 ? `, ${formatNumber(missing.length)} not on the ladder` : ''}`,
+          `## Report lint: ${formatNumber(res.claims)} claim(s), ${formatNumber(bad.length)} contradiction(s)${ambiguous.length > 0 ? `, ${formatNumber(ambiguous.length)} ambiguous` : ''}${missing.length > 0 ? `, ${formatNumber(missing.length)} not on the ladder` : ''}`,
           '',
           `Ladder: ${res.labels.length} rungs (${res.labels[0] ?? '?'} → ${res.labels[res.labels.length - 1] ?? '?'})${res.settleLabel != null ? `, settle \`${res.settleLabel}\`` : ', no settle rung'}. Each claim is recomputed with the leak gate (memlab_validate_finding).`,
           '',
@@ -497,6 +528,12 @@ export function registerReportLint(server: McpServer): void {
             `**Fix before filing:** ${bad.map(r => `line ${r.claim.line} \`${clampLabel(r.claim.key, 60)}\``).join(', ')}. Change the claim to the gate's class, or name the evidence (tool call and reading) that overturns it; \`memlab_counterevidence\` gives the strongest reason against a leak claim.`,
           );
         }
+        if (ambiguous.length > 0) {
+          lines.push(
+            '',
+            `**Name one population:** ${ambiguous.map(r => `line ${r.claim.line} \`${clampLabel(r.claim.key, 60)}\``).join(', ')} match several populations, so the claim was not checked against any one of them.`,
+          );
+        }
         if (missing.length > 0) {
           lines.push(
             '',
@@ -506,6 +543,7 @@ export function registerReportLint(server: McpServer): void {
         return structuredResult(lines.join('\n'), {
           claims: res.claims,
           contradictions: bad.length,
+          ambiguous: ambiguous.length,
           unchecked_lines: unnamed,
           rows: res.rows.map(r => ({
             line: r.claim.line,
