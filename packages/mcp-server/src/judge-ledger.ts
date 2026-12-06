@@ -145,6 +145,49 @@ function reclaimStale(lock: string): boolean {
 }
 
 /**
+ * One attempt at `lock`: taken; `retry` after moving a dead holder's lock
+ * aside; or `busy` while a live holder has it.
+ */
+function tryLock(lock: string, token: string): 'taken' | 'retry' | 'busy' {
+  try {
+    fs.mkdirSync(lock);
+    try {
+      fs.writeFileSync(path.join(lock, 'owner'), token);
+    } catch (err) {
+      // Never leave an ownerless lock that everyone must wait out.
+      fs.rmSync(lock, {recursive: true, force: true});
+      throw err;
+    }
+    return 'taken';
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    let age = 0;
+    try {
+      age = Date.now() - fs.statSync(lock).mtimeMs;
+    } catch {
+      // Released between the mkdir and the stat: wait like any other miss
+      // rather than spin, in case it is being taken and dropped rapidly.
+      age = 0;
+    }
+    return age > LOCK_STALE_MS && reclaimStale(lock) ? 'retry' : 'busy';
+  }
+}
+
+function releaseLock(lock: string, token: string): void {
+  let mine = false;
+  try {
+    mine = fs.readFileSync(path.join(lock, 'owner'), 'utf8') === token;
+  } catch {
+    // gone, or someone else's half-made lock: not ours to remove
+  }
+  if (mine) fs.rmSync(lock, {recursive: true, force: true});
+}
+
+// Who holds a lock: the release removes it only if it is still ours, in case
+// a waiter reclaimed it as stale and another process took it since.
+const lockToken = (): string => `${process.pid}.${Date.now()}.${Math.random()}`;
+
+/**
  * Hold a cross-process lock around a ledger file's read-modify-write: two
  * servers (a session's and a CLI's) recording at once would otherwise each
  * write back the ledger they read, and the last rename would drop the other's
@@ -162,46 +205,47 @@ export async function withFileLock(
   const lock = `${file}.lock`;
   fs.mkdirSync(path.dirname(lock), {recursive: true});
   const deadline = Date.now() + LOCK_WAIT_MS;
-  // Who holds the lock: the release removes it only if it is still ours, in
-  // case a waiter reclaimed it as stale and another process took it since.
-  const token = `${process.pid}.${Date.now()}.${Math.random()}`;
+  const token = lockToken();
   for (;;) {
-    try {
-      fs.mkdirSync(lock);
-      try {
-        fs.writeFileSync(path.join(lock, 'owner'), token);
-      } catch (err) {
-        // Never leave an ownerless lock that everyone must wait out.
-        fs.rmSync(lock, {recursive: true, force: true});
-        throw err;
-      }
-      break;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-      let age = 0;
-      try {
-        age = Date.now() - fs.statSync(lock).mtimeMs;
-      } catch {
-        // Released between the mkdir and the stat: wait like any other miss
-        // rather than spin, in case it is being taken and dropped rapidly.
-        age = 0;
-      }
-      if (age > LOCK_STALE_MS && reclaimStale(lock)) continue;
-      if (Date.now() > deadline) return false;
-      await new Promise(r => setTimeout(r, 50));
-    }
+    const got = tryLock(lock, token);
+    if (got === 'taken') break;
+    if (got === 'retry') continue;
+    if (Date.now() > deadline) return false;
+    await new Promise(r => setTimeout(r, 50));
   }
   try {
     fn();
     return true;
   } finally {
-    let mine = false;
-    try {
-      mine = fs.readFileSync(path.join(lock, 'owner'), 'utf8') === token;
-    } catch {
-      // gone, or someone else's half-made lock: not ours to remove
-    }
-    if (mine) fs.rmSync(lock, {recursive: true, force: true});
+    releaseLock(lock, token);
+  }
+}
+
+const LOCK_SYNC_WAIT_MS = 2000;
+const syncSleep = new Int32Array(new SharedArrayBuffer(4));
+
+/**
+ * `withFileLock` for a caller that cannot await, such as an eval helper
+ * running inside a synchronous script. It blocks while it waits, so it waits
+ * for at most LOCK_SYNC_WAIT_MS.
+ */
+export function withFileLockSync(file: string, fn: () => void): boolean {
+  const lock = `${file}.lock`;
+  fs.mkdirSync(path.dirname(lock), {recursive: true});
+  const deadline = Date.now() + LOCK_SYNC_WAIT_MS;
+  const token = lockToken();
+  for (;;) {
+    const got = tryLock(lock, token);
+    if (got === 'taken') break;
+    if (got === 'retry') continue;
+    if (Date.now() > deadline) return false;
+    Atomics.wait(syncSleep, 0, 0, 50);
+  }
+  try {
+    fn();
+    return true;
+  } finally {
+    releaseLock(lock, token);
   }
 }
 

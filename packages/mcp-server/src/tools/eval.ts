@@ -93,6 +93,7 @@ import {
   shouldEmitNote,
 } from '../heap-state.js';
 import {dropPopulationAcross, idsOfValue} from '../result-handles.js';
+import {withFileLockSync} from '../judge-ledger.js';
 import {beginAnalysisBudget, scriptTimeoutOption} from '../analysis-budget.js';
 import {
   edgeLoopCostHints,
@@ -3200,22 +3201,68 @@ export function storedFnSources(code: string): string {
   return out.join('\n');
 }
 
-function readEvalStore(): Record<string, unknown> {
+function parseEvalStore(text: string): Record<string, unknown> | null {
   try {
-    const parsed = JSON.parse(fs.readFileSync(evalStorePath(), 'utf8'));
-    if (parsed != null && typeof parsed === 'object') {
+    const parsed: unknown = JSON.parse(text);
+    if (
+      parsed != null &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed)
+    ) {
       return parsed as Record<string, unknown>;
     }
   } catch {
-    // A missing or corrupt store must not fail the eval that is writing to it.
+    // Not JSON: the caller decides what an unreadable store means.
   }
-  return {};
+  return null;
 }
 
-function writeEvalStore(store: Record<string, unknown>): void {
+function readEvalStore(): Record<string, unknown> {
+  try {
+    return parseEvalStore(fs.readFileSync(evalStorePath(), 'utf8')) ?? {};
+  } catch {
+    // A missing store must not fail the eval reading it.
+    return {};
+  }
+}
+
+/**
+ * Change the store under its cross-process lock, writing through a temp file
+ * and a rename, so neither a concurrent writer nor a reader mid-write loses
+ * keys. A store that does not parse is refused, never overwritten.
+ */
+function updateEvalStore(
+  change: (store: Record<string, unknown>) => void,
+): void {
   const file = evalStorePath();
-  fs.mkdirSync(path.dirname(file), {recursive: true});
-  fs.writeFileSync(file, JSON.stringify(store, null, 2));
+  const locked = withFileLockSync(file, () => {
+    let text: string | null = null;
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    const store = text == null ? {} : parseEvalStore(text);
+    if (store == null) {
+      throw new Error(
+        `${file} is not a JSON object, so nothing was stored and it was left as it is. Fix or remove it, then re-run.`,
+      );
+    }
+    change(store);
+    const tmp = `${file}.${process.pid}.tmp`;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(store, null, 2));
+      fs.renameSync(tmp, file);
+    } catch (err) {
+      fs.rmSync(tmp, {force: true});
+      throw err;
+    }
+  });
+  if (!locked) {
+    throw new Error(
+      `${file} is locked by another process, so nothing was stored. Re-run in a moment.`,
+    );
+  }
 }
 
 export async function runEval({
@@ -6862,7 +6909,9 @@ export async function runEval({
     // per-entry cost, a conclusion. Those are what a later session needs and
     // the only thing that can meaningfully outlive the heap they came from.
     const remember = <T>(name: string, value: T): T => {
-      writeEvalStore({...readEvalStore(), [name]: value});
+      updateEvalStore(store => {
+        store[name] = value;
+      });
       return value;
     };
     const recall = (name?: string): unknown => {
@@ -6893,7 +6942,9 @@ export async function runEval({
       // Compile NOW, so a syntax error is reported at definition time rather
       // than at the first use in some later probe.
       const compiled = compileFn(name, src);
-      writeEvalStore({...readEvalStore(), [FN_PREFIX + name]: src});
+      updateEvalStore(store => {
+        store[FN_PREFIX + name] = src;
+      });
       // REPLACE the cached implementation. `fn` returns the cache before
       // reading the store, so without this a redefinition inside one eval is
       // invisible to that eval and visible to the next —
@@ -6966,10 +7017,10 @@ export async function runEval({
         .filter(([k]) => k.startsWith(FN_PREFIX))
         .map(([k, v]) => ({name: k.slice(FN_PREFIX.length), src: String(v)}));
     const forgetFn = (name: string): boolean => {
-      const store = readEvalStore();
-      if (!(FN_PREFIX + name in store)) return false;
-      delete store[FN_PREFIX + name];
-      writeEvalStore(store);
+      if (!(FN_PREFIX + name in readEvalStore())) return false;
+      updateEvalStore(store => {
+        delete store[FN_PREFIX + name];
+      });
       fnCache.delete(name);
       return true;
     };

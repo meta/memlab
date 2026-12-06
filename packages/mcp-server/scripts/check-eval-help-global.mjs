@@ -10,7 +10,9 @@
 
 /**
  * Unit tests for `helpers.help(name?)` and `helpers.global(name?)`
- * (tools/eval.ts), on a heap snapshot of this process.
+ * (tools/eval.ts), on a heap snapshot of this process; and the store behind
+ * `helpers.remember` / `defineFn`, which is changed under a lock and never
+ * overwritten when it does not parse.
  *
  *   npm run build-pkg && node scripts/check-eval-help-global.mjs
  *
@@ -103,4 +105,51 @@ test('global: the global object and a page global, getProp and byEdgeName on it'
     help: 'helpers.global(name?) -> node ',
   });
   delete globalThis.memlabHelpGlobalFixture;
+});
+
+test('the remember store is never overwritten when unreadable, and waits for its lock', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'memlab-eval-store-'));
+  const file = v8.writeHeapSnapshot(path.join(dir, 's.heapsnapshot'));
+  const saved = process.env.MEMLAB_STATE_DIR;
+  process.env.MEMLAB_STATE_DIR = path.join(dir, 'state');
+  const store = path.join(dir, 'state', 'eval-store.json');
+  const remember = async code => {
+    const r = await withSnapshotAt(file, () => runEval({code}));
+    return {text: r.content.map(c => c.text).join('\n'), isError: r.isError};
+  };
+  try {
+    fs.mkdirSync(path.dirname(store), {recursive: true});
+    fs.writeFileSync(store, '{"kept": 1, "torn":');
+    const corrupt = await remember("helpers.remember('k', 2); result = 1;");
+    assert.equal(corrupt.isError, true, corrupt.text);
+    assert.match(corrupt.text, /eval-store\.json is not a JSON object/);
+    assert.equal(fs.readFileSync(store, 'utf8'), '{"kept": 1, "torn":');
+
+    fs.writeFileSync(store, '{"kept": 1}');
+    fs.mkdirSync(`${store}.lock`);
+    const busy = await remember("helpers.remember('k', 2); result = 1;");
+    assert.equal(busy.isError, true, busy.text);
+    assert.match(busy.text, /locked by another process/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(store, 'utf8')), {kept: 1});
+
+    const old = new Date(Date.now() - 120_000);
+    fs.utimesSync(`${store}.lock`, old, old);
+    const ok = await remember(
+      "helpers.remember('k', 2); helpers.defineFn('twice', 'x => 2 * x'); result = helpers.fn('twice')(2);",
+    );
+    assert.notEqual(ok.isError, true, ok.text);
+    assert.deepEqual(JSON.parse(fs.readFileSync(store, 'utf8')), {
+      kept: 1,
+      k: 2,
+      '__fn:twice': 'x => 2 * x',
+    });
+    assert.equal(fs.existsSync(`${store}.lock`), false);
+    assert.deepEqual(
+      fs.readdirSync(path.dirname(store)).filter(f => f.endsWith('.tmp')),
+      [],
+    );
+  } finally {
+    if (saved == null) delete process.env.MEMLAB_STATE_DIR;
+    else process.env.MEMLAB_STATE_DIR = saved;
+  }
 });
