@@ -17,6 +17,8 @@ import {noteActiveSnapshotUsed} from './read-scope.js';
 import {
   aliasAmbiguity,
   aliasHandle,
+  dirOf,
+  isRungFile,
   snapshotRefHelp,
   snapshotStem,
 } from './snapshot-alias.js';
@@ -1007,6 +1009,10 @@ export function resolveHandle(ref: string): string | null {
  * raced another, or a copy loaded before this was single-flighted) is not a
  * second rung of that number, so it does not make `first` / `last` / `r<N>`
  * ambiguous. The copy still matching its file on disk is preferred.
+ *
+ * Once rungs the user loaded are resident, the rung cache's rungs of other
+ * round directories are not candidates: they are not in `listSnapshots()`,
+ * and `last` resolved to another round's rung the caller could not see.
  */
 function aliasCandidates(): Array<{
   handle: string;
@@ -1021,11 +1027,23 @@ function aliasCandidates(): Array<{
       byFile.set(key, m);
     }
   }
-  return [...byFile.values()].map(m => ({
-    handle: m.handle,
-    fileName: m.fileName,
-    filePath: sourceOf(m),
-  }));
+  const loadedRungDirs = new Set(
+    [...byFile.values()]
+      .filter(m => !isCachedHandle(m.handle) && isRungFile(m.fileName))
+      .map(m => dirOf(sourceOf(m))),
+  );
+  return [...byFile.values()]
+    .filter(
+      m =>
+        loadedRungDirs.size === 0 ||
+        !isCachedHandle(m.handle) ||
+        loadedRungDirs.has(dirOf(sourceOf(m))),
+    )
+    .map(m => ({
+      handle: m.handle,
+      fileName: m.fileName,
+      filePath: sourceOf(m),
+    }));
 }
 
 /**

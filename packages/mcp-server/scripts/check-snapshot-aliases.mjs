@@ -35,7 +35,8 @@ if (!fs.existsSync(path.join(dist, 'snapshot-alias.js'))) {
   process.exit(1);
 }
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
-const {aliasHandle, aliasesOf, snapshotStem} = await load('snapshot-alias.js');
+const {aliasAmbiguity, aliasHandle, aliasesOf, snapshotStem} =
+  await load('snapshot-alias.js');
 const hs = await load('heap-state.js');
 const {withSnapshotRef} = await load('snapshot-ref.js');
 const {resolveRungSelectors} = await load('rung-select.js');
@@ -176,6 +177,24 @@ test('aliasHandle: rung number, first / last / settle, stem, ambiguity', () => {
   assert.equal(aliasHandle('settle', plain), null);
 });
 
+test('first / last / settle over rungs of two rounds are refused, and say why', () => {
+  const two = [
+    c('rung_04_c80', 'rung_04_c80.heapsnapshot', '/a/snapshots'),
+    c('rung_05_settle', 'rung_05_settle.heapsnapshot', '/a/snapshots'),
+    c('rung_00_c0', 'rung_00_c0.heapsnapshot', '/b/snapshots'),
+    c('rung_02_c40', 'rung_02_c40.heapsnapshot', '/b/snapshots'),
+  ];
+  for (const a of ['first', 'last', 'settle']) {
+    assert.equal(aliasHandle(a, two), null, a);
+    assert.match(
+      aliasAmbiguity(a, two),
+      /is ambiguous: the resident rungs come from 2 round directories \(\/a\/snapshots, \/b\/snapshots\)/,
+    );
+  }
+  assert.equal(aliasHandle('r2', two), 'rung_02_c40');
+  assert.equal(aliasAmbiguity('r2', two), null);
+});
+
 test('residents resolve by alias everywhere resolveHandle is used; a .gz handle has no suffix', async () => {
   hs.clearAllSnapshots();
   const dir = path.join(tmp, 'round', 'snapshots');
@@ -231,4 +250,42 @@ test('run_dir rungs take r<N> too', () => {
     settle,
   ]);
   assert.throws(() => resolveRungSelectors(dir, ['r5']), /no rung is "r5"/);
+});
+
+test("aliases skip the rung cache's rungs of a round other than the loaded rungs'", () => {
+  hs.clearAllSnapshots();
+  const round = name => {
+    const d = path.join(tmp, name, 'snapshots');
+    fs.mkdirSync(d, {recursive: true});
+    return d;
+  };
+  const a = round('cached-round');
+  const b = round('loaded-round');
+  const meta = f => ({
+    fileName: f,
+    nodeCount: 1,
+    edgeCount: 0,
+    totalSize: 0,
+    env: 'browser',
+  });
+  for (const f of ['rung_04_c80', 'rung_05_settle']) {
+    const p = path.join(a, `${f}.heapsnapshot`);
+    fs.writeFileSync(p, f);
+    const m = hs.setSnapshot({}, p, meta(`${f}.heapsnapshot`), {
+      replace: false,
+    });
+    hs.setCachedHandle(m.handle, true);
+  }
+  const loaded = ['rung_00_c0', 'rung_01_c20', 'rung_02_c40'].map(f => {
+    const p = path.join(b, `${f}.heapsnapshot`);
+    fs.writeFileSync(p, f);
+    return hs.setSnapshot({}, p, meta(`${f}.heapsnapshot`), {replace: false})
+      .handle;
+  });
+  assert.equal(hs.resolveHandle('first'), loaded[0]);
+  assert.equal(hs.resolveHandle('last'), loaded[2]);
+  assert.equal(hs.resolveHandle('settle'), null);
+  assert.equal(hs.resolveHandle('r4'), null);
+  assert.doesNotMatch(hs.snapshotRefHelpText(), /rung_04_c80|rung_05_settle/);
+  hs.clearAllSnapshots();
 });

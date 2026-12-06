@@ -15,12 +15,14 @@
  * `settle` (the settle rung), and its file stem (`rung_01_c43` for
  * `rung_01_c43.heapsnapshot.gz`). Each resolves only when it names exactly
  * one resident: two rounds both holding a `rung_00_…` make `r0` ambiguous,
- * and an ambiguous name is refused rather than guessed.
+ * rungs of two round directories make `first` / `last` / `settle`
+ * ambiguous, and an ambiguous name is refused rather than guessed.
  */
 
 export interface AliasCandidate {
   handle: string;
   fileName: string;
+  /** The rung's own path (not a decompressed temporary copy's). */
   filePath: string;
 }
 
@@ -44,14 +46,33 @@ function rungNumber(c: AliasCandidate): number | null {
 const isSettle = (c: AliasCandidate): boolean =>
   SETTLE_STEM.test(snapshotStem(c.fileName));
 
+/** True for a `rung_NN_…` snapshot file name. */
+export function isRungFile(fileName: string): boolean {
+  return RUNG_NUMBER.test(snapshotStem(fileName));
+}
+
+/** The directory a path is in. */
+export function dirOf(filePath: string): string {
+  return filePath.replace(/[/\\][^/\\]*$/, '');
+}
+
+/** The directories holding rung files, when more than one does. */
+function roundDirs(all: readonly AliasCandidate[]): string[] {
+  const dirs = [
+    ...new Set(
+      all.filter(c => isRungFile(c.fileName)).map(c => dirOf(c.filePath)),
+    ),
+  ];
+  return dirs.length > 1 ? dirs.sort() : [];
+}
+
 function only(hits: AliasCandidate[]): string | null {
   return hits.length === 1 ? hits[0].handle : null;
 }
 
 /**
  * The driven rungs, oldest first, when no rung number is held twice (two
- * rounds' rungs: which one is `first` is a guess). The directory is no test:
- * a compressed rung is parsed from a temporary copy.
+ * rounds' rungs: which one is `first` is a guess).
  */
 function drivenRungs(all: AliasCandidate[]): AliasCandidate[] | null {
   const numbered = all.filter(c => rungNumber(c) != null && !isSettle(c));
@@ -85,6 +106,12 @@ export function aliasHandle(
     // No rung-numbered file is resident: `rN` is the N-th in load order.
     return list[n]?.handle ?? null;
   }
+  if (
+    (lower === 'first' || lower === 'last' || lower === 'settle') &&
+    roundDirs(list).length > 0
+  ) {
+    return null;
+  }
   if (lower === 'first' || lower === 'last') {
     const driven = drivenRungs(list);
     if (driven == null) return null;
@@ -117,24 +144,33 @@ export function aliasAmbiguity(
   const twice = [...byNumber.entries()].filter(
     ([n, cs]) => cs.length > 1 && (rung == null || n === Number(rung[1])),
   );
+  const advice =
+    ". Name the rung by its handle or path, or unload the other round's rungs.";
   if (
-    twice.length === 0 ||
-    (rung == null && want !== 'first' && want !== 'last')
+    twice.length > 0 &&
+    (rung != null || want === 'first' || want === 'last')
   ) {
-    return null;
+    const files = (cs: AliasCandidate[]): string =>
+      cs.map(c => c.filePath).join(', ');
+    return (
+      `\`${ref}\` is ambiguous: ` +
+      twice
+        .map(
+          ([n, cs]) =>
+            `rung ${n} is resident from ${cs.length} files (${files(cs)})`,
+        )
+        .join('; ') +
+      advice
+    );
   }
-  const files = (cs: AliasCandidate[]): string =>
-    cs.map(c => c.filePath).join(', ');
-  return (
-    `\`${ref}\` is ambiguous: ` +
-    twice
-      .map(
-        ([n, cs]) =>
-          `rung ${n} is resident from ${cs.length} files (${files(cs)})`,
-      )
-      .join('; ') +
-    ". Name the rung by its handle or path, or unload the other round's rungs."
-  );
+  const dirs = roundDirs(all);
+  if (
+    dirs.length > 0 &&
+    (want === 'first' || want === 'last' || want === 'settle')
+  ) {
+    return `\`${ref}\` is ambiguous: the resident rungs come from ${dirs.length} round directories (${dirs.join(', ')})${advice}`;
+  }
+  return null;
 }
 
 /** The aliases each resident answers to, as `handle (r3, last)`. */
