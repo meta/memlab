@@ -175,7 +175,7 @@ function activeHandleOrNull(): string | null {
 
 // Handles a running call reads (`runWithBorrowedHandle`), counted. A
 // replace-mode unload leaves them to their borrowers (`orphaned`), and they
-// are dropped when the last borrow ends.
+// are dropped once the last borrow and the last pin are released.
 const borrowCounts = new Map<string, number>();
 const orphaned = new Set<string>();
 
@@ -188,8 +188,8 @@ export function runWithBorrowedHandle<T>(handle: string, fn: () => T): T {
   pinHandle(handle);
   borrowCounts.set(handle, (borrowCounts.get(handle) ?? 0) + 1);
   const end = () => {
+    endBorrow(handle);
     unpinHandle(handle);
-    endBorrow(borrow);
   };
   try {
     const out = borrowedHandle.run(borrow, fn);
@@ -204,21 +204,19 @@ export function runWithBorrowedHandle<T>(handle: string, fn: () => T): T {
   }
 }
 
-function endBorrow({handle, snapshot}: Borrow): void {
+function endBorrow(handle: string): void {
   const left = (borrowCounts.get(handle) ?? 0) - 1;
-  if (left > 0) {
-    borrowCounts.set(handle, left);
+  if (left > 0) borrowCounts.set(handle, left);
+  else borrowCounts.delete(handle);
+}
+
+/** Drop an orphaned handle once no call borrows or pins it. */
+function releaseOrphan(handle: string): void {
+  if (!orphaned.has(handle) || borrowCounts.has(handle) || pinned.has(handle)) {
     return;
   }
-  borrowCounts.delete(handle);
-  if (!orphaned.delete(handle)) return;
-  if (
-    handle !== currentHandle &&
-    !pinned.has(handle) &&
-    holdsSnapshot(handle, snapshot)
-  ) {
-    removeSnapshot(handle);
-  }
+  orphaned.delete(handle);
+  if (handle !== currentHandle) removeSnapshot(handle);
 }
 
 /** True when `handle` names exactly this parsed graph. */
@@ -338,8 +336,12 @@ export function isPinned(handle: string): boolean {
 export function unpinHandle(handle: string | null): void {
   if (handle == null) return;
   const left = (pinned.get(handle) ?? 0) - 1;
-  if (left > 0) pinned.set(handle, left);
-  else pinned.delete(handle);
+  if (left > 0) {
+    pinned.set(handle, left);
+  } else {
+    pinned.delete(handle);
+    releaseOrphan(handle);
+  }
 }
 
 export function evictLeastRecentlyUsed(): SnapshotMetadata | null {

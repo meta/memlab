@@ -341,6 +341,19 @@ test('a borrow reads its own snapshot across a replace-mode load, and fails loud
   assert.equal(hs.getSnapshot().tag, 'B');
 });
 
+test("a snapshot cleared while a ladder read borrows it as the session's own is freed, not made active again", async () => {
+  hs.clearAllSnapshots();
+  const p = file('own.heapsnapshot');
+  const own = hs.setSnapshot({}, p, meta('own.heapsnapshot'));
+  await withSnapshotAt(p, () => {
+    assert.equal(hs.getCurrentHandle(), own.handle);
+    hs.clearAllSnapshots();
+  });
+  assert.equal(hs.getSessionHandle(), null);
+  assert.equal(hs.getMetadataByHandle(own.handle), null);
+  assert.equal(hs.isPinned(own.handle), false);
+});
+
 test("a handle never names a second capture, so a saved population is refused on another round's rung", async () => {
   hs.clearAllSnapshots();
   const {resolveSavedNodeIds} = await import(
