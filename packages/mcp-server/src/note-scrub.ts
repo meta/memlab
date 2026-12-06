@@ -98,12 +98,15 @@ const RULES: ReadonlyArray<{kind: string; pattern: RegExp}> = [
 /**
  * Kinds replaced by their digit count, not a hash: a 9 to 12 digit value is
  * recovered from its hash by trying every one. So is an identifier carrying
- * such a run (`uid_100012345678`): its prefix is easily guessed.
+ * such a run (`uid_100012345678`, or `ownerUserId_100012345678`, which reads
+ * as a token): its prefix is easily guessed.
  */
 const COUNTED = new Set(['number', 'phone']);
+const COUNTED_WITH_LONG_RUN = new Set(['value', 'token']);
 
 function placeholder(kind: string, match: string): string {
-  return COUNTED.has(kind) || (kind === 'value' && /\d{9}/.test(match))
+  return COUNTED.has(kind) ||
+    (COUNTED_WITH_LONG_RUN.has(kind) && /\d{9}/.test(match))
     ? `(${kind} ${match.replace(/\D/g, '').length} digits)`
     : `(${kind} ${shortHash(match)})`;
 }

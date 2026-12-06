@@ -122,6 +122,11 @@
       "out": "ids (value 11 digits) and (value 12 digits) but (value 40f143cdce01) stays hashed"
     },
     {
+      "name": "an identifier carrying a run of 9 or more digits is counted even when it reads as a token",
+      "in": "owner ownerUserId_100012345678 and accountRefId-123456789012 went",
+      "out": "owner (token 12 digits) and (token 12 digits) went"
+    },
+    {
       "name": "a Windows path with forward slashes is hashed",
       "in": "read D:/work/jdoe/s1.heapsnapshot today",
       "out": "read (path 08c665dd539f) today"
