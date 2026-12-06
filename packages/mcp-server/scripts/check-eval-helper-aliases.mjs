@@ -12,7 +12,9 @@
  * Helper aliases in `memlab_eval` (tools/eval.ts): `helpers.entryNodes` is
  * `mapEntryNodes`, the lint accepts it, `mapEntries` / `entries` rows of a
  * Map answer `.keyNode` / `.valueNode` without printing them, and
- * `helpers.help()` lists the aliases.
+ * `helpers.help()` lists the aliases. A saved value (`save_as`,
+ * `helpers.save`) keeps node briefs, never the nodes, which reach the whole
+ * snapshot.
  *
  *   npm run build-pkg && node scripts/check-eval-helper-aliases.mjs
  *
@@ -38,6 +40,8 @@ if (!fs.existsSync(path.join(dist, 'tools', 'eval.js'))) {
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
 const {HELPER_ALIASES, helperHelp, runEval} = await load('tools/eval.js');
 const {withSnapshotAt} = await load('snapshot-borrow.js');
+const {getSavedResult} = await load('heap-state.js');
+const {getPopulation} = await load('result-handles.js');
 const core = (await import('@memlab/core')).default;
 core.config.errorHandling = core.ErrorHandling.Throw;
 
@@ -126,5 +130,96 @@ test('help lists the aliases and answers one by its target', () => {
   assert.match(
     helperHelp('entryNodes'),
     /^helpers\.entryNodes is an alias of helpers\.mapEntryNodes: helpers\.mapEntryNodes\(/,
+  );
+});
+
+test('a saved node list keeps node briefs, not the nodes', async () => {
+  const {value: ids, text} = await evalOn({
+    code:
+      "const ns = helpers.byIds(helpers.byClass('AliasRegistryFixture')); " +
+      "helpers.save('alias_nodes_inline', new Map([['all', ns], ['first', ns[0]]])); " +
+      'result = ns;',
+    save_as: 'alias_nodes',
+  });
+  assert.equal(ids.length, 1, text);
+  const saved = getSavedResult('alias_nodes').value;
+  assert.deepEqual(Object.keys(saved[0]).sort(), [
+    'id',
+    'name',
+    'self_size',
+    'type',
+  ]);
+  assert.equal(saved[0].id, ids[0].id);
+  const inline = getSavedResult('alias_nodes_inline').value;
+  assert.ok(inline instanceof Map);
+  assert.deepEqual(Object.keys(inline.get('first')).sort(), [
+    'id',
+    'name',
+    'self_size',
+    'type',
+  ]);
+  assert.equal(inline.get('all')[0], inline.get('first'));
+  assert.deepEqual(getPopulation('alias_nodes').rungs[0].ids, [ids[0].id]);
+  const back = await evalOn({
+    code: "result = helpers.byIds('alias_nodes').map(n => n.id);",
+  });
+  assert.deepEqual(back.value, [ids[0].id], back.text);
+});
+
+test('a saved value without nodes is kept as it was', async () => {
+  await evalOn({
+    code: "result = new Set([1, 2]); helpers.save('alias_plain', result);",
+    save_as: 'alias_plain_too',
+  });
+  const plain = getSavedResult('alias_plain').value;
+  assert.equal(Object.prototype.toString.call(plain), '[object Set]');
+  assert.deepEqual([...plain], [1, 2]);
+});
+
+test('a getter that throws hides no node from a saved value, and fails no save', async () => {
+  const {text} = await evalOn({
+    code:
+      "const ns = helpers.byIds(helpers.byClass('AliasRegistryFixture')); " +
+      "helpers.save('alias_getter', {get bad() { throw new Error('x'); }, n: ns[0]}); " +
+      "helpers.save('alias_getter_too', {a: {ns}, b: {get boom() { throw new Error('y'); }}}); " +
+      'result = 1;',
+  });
+  assert.deepEqual(
+    Object.keys(getSavedResult('alias_getter').value.n).sort(),
+    ['id', 'name', 'self_size', 'type'],
+    text,
+  );
+  const saved = getSavedResult('alias_getter_too').value;
+  assert.deepEqual(Object.keys(saved.a.ns[0]).sort(), [
+    'id',
+    'name',
+    'self_size',
+    'type',
+  ]);
+});
+
+test('nodes put into a saved or loaded container later in the eval are kept as briefs', async () => {
+  const brief = ['id', 'name', 'self_size', 'type'];
+  const first = await evalOn({
+    code:
+      "const out = helpers.save('alias_late', []); " +
+      "helpers.save('alias_late_map', new Map()); " +
+      "out.push(...helpers.byIds(helpers.byClass('AliasRegistryFixture'))); " +
+      'result = out.length;',
+  });
+  assert.equal(first.value, 1, first.text);
+  assert.deepEqual(
+    Object.keys(getSavedResult('alias_late').value[0]).sort(),
+    brief,
+  );
+  const second = await evalOn({
+    code:
+      "helpers.load('alias_late_map').set('n', helpers.byIds(helpers.byClass('AliasRegistryFixture'))[0]); " +
+      'result = 1;',
+  });
+  assert.equal(second.value, 1, second.text);
+  assert.deepEqual(
+    Object.keys(getSavedResult('alias_late_map').value.get('n')).sort(),
+    brief,
   );
 });

@@ -731,6 +731,127 @@ function isHeapObject(v: object): boolean {
   }
 }
 
+type Container = 'array' | 'map' | 'set' | 'object';
+
+function containerKind(v: object): Container | null {
+  try {
+    if (Array.isArray(v)) return 'array';
+    const tag = Object.prototype.toString.call(v);
+    if (tag === '[object Map]') return 'map';
+    if (tag === '[object Set]') return 'set';
+    if (tag === '[object Object]') return 'object';
+  } catch {
+    // A revoked proxy: nothing readable is held.
+  }
+  return null;
+}
+
+/**
+ * The `[key, value]` pairs a container holds, as far as they can be read: a
+ * field whose getter throws is left out, and an iteration a proxy trap stops
+ * keeps what it had read.
+ */
+function heldEntries(v: object, kind: Container): Array<[unknown, unknown]> {
+  const out: Array<[unknown, unknown]> = [];
+  try {
+    if (kind === 'object') {
+      for (const k of Object.keys(v)) {
+        try {
+          out.push([k, (v as Record<string, unknown>)[k]]);
+        } catch {
+          // A getter that throws holds nothing readable.
+        }
+      }
+    } else if (kind === 'map') {
+      for (const e of v as Map<unknown, unknown>) out.push(e);
+    } else {
+      for (const x of v as Iterable<unknown>) out.push([null, x]);
+    }
+  } catch {
+    // A proxy trap that throws: what was read so far is what is held.
+  }
+  return out;
+}
+
+/** The values a container holds: elements, Map keys and values, own fields. */
+function heldValues(v: object): unknown[] {
+  const kind = containerKind(v);
+  if (kind == null) return [];
+  return heldEntries(v, kind).flatMap(([k, x]) =>
+    kind === 'map' ? [k, x] : [x],
+  );
+}
+
+/**
+ * A value fit to keep past this eval (`save_as`, `helpers.save`): each heap
+ * node, edge or location in it becomes the brief `result` prints, in a copy
+ * of the containers. One of those objects reaches the whole parsed snapshot,
+ * so keeping it would pin the snapshot after it is unloaded. A value that
+ * holds none is kept as it is.
+ */
+export function detachHeapObjects(value: unknown): unknown {
+  const seen = new Set<object>();
+  const stack: unknown[] = [value];
+  let holds = false;
+  while (stack.length > 0 && !holds) {
+    const v = stack.pop();
+    if (v == null || typeof v !== 'object' || seen.has(v)) continue;
+    seen.add(v);
+    if (isHeapObject(v)) holds = true;
+    else for (const x of heldValues(v)) stack.push(x);
+  }
+  if (!holds) return value;
+  const copies = new Map<object, unknown>();
+  const fill: Array<() => void> = [];
+  const copy = (v: unknown): unknown => {
+    if (v == null || typeof v !== 'object') return v;
+    if (copies.has(v)) return copies.get(v);
+    let out: unknown = v;
+    const heap = isHeapObject(v);
+    const kind = heap ? null : containerKind(v);
+    if (heap) {
+      const raw = unwrapNode(v) as Record<string, unknown>;
+      out = isEdge(raw)
+        ? edgeJson(raw)
+        : isNode(raw)
+          ? nodeJson(raw)
+          : locationJson(raw);
+    } else if (kind === 'array') {
+      const arr: unknown[] = [];
+      out = arr;
+      fill.push(() => {
+        for (const [, x] of heldEntries(v, kind)) arr.push(copy(x));
+      });
+    } else if (kind === 'map') {
+      const map = new Map<unknown, unknown>();
+      out = map;
+      fill.push(() => {
+        for (const [k, x] of heldEntries(v, kind)) map.set(copy(k), copy(x));
+      });
+    } else if (kind === 'set') {
+      const set = new Set<unknown>();
+      out = set;
+      fill.push(() => {
+        for (const [, x] of heldEntries(v, kind)) set.add(copy(x));
+      });
+    } else if (kind === 'object') {
+      const obj = Object.create(Object.getPrototypeOf(v)) as Record<
+        string,
+        unknown
+      >;
+      out = obj;
+      fill.push(() => {
+        for (const [k, x] of heldEntries(v, kind)) obj[k as string] = copy(x);
+      });
+    }
+    copies.set(v, out);
+    return out;
+  };
+  const root = copy(value);
+  while (fill.length > 0) fill.pop()?.();
+  return root;
+}
+
 /** Deeper than this, a value prints as `[Too deep]` instead of overflowing the stack. */
 const JSON_SAFE_MAX_DEPTH = 512;
 /**
@@ -6680,9 +6801,13 @@ export async function runEval({
     // refused unless the caller opts in. Counts and strings are portable;
     // ids are not, and silently letting them through is the failure this
     // whole class of guard exists to prevent.
+    // What the code holds of each value it saved or loaded: it can still put
+    // nodes into one after `save` or `load` returned it.
+    const heldSaves = new Map<string, unknown>();
     const save = <T>(name: string, value: T): T => {
-      setSavedResult(name, value, currentHandle);
+      setSavedResult(name, detachHeapObjects(value), currentHandle);
       dropPopulationAcross(name);
+      heldSaves.set(name, value);
       return value;
     };
     const load = (name: string, opts?: {allowCrossSnapshot?: boolean}) => {
@@ -6699,6 +6824,7 @@ export async function runEval({
             'If the value is counts/strings/shapes rather than ids, pass {allowCrossSnapshot: true} to read it anyway.',
         );
       }
+      heldSaves.set(name, entry.value);
       return entry.value;
     };
     // Nodes for an id list or a saved name. The ids, not the nodes, are what
@@ -7279,6 +7405,14 @@ export async function runEval({
         // afterwards; a later call gets the next run's context.
         evalContext = null;
         fnCache.clear();
+        for (const [name, held] of heldSaves) {
+          const entry = getSavedResult(name);
+          if (entry == null) continue;
+          const detached = detachHeapObjects(held);
+          if (detached !== entry.value) {
+            setSavedResult(name, detached, entry.handle);
+          }
+        }
       }
     } catch (err) {
       // A wall-clock timeout used to discard everything and return only
@@ -7347,7 +7481,7 @@ export async function runEval({
       !wallClockTimedOut &&
       !nothingToSave
     ) {
-      setSavedResult(save_as, sandbox.result, currentHandle);
+      setSavedResult(save_as, detachHeapObjects(sandbox.result), currentHandle);
       dropPopulationAcross(save_as);
     }
 
