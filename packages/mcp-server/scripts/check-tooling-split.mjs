@@ -231,3 +231,51 @@ test('the verdict names a tooling-only part and a weak-only hold', () => {
   assert.equal(row.path, null);
   assert.match(toolingVerdict(row), /^weakly held/);
 });
+
+/** Runs `fn` with V8's per-collection entry cap lowered to `cap`. */
+function withMapCap(cap, fn) {
+  const RealMap = globalThis.Map;
+  globalThis.Map = class extends RealMap {
+    set(k, v) {
+      if (this.size >= cap && !this.has(k)) {
+        throw new RangeError('Map maximum size exceeded');
+      }
+      return super.set(k, v);
+    }
+  };
+  try {
+    return fn();
+  } finally {
+    globalThis.Map = RealMap;
+  }
+}
+
+test('production paths keep no per-node map, so the walk fits any heap size', () => {
+  const g = graph();
+  const root = g.node(1, '(GC roots)', 0, 'synthetic');
+  root.dominatorNode = root;
+  let prev = root;
+  for (let i = 0; i < 2000; i++) {
+    const n = g.node(101 + 2 * i, 'Item', 10);
+    g.edge(prev, n, 'next');
+    n.dominatorNode = prev;
+    prev = n;
+  }
+  const win = g.node(9, 'Window / https://example.test', 100);
+  const hook = g.node(5, 'Object', 50);
+  const held = g.node(7, 'Object', 1000);
+  g.edge(root, win, 'window');
+  g.edge(win, hook, '__REACT_DEVTOOLS_GLOBAL_HOOK__');
+  g.edge(hook, held, 'renderers');
+  win.dominatorNode = root;
+  hook.dominatorNode = win;
+  held.dominatorNode = hook;
+  g.finish();
+  const devRoots = collectDevRoots(g.snapshot);
+  const reached = computeReachableWithoutDevRoots(g.snapshot, devRoots);
+  const [item, tooling] = withMapCap(100, () =>
+    toolingSplit(g.snapshot, devRoots, reached, [prev.id, held.id]),
+  );
+  assert.match(item.path, /^… → (Item\.next → ){12}@4099$/);
+  assert.equal(tooling.path, null);
+});

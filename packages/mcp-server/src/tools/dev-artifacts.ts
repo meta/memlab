@@ -752,7 +752,17 @@ function shortestPaths(
   const devModules = devModuleNodes(snapshot);
   const extra = extraDevGlobalNames();
   const parent = new Int32Array(snapshot.nodes.length).fill(-1);
-  const via = new Map<number, string>();
+  const follows = (edge: IHeapEdge, from: IHeapNode): boolean => {
+    if (edge.type === 'weak') return false;
+    const to = edge.toNode;
+    if (devStepReason(edge, from, devModules) != null) return false;
+    if (devRoots.byId.has(to.id)) return false;
+    return !(
+      avoidDevNames &&
+      (namesDevGlobal(String(edge.name_or_index), extra) ||
+        DEVTOOLS_PATCH_NAMES.has(to.name))
+    );
+  };
   const queue: IHeapNode[] = [];
   snapshot.nodes.forEach(node => {
     if (node.type !== 'synthetic' && node.id > 3) return;
@@ -763,20 +773,9 @@ function shortestPaths(
   for (let head = 0; head < queue.length && want.size > 0; head++) {
     const node = queue[head];
     node.forEachReference((edge: IHeapEdge) => {
-      if (edge.type === 'weak') return;
       const to = edge.toNode;
-      if (parent[to.nodeIndex] !== -1) return;
-      if (devStepReason(edge, node, devModules) != null) return;
-      if (devRoots.byId.has(to.id)) return;
-      if (
-        avoidDevNames &&
-        (namesDevGlobal(String(edge.name_or_index), extra) ||
-          DEVTOOLS_PATCH_NAMES.has(to.name))
-      ) {
-        return;
-      }
+      if (parent[to.nodeIndex] !== -1 || !follows(edge, node)) return;
       parent[to.nodeIndex] = node.nodeIndex;
-      via.set(to.nodeIndex, String(edge.name_or_index));
       if (want.has(to.nodeIndex)) {
         want.delete(to.nodeIndex);
       }
@@ -791,7 +790,14 @@ function shortestPaths(
     let idx = t.nodeIndex;
     while (parent[idx] !== idx && hops.length < 12) {
       const from = nodeAt(parent[idx]);
-      const name = via.get(idx) ?? '?';
+      // The walk took the first followed edge from `from` to this node.
+      let name = '?';
+      for (const e of from.references) {
+        if (e.toNode.nodeIndex === idx && follows(e, from)) {
+          name = String(e.name_or_index);
+          break;
+        }
+      }
       const label = from.name
         ? truncateNodeName(from.name, from.type, from.self_size, 40)
         : `(${from.type})`;
