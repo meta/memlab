@@ -19,6 +19,7 @@ import {
   activeTimeoutMs_,
   beginAnalysisBudget,
   endAnalysisBudget,
+  scaleBudgetToHeap,
   ScanTimeoutError,
 } from '../analysis-budget.js';
 import {
@@ -78,6 +79,31 @@ interface RunManifest {
 }
 
 /**
+ * Why a deep-dive step stopped mid-walk. When what was left of the call's
+ * `timeout_ms` capped the step, the call's budget stopped it, and raising
+ * `step_timeout_s` would change nothing.
+ */
+export function stepStopReason(
+  name: string,
+  stepMs: number,
+  budgetMs: number,
+  callMs: number,
+): {line: string; advice: string} {
+  if (callMs > 0 && stepMs < budgetMs) {
+    return {
+      line: `${name} was stopped when the call's ${Math.round(callMs / 1000)}s budget ran out`,
+      advice:
+        'pass a larger `timeout_ms`, or run it directly against the resident snapshots',
+    };
+  }
+  return {
+    line: `${name} exceeded its ${Math.round(stepMs / 1000)}s step budget`,
+    advice:
+      "raise `step_timeout_s` (the call's `timeout_ms` caps it), or run it directly against the resident snapshots",
+  };
+}
+
+/**
  * Run one already-registered tool in-process against the current snapshot.
  *
  * Same dispatch `memlab_batch` uses, and for the same reason: the analysis is a
@@ -118,8 +144,16 @@ async function runTool(
   }
   const outerRemaining = Math.max(0, activeTimeoutMs_() - activeElapsedMs());
   const outerTimeout = activeTimeoutMs_();
+  if (outerTimeout > 0 && outerRemaining <= 0) {
+    unanalyzed.push(
+      `${name} did not run: the call's ${Math.round(outerTimeout / 1000)}s budget was spent`,
+    );
+    return `_(${name} did not run: the call's ${Math.round(outerTimeout / 1000)}s budget was spent before it. Pass a larger \`timeout_ms\`.)_`;
+  }
+  const stepMs =
+    outerTimeout > 0 ? Math.min(budgetMs, outerRemaining) : budgetMs;
   const stepStart = Date.now();
-  beginAnalysisBudget(budgetMs);
+  beginAnalysisBudget(stepMs);
   try {
     // The raw handler expects SDK-validated arguments; parsing here is what
     // applies the step tool's `.default()` values.
@@ -138,13 +172,10 @@ async function runTool(
     // same lesson; see `isErrorResult` there.)
     if ((res as {isError?: unknown})?.isError === true) {
       const overran = /budget|timed? ?out|exceeded/i.test(text);
-      unanalyzed.push(
-        overran
-          ? `${name} exceeded its ${Math.round(budgetMs / 1000)}s step budget`
-          : `${name} failed`,
-      );
+      const stop = stepStopReason(name, stepMs, budgetMs, outerTimeout);
+      unanalyzed.push(overran ? stop.line : `${name} failed`);
       return overran
-        ? `_(${name} exceeded its ${Math.round(budgetMs / 1000)}s step budget and was aborted mid-walk — raise \`step_timeout_s\`, or run it directly against the resident snapshots.)_\n\n${text}`
+        ? `_(${stop.line} and was aborted mid-walk — ${stop.advice}.)_\n\n${text}`
         : text;
     }
     return text.trim() || '_(no output)_';
@@ -152,13 +183,10 @@ async function runTool(
     const msg = err instanceof Error ? err.message : String(err);
     const timedOut =
       err instanceof ScanTimeoutError || /timed? ?out|budget/i.test(msg);
-    unanalyzed.push(
-      timedOut
-        ? `${name} exceeded its ${Math.round(budgetMs / 1000)}s step budget`
-        : `${name} failed`,
-    );
+    const stop = stepStopReason(name, stepMs, budgetMs, outerTimeout);
+    unanalyzed.push(timedOut ? stop.line : `${name} failed`);
     return timedOut
-      ? `_(${name} exceeded its ${Math.round(budgetMs / 1000)}s step budget and was aborted mid-walk. Run it directly against the resident snapshots with a larger \`timeout_ms\`, or raise \`step_timeout_s\`.)_`
+      ? `_(${stop.line} and was aborted mid-walk — ${stop.advice}.)_`
       : `_(${name} failed: ${msg})_`;
   } finally {
     // Restore the caller's budget, minus what this step consumed, so the
@@ -304,7 +332,7 @@ export function registerAnalyzeRun(server: McpServer): void {
         .optional()
         .default(240)
         .describe(
-          'Wall clock for EACH deep-dive step (default 240s). A step that overruns is reported as UNANALYZED instead of being waited out — several whole-heap steps chained behind one budget is how a protocol turns into a hung session. Raise it for very large ladders.',
+          "Wall clock for EACH deep-dive step (default 240s), within what is left of the call's `timeout_ms`. A step that overruns is reported as UNANALYZED instead of being waited out — several whole-heap steps chained behind one budget is how a protocol turns into a hung session. Raise it for very large ladders.",
         ),
       max_file_size_mb: z
         .number()
@@ -385,6 +413,9 @@ export function registerAnalyzeRun(server: McpServer): void {
         const analysed = ladderSplit ? longest : allRungs;
 
         const paths = analysed.map(r => r.path);
+        for (const p of paths) {
+          scaleBudgetToHeap(peekSnapshotCounts(p)?.nodeCount ?? 0);
+        }
         const first = analysed[0];
         const last = analysed[analysed.length - 1];
         const perRungCycles =

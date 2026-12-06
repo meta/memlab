@@ -22,6 +22,11 @@
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {IHeapNode, IHeapSnapshot} from '@memlab/core';
 import {z} from 'zod';
+import {
+  activeTimeoutMs_,
+  checkAnalysisDeadline,
+  ScanTimeoutError,
+} from '../analysis-budget.js';
 import {getSnapshot} from '../heap-state.js';
 import {SWEEP_SECTION, type SweepLead} from '../lead-registry.js';
 import {
@@ -226,6 +231,8 @@ export interface FiberCensus {
   split: number;
   topTypes: Array<{name: string; count: number}>;
   groups: ListGroup[];
+  /** The analysis budget ran out before every removal-bytes row was measured. */
+  bytesStopped: boolean;
 }
 
 interface Acc {
@@ -390,6 +397,7 @@ export function fiberCensus(
   const shown = new Set<number>();
   const groups: ListGroup[] = [];
   let reach: Reachability | null = null;
+  let bytesStopped = false;
   for (const [key, g] of ranked) {
     if (groups.length >= (opts.lists ?? 3)) break;
     const inside = (i: number) => {
@@ -496,13 +504,20 @@ export function fiberCensus(
         bytes: null,
       });
     }
-    for (const r of rows.slice(0, opts.bytesRows ?? 0)) {
-      reach ??= reachabilityOf(snapshot);
-      r.bytes = freedByReleasing(
-        snapshot,
-        subtreeCut(tree, rendered, r.name),
-        reach,
-      ).bytes;
+    for (const r of rows.slice(0, bytesStopped ? 0 : (opts.bytesRows ?? 0))) {
+      try {
+        checkAnalysisDeadline();
+        reach ??= reachabilityOf(snapshot);
+        r.bytes = freedByReleasing(
+          snapshot,
+          subtreeCut(tree, rendered, r.name),
+          reach,
+        ).bytes;
+      } catch (e) {
+        if (!(e instanceof ScanTimeoutError)) throw e;
+        bytesStopped = true;
+        break;
+      }
     }
     groups.push({
       key,
@@ -521,6 +536,7 @@ export function fiberCensus(
     split: tree.split,
     topTypes,
     groups,
+    bytesStopped,
   };
 }
 
@@ -714,6 +730,10 @@ function ladderText(labels: string[], census: FiberCensus[]): string {
   return out.join('\n');
 }
 
+function bytesStoppedNote(): string {
+  return `_Removal bytes stopped at the ${Math.round(activeTimeoutMs_() / 1000)}s analysis budget: a row without a figure was not measured. Pass a larger \`timeout_ms\`, or a smaller \`bytes_rows\`._`;
+}
+
 export function registerFiberCensus(server: McpServer): void {
   server.tool(
     'memlab_fiber_census',
@@ -776,6 +796,7 @@ export function registerFiberCensus(server: McpServer): void {
               '',
               `No list with ${min_items}+ items of one component type.`,
             );
+          if (c.bytesStopped) out.push('', bytesStoppedNote());
           return toolResult(out.join('\n'));
         }
         const {rungs: resolved, largestMB} = resolveRungs(files);
@@ -807,11 +828,14 @@ export function registerFiberCensus(server: McpServer): void {
             `No list with ${min_items}+ items of one component type in the last snapshot.`,
           );
         }
+        const text = ladderText(
+          resolved.map((_, i) => `#${i + 1}`),
+          results,
+        );
         return toolResult(
-          ladderText(
-            resolved.map((_, i) => `#${i + 1}`),
-            results,
-          ),
+          results[results.length - 1].bytesStopped
+            ? `${text}\n\n${bytesStoppedNote()}`
+            : text,
         );
       } catch (err) {
         return errorResult(err);

@@ -23,6 +23,13 @@ import {
 import memlabHeapAnalysis from '@memlab/heap-analysis';
 const {getFullHeapFromFile} = memlabHeapAnalysis;
 import {resolveSnapshotPath} from './load-snapshot.js';
+import {
+  activeTimeoutMs_,
+  checkAnalysisDeadline,
+  scaleBudgetToHeap,
+  ScanTimeoutError,
+  tickAnalysis,
+} from '../analysis-budget.js';
 import {resolveLadderPaths} from './ladder.js';
 import {resolveLadderInputs} from '../run-manifest.js';
 import {classifyArtifact} from '../artifact-classes.js';
@@ -544,7 +551,8 @@ export function registerHypothesis(server: McpServer): void {
         }> = [];
 
         const {paths: rungPaths} = resolveLadderPaths(paths);
-        for (const p of rungPaths) {
+        let stopped: string | null = null;
+        for (const [ri, p] of rungPaths.entries()) {
           const {localPath, fetchedFrom} = resolveSnapshotPath(p);
           if (!fs.existsSync(localPath)) {
             return errorResult(missingSnapshotMessage(localPath));
@@ -555,7 +563,15 @@ export function registerHypothesis(server: McpServer): void {
               `${p} is ${sizeMB.toFixed(0)} MB, over the ${max_file_size_mb} MB limit.`,
             );
           }
+          try {
+            checkAnalysisDeadline();
+          } catch (e) {
+            if (!(e instanceof ScanTimeoutError)) throw e;
+            stopped = `before rung ${ri + 1} of ${rungPaths.length}`;
+            break;
+          }
           const snapshot = await getFullHeapFromFile(localPath);
+          scaleBudgetToHeap(snapshot.nodes.length);
           const matched = specs.map(() => 0);
           const selfBytes = specs.map(() => 0);
           let scanned = 0;
@@ -576,6 +592,7 @@ export function registerHypothesis(server: McpServer): void {
           const shapes = specs.map(() => new Map<string, number>());
           try {
             snapshot.nodes.forEach(node => {
+              tickAnalysis();
               scanned++;
               // Once per NODE, not once per node per test. `auto` runs 15
               // predicates over a multi-million-node heap, so classifying
@@ -607,6 +624,10 @@ export function registerHypothesis(server: McpServer): void {
               }
             });
           } catch (e) {
+            if (e instanceof ScanTimeoutError) {
+              stopped = `while scanning rung ${ri + 1} of ${rungPaths.length} (${formatNumber(scanned)} of ${formatNumber(snapshot.nodes.length)} nodes)`;
+              break;
+            }
             if (!(e instanceof AbortWalk)) throw e;
           }
           if (predicateError != null) {
@@ -623,7 +644,19 @@ export function registerHypothesis(server: McpServer): void {
           });
         }
 
+        const limitS = Math.round(activeTimeoutMs_() / 1000);
+        if (stopped != null && rungs.length === 0) {
+          return toolResult(
+            `⚠ Analysis stopped at the ${limitS}s analysis budget ${stopped}; no rung was counted. Pass a larger \`timeout_ms\` (0 disables the budget).`,
+          );
+        }
         const lines: string[] = [];
+        if (stopped != null) {
+          lines.push(
+            `> ⚠ **Partial: stopped at the ${limitS}s analysis budget ${stopped}.** Only the first ${rungs.length} of ${rungPaths.length} rungs are counted below, and the trend and any verdict cover those rungs only. Pass a larger \`timeout_ms\` for the rest.`,
+            '',
+          );
+        }
 
         if (batch) {
           // One row per hypothesis, so the candidate explanations are compared
@@ -715,7 +748,7 @@ export function registerHypothesis(server: McpServer): void {
               '> ⚠️ With 2 rungs "↑ every step" is the same statement as "grew overall" and cannot separate a trend from a single GC-band sample. Add a third rung.',
             );
           }
-          if (watch && run_dir != null) {
+          if (watch && run_dir != null && stopped == null) {
             lines.push(
               '',
               ...watchSection(

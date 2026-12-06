@@ -10,7 +10,9 @@
 
 /**
  * Unit tests for `dropRunRungs` (tools/analyze-run.ts): an earlier call's
- * `run_first`/`run_last` are unloaded before a new pair, and nothing else is.
+ * `run_first`/`run_last` are unloaded before a new pair, and nothing else is;
+ * and `stepStopReason`: a deep-dive step stopped mid-walk names the budget that
+ * stopped it.
  *
  *   npm run build-pkg && npm run test-units
  *
@@ -32,7 +34,7 @@ if (!fs.existsSync(path.join(dist, 'tools', 'analyze-run.js'))) {
   process.exit(1);
 }
 const hs = await import(pathToFileURL(path.join(dist, 'heap-state.js')).href);
-const {dropRunRungs} = await import(
+const {dropRunRungs, stepStopReason} = await import(
   pathToFileURL(path.join(dist, 'tools', 'analyze-run.js')).href
 );
 
@@ -64,4 +66,19 @@ test("an earlier call's rungs are dropped, the user's snapshots stay", () => {
     ['mine'],
   );
   assert.deepEqual(dropRunRungs(), []);
+});
+
+test("a step the call's remaining budget cut short blames timeout_ms, not step_timeout_s", () => {
+  const cut = stepStopReason('memlab_explain_delta', 300, 240_000, 90_000);
+  assert.match(
+    cut.line,
+    /^memlab_explain_delta was stopped when the call's 90s budget ran out$/,
+  );
+  assert.match(cut.advice, /`timeout_ms`/);
+  assert.doesNotMatch(cut.advice, /step_timeout_s/);
+  const own = stepStopReason('memlab_explain_delta', 240_000, 240_000, 900_000);
+  assert.equal(own.line, 'memlab_explain_delta exceeded its 240s step budget');
+  assert.match(own.advice, /`step_timeout_s`/);
+  const job = stepStopReason('memlab_explain_delta', 240_000, 240_000, 0);
+  assert.equal(job.line, 'memlab_explain_delta exceeded its 240s step budget');
 });

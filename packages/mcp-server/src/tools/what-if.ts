@@ -17,6 +17,7 @@ import {
   populationParam,
   resolveSavedNodeIds,
 } from '../result-handles.js';
+import {tickAnalysis} from '../analysis-budget.js';
 import {isContext} from '../context-analysis.js';
 import {getSnapshot, getSnapshotMetadata} from '../heap-state.js';
 import {
@@ -119,6 +120,7 @@ function reachableFrom(
     stack.push(id);
   }
   while (stack.length > 0) {
+    tickAnalysis();
     const id = stack.pop() as number;
     const node = snapshot.getNodeById(id);
     if (node == null) continue;

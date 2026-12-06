@@ -1911,6 +1911,50 @@ await shapeCheck(
   },
 );
 
+await shapeCheck(
+  'hypothesis: a call past its budget stops instead of counting every rung',
+  async () => {
+    const {text} = await call('memlab_hypothesis', {
+      paths: [nodeSnapshot, nodeSnapshotLater],
+      predicate: "node.name === 'FixtureWidget'",
+      timeout_ms: 1,
+    });
+    assert(
+      /stopped at the \d+s analysis budget/.test(text) &&
+        !/## Hypothesis across 2/.test(text),
+      text.slice(0, 900),
+    );
+  },
+);
+
+await shapeCheck(
+  "analyze_run: a deep-dive step does not run past the call's budget",
+  async () => {
+    const run = path.join(tmp, 'budget-round');
+    fs.mkdirSync(run, {recursive: true});
+    fs.writeFileSync(
+      path.join(run, 'run.json'),
+      JSON.stringify({
+        rungs: [nodeSnapshot, nodeSnapshotLater].map((f, i) => ({
+          index: i,
+          path: f,
+          cycles: i * 10,
+        })),
+      }),
+    );
+    const {text} = await call('memlab_analyze_run', {
+      run_json: run,
+      timeout_ms: 1,
+    });
+    assert(
+      /- memlab_explain_delta did not run: the call's \d+s budget was spent/.test(
+        text,
+      ),
+      text.slice(-1500),
+    );
+  },
+);
+
 await check(
   'SubtreeCollapser equals the pairwise collapse on random dominator trees',
   async () => {

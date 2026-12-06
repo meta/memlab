@@ -31,6 +31,9 @@ if (!fs.existsSync(built)) {
   );
   process.exit(1);
 }
+const {beginAnalysisBudget, endAnalysisBudget} = await import(
+  pathToFileURL(path.join(here, '..', 'dist', 'analysis-budget.js')).href
+);
 const {
   bucketSizes,
   fiberCensus,
@@ -144,6 +147,20 @@ test('a list: 10 of 30 items rendered, 4 decoys per rendered item', () => {
     g.rows.some(r => r.name === 'Body'),
     false,
   );
+});
+
+test('removal bytes stop at the analysis budget, and the census says so', () => {
+  beginAnalysisBudget(1);
+  const until = Date.now() + 5;
+  while (Date.now() < until);
+  try {
+    const c = fiberCensus(feed(), {bytesRows: 3});
+    assert.equal(c.bytesStopped, true);
+    assert.equal(c.groups.length, 1);
+    assert.ok(c.groups[0].rows.every(r => r.bytes == null));
+  } finally {
+    endAnalysisBudget();
+  }
 });
 
 test('earlier ladder rungs report a known list at any size', () => {
