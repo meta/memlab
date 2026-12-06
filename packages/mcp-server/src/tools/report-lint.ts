@@ -221,6 +221,7 @@ export type LintVerdict = 'ok' | 'contradiction' | 'ambiguous' | 'not-found';
 
 export interface LintRow {
   claim: ReportClaim;
+  /** The population the claim was checked against: null when none or several match. */
   row: VerdictRow | null;
   verdict: LintVerdict;
   why: string[];
@@ -383,7 +384,7 @@ export async function lintReport(p: ReportLintParams): Promise<{
     if (match.ambiguous != null) {
       return {
         claim,
-        row: match.row,
+        row: null,
         verdict: 'ambiguous',
         why: [match.ambiguous],
       };

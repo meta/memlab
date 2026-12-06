@@ -650,6 +650,21 @@ test('code_head reads a comparison operand as one member and call chain', () => 
   );
 });
 
+test('code_head reads a keyword after a dot as a property in the chain', () => {
+  const head = code => evalCodeFields(code).code_head;
+  const hidden = head(
+    "result = [nodes.filter(rec => 'johnson' === rec.new.value), rec.in.value === 'smith', 'jones' === rec?.for.value]",
+  );
+  assert.doesNotMatch(hidden, /johnson|smith|jones/, hidden);
+  const kept = head(
+    "x = [...new Set(a)]; if (a.value) return n.name === 'Foo'",
+  );
+  assert.equal(
+    kept,
+    "x = [...new Set(a)]; if (a.value) return n.name === 'Foo'",
+  );
+});
+
 test('normalizeEvalCode reads regular expression literals whole', () => {
   const hash = code => evalCodeFields(code).code_hash;
   assert.notEqual(

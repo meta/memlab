@@ -154,6 +154,35 @@ test('the remember store is never overwritten when unreadable, and waits for its
   }
 });
 
+test('remember stores any name as its own key, __proto__ included', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'memlab-eval-store-'));
+  const file = v8.writeHeapSnapshot(path.join(dir, 's.heapsnapshot'));
+  const saved = process.env.MEMLAB_STATE_DIR;
+  process.env.MEMLAB_STATE_DIR = path.join(dir, 'state');
+  try {
+    let value;
+    const r = await withSnapshotAt(file, () =>
+      runEval({
+        code: "helpers.remember('__proto__', {cap: 7}); result = helpers.recall('__proto__');",
+        onResult: x => {
+          value = x;
+        },
+      }),
+    );
+    const text = r.content.map(c => c.text).join('\n');
+    assert.notEqual(r.isError, true, text);
+    const stored = JSON.parse(
+      fs.readFileSync(path.join(dir, 'state', 'eval-store.json'), 'utf8'),
+    );
+    assert.ok(Object.hasOwn(stored, '__proto__'), JSON.stringify(stored));
+    assert.deepEqual(JSON.parse(JSON.stringify(stored.__proto__)), {cap: 7});
+    assert.deepEqual(JSON.parse(JSON.stringify(value)), {cap: 7}, text);
+  } finally {
+    if (saved == null) delete process.env.MEMLAB_STATE_DIR;
+    else process.env.MEMLAB_STATE_DIR = saved;
+  }
+});
+
 test('every eval-store helper refuses a store that does not parse', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'memlab-eval-store-'));
   const file = v8.writeHeapSnapshot(path.join(dir, 's.heapsnapshot'));

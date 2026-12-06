@@ -430,7 +430,7 @@ export function registerCensus(server: McpServer): void {
             // A population the driven rungs did not grow has no drain bar,
             // but one that is larger after idle grew while nothing drove it.
             if (v != null) verdict = `**${v}**`;
-            else if (last === 0 && settled > 0) {
+            else if (settled > 0 && ys.every(y => y === 0)) {
               verdict = 'appeared only after settle';
             } else if (settled > last) verdict = 'grew after settle';
           }

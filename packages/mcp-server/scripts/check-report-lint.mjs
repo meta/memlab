@@ -275,7 +275,14 @@ test('a key that matches several populations is judged as the gate judges it', a
   for (const r of rows) {
     assert.equal(r.verdict, 'ambiguous', text);
     assert.match(r.why.join(' '), /matches \d+ populations/, text);
+    // No one population's reading stands in for the claim.
+    assert.deepEqual(
+      [r.matched, r.shape, r.last_delta, r.owner_kind, r.gate],
+      [null, null, null, null, null],
+      text,
+    );
   }
+  assert.doesNotMatch(text, /gate PASS[^\n]*AMBIGUOUS/, text);
   assert.match(text, /\| AMBIGUOUS \|/, text);
   assert.match(text, /2 ambiguous/, text);
 });

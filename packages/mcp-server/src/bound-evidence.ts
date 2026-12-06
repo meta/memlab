@@ -268,14 +268,20 @@ const CONTAINER_WORDS = new Set([
   'lru',
 ]);
 
+// Entry-count words that never measure one item: `maxSessionCount` counts
+// sessions, where `maxImageSize` beside `images` may be one image's size.
+const TALLY_WORDS = new Set(['count', 'entries', 'items', 'capacity']);
+
 /**
  * An owner object's field caps the collection only when its name says it
  * counts entries (`limit`, `maxSize`, `capacity`), is the collection's name
- * and nothing else (`maxSessions` beside `sessions`), or counts the entries
- * of a container named like the owner (`maxCacheSize` on a `ThumbCache`).
- * Any other limit on the owner (`maxWidth`, `maxRetries`, `rateLimit`), or
- * on one item named like it (`maxImageSize` on an `ImageCache`,
- * `maxPhotoWidth` beside `photoCache`), is not a size, and reading it as one
+ * and nothing else (`maxSessions` beside `sessions`, or `maxSessionCount`,
+ * the singular with a word that only counts), or counts the entries of the
+ * owner itself (`maxCacheSize` on a `ThumbCache`). Any other limit on the
+ * owner (`maxWidth`, `maxRetries`, `rateLimit`), on one item named like it
+ * (`maxImageSize` on an `ImageCache` or beside `images`, `maxPhotoWidth`
+ * beside `photoCache`), or on another container (`maxRetryQueueSize` on an
+ * `UploadQueue`) is not this collection's size, and reading it as one
  * cleared an unbounded collection.
  */
 function objectCapNamesCollection(
@@ -287,18 +293,25 @@ function objectCapNamesCollection(
   const counts = (w: string): boolean =>
     GENERIC_WORDS.has(w) || ENTRY_COUNT_WORDS.has(w);
   if (words.every(counts)) return true;
-  const held = new Set(heldAs.flatMap(h => nameWords(h)));
+  const heldWords = heldAs.flatMap(h => nameWords(h));
+  const held = new Set(
+    words.some(w => TALLY_WORDS.has(w))
+      ? heldWords.flatMap(singulars)
+      : heldWords,
+  );
   if (
-    scopeCapNamesCollection(capName, heldAs) &&
+    words.some(w => !GENERIC_WORDS.has(w) && held.has(w)) &&
     words.every(w => counts(w) || held.has(w))
   ) {
     return true;
   }
+  const owner = new Set(nameWords(ownerName));
   const at = words.findIndex(w => ENTRY_COUNT_WORDS.has(w));
   return (
     at > 0 &&
     CONTAINER_WORDS.has(words[at - 1]) &&
-    scopeCapNamesCollection(capName, [ownerName])
+    owner.has(words[at - 1]) &&
+    words.every(w => counts(w) || owner.has(w) || held.has(w))
   );
 }
 

@@ -233,6 +233,42 @@ class SessionPoolFixture {
 }
 const sessionPool = new SessionPoolFixture();
 for (let i = 0; i < 300; i++) sessionPool.sessionMap.set(`r${i}`, {i});
+// A count cap naming the collection in the singular, and a size cap on
+// another container than the collection, named like the owner.
+class PeerTableFixture {
+  constructor() {
+    this.sessions = new Map();
+    this.maxSessionCount = 100;
+  }
+}
+const peerTable = new PeerTableFixture();
+for (let i = 0; i < 40; i++) peerTable.sessions.set(`s${i}`, {i});
+class AlbumFixture {
+  constructor() {
+    this.images = new Map();
+    this.maxImageSize = 2048;
+  }
+}
+const album = new AlbumFixture();
+for (let i = 0; i < 300; i++) album.images.set(`a${i}`, {i});
+class UploadQueueFixture {
+  constructor() {
+    this.pending = new Map();
+    this.retryQueue = [];
+    this.maxRetryQueueSize = 500;
+  }
+}
+const uploadQueue = new UploadQueueFixture();
+for (let i = 0; i < 300; i++) uploadQueue.pending.set(`u${i}`, {i});
+class PreviewCacheFixture {
+  constructor() {
+    this.store = new Map();
+    this.thumbQueue = [];
+    this.maxPreviewQueueSize = 500;
+  }
+}
+const previewCache = new PreviewCacheFixture();
+for (let i = 0; i < 300; i++) previewCache.store.set(`v${i}`, {i});
 const scopeReader = () => [
   RENDER_INFO_SIZE_LIMIT,
   tracedScope,
@@ -254,6 +290,10 @@ globalThis.__boundFixture = {
   imageCache,
   photoGallery,
   sessionPool,
+  peerTable,
+  album,
+  uploadQueue,
+  previewCache,
   capped,
   lru,
   unboundedFixture,
@@ -415,6 +455,12 @@ test("a limit on its owner that is not the collection's size is not a cap", () =
   );
   assert.equal(named.verdict, 'bounded-by-cap', named.lines.join('\n'));
   assert.match(named.summary, /maxSessions` = 100/);
+  const singular = boundEvidence(
+    snapN,
+    mapOf(snapN, 'PeerTableFixture', 'sessions'),
+  );
+  assert.equal(singular.verdict, 'bounded-by-cap', singular.lines.join('\n'));
+  assert.match(singular.summary, /maxSessionCount` = 100/);
 });
 
 test('a per-item limit named like the owner or the collection is not a cap', () => {
@@ -422,6 +468,9 @@ test('a per-item limit named like the owner or the collection is not a cap', () 
     ['ImageCacheFixture', 'store', 'maxImageSize'],
     ['PhotoGalleryFixture', 'photoCache', 'maxPhotoWidth'],
     ['SessionPoolFixture', 'sessionMap', 'maxSessionRetries'],
+    ['AlbumFixture', 'images', 'maxImageSize'],
+    ['UploadQueueFixture', 'pending', 'maxRetryQueueSize'],
+    ['PreviewCacheFixture', 'store', 'maxPreviewQueueSize'],
   ]) {
     const b = boundEvidence(snapN, mapOf(snapN, holder, prop));
     const text = b.lines.join('\n');

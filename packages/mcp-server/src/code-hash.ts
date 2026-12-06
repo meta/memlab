@@ -361,8 +361,16 @@ const CHAIN_NEXT: Record<ChainUnit, readonly ChainUnit[]> = {
   q: ['dot'],
 };
 
-function chainUnit(t: Token, step: 1 | -1): ChainUnit | null {
-  if (t.kind === 'word') return CHAIN_KEYWORDS.has(t.text) ? null : 'word';
+/**
+ * The chain unit `solid[k]` is. A keyword right after a `.` (not a spread's
+ * `...`) is a property name: `rec.new.value`.
+ */
+function chainUnit(solid: Token[], k: number, step: 1 | -1): ChainUnit | null {
+  const t = solid[k];
+  if (t.kind === 'word') {
+    const member = solid[k - 1]?.text === '.' && solid[k - 2]?.text !== '.';
+    return CHAIN_KEYWORDS.has(t.text) && !member ? null : 'word';
+  }
   if (t.kind !== 'punct') return null;
   if (t.text === '.') return 'dot';
   if (t.text === '?') return 'q';
@@ -387,7 +395,7 @@ function chainSpan(
   for (;;) {
     const t = solid[k];
     if (t == null) break;
-    const unit = chainUnit(t, step);
+    const unit = chainUnit(solid, k, step);
     if (unit == null) break;
     if (prev == null) {
       if (unit === 'dot' || unit === 'q') break;

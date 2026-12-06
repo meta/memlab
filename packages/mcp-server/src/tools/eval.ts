@@ -740,7 +740,7 @@ function containerKind(v: object): Container | null {
     const tag = Object.prototype.toString.call(v);
     if (tag === '[object Map]') return 'map';
     if (tag === '[object Set]') return 'set';
-    if (tag === '[object Object]') return 'object';
+    if (tag === '[object Object]' || tag === '[object Error]') return 'object';
   } catch {
     // A revoked proxy: nothing readable is held.
   }
@@ -748,17 +748,18 @@ function containerKind(v: object): Container | null {
 }
 
 /**
- * The `[key, value]` pairs a container holds, as far as they can be read: a
- * field whose getter throws is left out, and an iteration a proxy trap stops
- * keeps what it had read.
+ * The `[key, value]` pairs a container holds, as far as they can be read
+ * (every own field of an object or Error, symbol and non-enumerable keys
+ * included): a field whose getter throws is left out, and an iteration a
+ * proxy trap stops keeps what it had read.
  */
 function heldEntries(v: object, kind: Container): Array<[unknown, unknown]> {
   const out: Array<[unknown, unknown]> = [];
   try {
     if (kind === 'object') {
-      for (const k of Object.keys(v)) {
+      for (const k of Reflect.ownKeys(v)) {
         try {
-          out.push([k, (v as Record<string, unknown>)[k]]);
+          out.push([k, (v as Record<PropertyKey, unknown>)[k]]);
         } catch {
           // A getter that throws holds nothing readable.
         }
@@ -836,13 +837,28 @@ export function detachHeapObjects(value: unknown): unknown {
         for (const [, x] of heldEntries(v, kind)) set.add(copy(x));
       });
     } else if (kind === 'object') {
-      const obj = Object.create(Object.getPrototypeOf(v)) as Record<
-        string,
-        unknown
-      >;
+      const obj = Object.create(Object.getPrototypeOf(v)) as object;
       out = obj;
+      // Defined, not assigned: an own `__proto__` key or a field shadowing a
+      // getter-only accessor on the prototype stays a field of the copy.
       fill.push(() => {
-        for (const [k, x] of heldEntries(v, kind)) obj[k as string] = copy(x);
+        for (const [k, x] of heldEntries(v, kind)) {
+          let enumerable = true;
+          try {
+            enumerable = Object.prototype.propertyIsEnumerable.call(
+              v,
+              k as PropertyKey,
+            );
+          } catch {
+            // A proxy trap that throws: the field is listed.
+          }
+          Object.defineProperty(obj, k as PropertyKey, {
+            value: copy(x),
+            writable: true,
+            enumerable,
+            configurable: true,
+          });
+        }
       });
     }
     copies.set(v, out);
@@ -6933,7 +6949,12 @@ export async function runEval({
     // the only thing that can meaningfully outlive the heap they came from.
     const remember = <T>(name: string, value: T): T => {
       updateEvalStore(store => {
-        store[name] = value;
+        Object.defineProperty(store, name, {
+          value,
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        });
       });
       return value;
     };

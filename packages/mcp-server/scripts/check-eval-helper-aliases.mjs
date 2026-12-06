@@ -223,3 +223,33 @@ test('nodes put into a saved or loaded container later in the eval are kept as b
     brief,
   );
 });
+
+test('a saved object keeps every own field as a field: __proto__, shadowed getters, symbols, hidden keys', async () => {
+  const brief = ['id', 'name', 'self_size', 'type'];
+  const {text} = await evalOn({
+    code:
+      "const n = helpers.byIds(helpers.byClass('AliasRegistryFixture'))[0]; " +
+      'const parsed = JSON.parse(\'{"__proto__": {"polluted": 1}}\'); parsed.n = n; ' +
+      "helpers.save('alias_proto_key', parsed); " +
+      'class Shadowed { get label() { return 0; } } ' +
+      'const shadow = Object.create(Shadowed.prototype); ' +
+      "Object.defineProperty(shadow, 'label', {value: 5, enumerable: true}); shadow.n = n; " +
+      "helpers.save('alias_shadowed', shadow); " +
+      "const hidden = {}; Object.defineProperty(hidden, 'n', {value: n}); " +
+      "const err = new Error('e'); err.n = n; " +
+      "helpers.save('alias_unlisted', {[Symbol.for('alias_n')]: n, hidden, err}); " +
+      'result = 1;',
+  });
+  const parsed = getSavedResult('alias_proto_key').value;
+  assert.ok(Object.hasOwn(parsed, '__proto__'), text);
+  assert.equal(parsed.polluted, undefined);
+  assert.deepEqual(Object.keys(parsed.n).sort(), brief);
+  const shadow = getSavedResult('alias_shadowed').value;
+  assert.equal(Object.getOwnPropertyDescriptor(shadow, 'label')?.value, 5);
+  assert.deepEqual(Object.keys(shadow.n).sort(), brief);
+  const unlisted = getSavedResult('alias_unlisted').value;
+  assert.deepEqual(Object.keys(unlisted[Symbol.for('alias_n')]).sort(), brief);
+  assert.deepEqual(Object.keys(unlisted.hidden.n).sort(), brief);
+  assert.ok(!Object.keys(unlisted.hidden).includes('n'));
+  assert.deepEqual(Object.keys(unlisted.err.n).sort(), brief);
+});

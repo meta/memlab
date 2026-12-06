@@ -450,6 +450,67 @@ test('memlab_census reads settle with the shared drain bar and prints the shared
   );
 });
 
+test('memlab_census says "appeared only after settle" only for a population absent on every driven rung', async () => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'settle-census-'));
+  fs.mkdirSync(path.join(out, 'snapshots'));
+  // Shapes nothing else in this process has, built field by field so no
+  // literal's boilerplate outlives them: a rung can hold none.
+  const shaped = keys => () => {
+    const o = {};
+    for (const k of keys) o[k] = [];
+    return o;
+  };
+  const plan = [
+    ['rung_00_c0', 50, 0],
+    ['rung_01_c10', 20, 0],
+    ['rung_02_c20', 0, 0],
+    ['rung_03_c30', 0, 0],
+    ['rung_99_settle', 30, 12],
+  ];
+  const files = plan.map(([name, back, late]) => {
+    globalThis.__settleFixture = {
+      back: Array.from(
+        {length: back},
+        shaped(['cacheVersion', 'next', 'prev']),
+      ),
+      late: Array.from({length: late}, shaped(['memoizedProps', 'stateNode'])),
+    };
+    return v8.writeHeapSnapshot(
+      path.join(out, 'snapshots', `${name}.heapsnapshot`),
+    );
+  });
+  delete globalThis.__settleFixture;
+  fs.writeFileSync(
+    path.join(out, 'run.json'),
+    JSON.stringify({
+      rungs: files
+        .slice(0, 4)
+        .map((f, i) => ({index: i, path: f, cycles: i * 10})),
+      settle_rung: {path: files[4], after_rung_index: 3},
+    }),
+  );
+  const handler = handlerOf(registerCensus);
+  const text = textOf(
+    await handler({
+      run_dir: out,
+      metrics: ['lru_cache_nodes', 'react_fibers'],
+    }),
+  );
+  const row = name => text.split('\n').find(l => l.startsWith(`| ${name} `));
+  // 50 → 20 → 0 → 0, then 30 at settle: it was there at the first rung.
+  assert.match(row('lru_cache_nodes'), /\|\s*50\s*\|\s*20\s*\|\s*0\s*\|/, text);
+  assert.doesNotMatch(
+    row('lru_cache_nodes'),
+    /appeared only after settle/,
+    text,
+  );
+  assert.match(
+    row('react_fibers'),
+    /\|\s*0\s*\|\s*12\s*\|.*appeared only after settle\s*\|$/,
+    text,
+  );
+});
+
 test('pending promises by creator does not count a creator back at its baseline as held', async () => {
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'settle-creator-'));
   fs.mkdirSync(path.join(out, 'snapshots'));
