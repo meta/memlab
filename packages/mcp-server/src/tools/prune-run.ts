@@ -51,6 +51,46 @@ function keptIndices(keep: Keep, driven: number): Set<number> {
   return out;
 }
 
+/** Older than this, a staging archive is not one a running compress is writing. */
+const STALE_STAGING_MS = 3600_000;
+
+/**
+ * Remove the staging archives (`<rung>.gz.<hex>.tmp`) a compress that was
+ * killed mid-gzip left beside these rungs; how many were removed.
+ */
+function removeStaleStaging(rungs: string[]): number {
+  const byDir = new Map<string, Set<string>>();
+  for (const f of rungs) {
+    const names = byDir.get(path.dirname(f)) ?? new Set<string>();
+    names.add(path.basename(f));
+    byDir.set(path.dirname(f), names);
+  }
+  let removed = 0;
+  for (const [dir, names] of byDir) {
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const m = /^(.+)\.gz\.[0-9a-f]{18}\.tmp$/.exec(entry);
+      if (m == null || !names.has(m[1])) continue;
+      const p = path.join(dir, entry);
+      try {
+        const st = fs.lstatSync(p);
+        if (st.isFile() && Date.now() - st.mtimeMs > STALE_STAGING_MS) {
+          fs.unlinkSync(p);
+          removed++;
+        }
+      } catch {
+        // Removed meanwhile, or not ours to remove.
+      }
+    }
+  }
+  return removed;
+}
+
 function sizeOf(p: string): number {
   try {
     return fs.statSync(p).size;
@@ -79,6 +119,37 @@ function hasGzipBinary(): boolean {
     }
   }
   return gzipAvailable;
+}
+
+/**
+ * Null when the archive decompresses to exactly the rung's bytes, else why
+ * not. Streamed: neither copy is held in memory.
+ */
+async function archiveMatches(
+  archive: string,
+  file: string,
+): Promise<string | null> {
+  const digest = (stream: NodeJS.ReadableStream): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const hash = crypto.createHash('sha256');
+      stream.on('data', (chunk: Buffer) => hash.update(chunk));
+      stream.on('end', () => resolve(hash.digest('hex')));
+      stream.on('error', reject);
+    });
+  try {
+    const gunzip = zlib.createGunzip();
+    const raw = fs.createReadStream(archive);
+    raw.on('error', err => gunzip.destroy(err));
+    const [unpacked, plain] = await Promise.all([
+      digest(raw.pipe(gunzip)),
+      digest(fs.createReadStream(file)),
+    ]);
+    return unpacked === plain
+      ? null
+      : 'the archive decompresses to other bytes than the rung';
+  } catch (err) {
+    return `the archive does not decompress: ${err instanceof Error ? err.message : String(err)}`;
+  }
 }
 
 function verifyArchive(file: string, originalBytes: number): string | null {
@@ -341,6 +412,13 @@ export function registerPruneRun(server: McpServer): void {
         let after = 0;
         for (const r of rows) {
           before += r.bytes;
+          // A compress interrupted between writing the verified archive and
+          // unlinking the rung left both; this pass finishes it.
+          const unfinished =
+            r.action === 'already compressed' &&
+            mode !== 'delete' &&
+            fs.existsSync(r.file);
+          if (unfinished) r.action = 'compress';
           if (r.action === 'keep' || r.action === 'already compressed') {
             after += r.bytes;
             continue;
@@ -349,7 +427,11 @@ export function registerPruneRun(server: McpServer): void {
             // A gzip ratio is not knowable without doing the work; 7x is the
             // middle of the 5-10x a heap snapshot actually achieves, and the
             // estimate is labelled as one.
-            after += r.action === 'compress' ? Math.round(r.bytes / 7) : 0;
+            after += unfinished
+              ? sizeOf(`${r.file}.gz`)
+              : r.action === 'compress'
+                ? Math.round(r.bytes / 7)
+                : 0;
             continue;
           }
           // The `.gz` form counts as present: a delete pass over an
@@ -365,26 +447,41 @@ export function registerPruneRun(server: McpServer): void {
           }
           try {
             if (r.action === 'compress') {
-              // Random, not the pid, and `gzipToFile` opens it with `wx`:
-              // a predictable staging path beside the rung can be
-              // pre-created by another local user.
-              const tmp = `${r.file}.gz.${crypto.randomBytes(9).toString('hex')}.tmp`;
-              gzipToFile(r.file, tmp);
-              // VERIFIED before the original is unlinked. A `gzip` writing
-              // to a filling disk can exit 0 having produced a truncated
-              // archive — and this tool is most often run precisely because
-              // the disk is filling. Decompressing the archive back and
-              // comparing its byte count against the rung is the only check
-              // that catches that before the only other copy is deleted.
-              const bad = verifyArchive(tmp, sizeOf(r.file));
-              if (bad != null) {
-                fs.unlinkSync(tmp);
-                throw new Error(
-                  `${bad} — refusing to replace the rung. The disk may be full.`,
-                );
+              if (unfinished) {
+                // This archive was not written from the rung in this pass:
+                // a rung captured again beside an older archive is another
+                // capture of the same length.
+                const bad =
+                  verifyArchive(`${r.file}.gz`, sizeOf(r.file)) ??
+                  (await archiveMatches(`${r.file}.gz`, r.file));
+                if (bad != null) {
+                  throw new Error(
+                    `${bad} — the archive beside the rung does not match it, so both were left in place.`,
+                  );
+                }
+                fs.unlinkSync(r.file);
+              } else {
+                // Random, not the pid, and `gzipToFile` opens it with `wx`:
+                // a predictable staging path beside the rung can be
+                // pre-created by another local user.
+                const tmp = `${r.file}.gz.${crypto.randomBytes(9).toString('hex')}.tmp`;
+                gzipToFile(r.file, tmp);
+                // VERIFIED before the original is unlinked. A `gzip` writing
+                // to a filling disk can exit 0 having produced a truncated
+                // archive — and this tool is most often run precisely because
+                // the disk is filling. Decompressing the archive back and
+                // comparing its byte count against the rung is the only check
+                // that catches that before the only other copy is deleted.
+                const bad = verifyArchive(tmp, sizeOf(r.file));
+                if (bad != null) {
+                  fs.unlinkSync(tmp);
+                  throw new Error(
+                    `${bad} — refusing to replace the rung. The disk may be full.`,
+                  );
+                }
+                fs.renameSync(tmp, `${r.file}.gz`);
+                fs.unlinkSync(r.file);
               }
-              fs.renameSync(tmp, `${r.file}.gz`);
-              fs.unlinkSync(r.file);
               // Or compressing would throw the rung's cache away: the sidecar
               // records the size and mtime of a file that no longer exists.
               // A sidecar that fails to re-key still records the
@@ -420,6 +517,9 @@ export function registerPruneRun(server: McpServer): void {
           }
         }
 
+        const staleStaging =
+          mode === 'dry_run' ? 0 : removeStaleStaging(rows.map(r => r.file));
+
         const lines: string[] = [
           `## Prune \`${path.basename(run_dir.replace(/\/$/, ''))}\` — ${mode === 'dry_run' ? 'DRY RUN' : mode}`,
           '',
@@ -442,6 +542,12 @@ export function registerPruneRun(server: McpServer): void {
             ...failed.map(f => `- ${f}`),
             '',
             'The reclaimed figure above covers only the rungs that succeeded. Re-running is safe: a rung already compressed is skipped.',
+          );
+        }
+        if (staleStaging > 0) {
+          lines.push(
+            '',
+            `Removed ${formatNumber(staleStaging)} partial archive(s) (\`<rung>.gz.<hex>.tmp\`) an interrupted compress left behind.`,
           );
         }
         if (leftovers.length > 0) {

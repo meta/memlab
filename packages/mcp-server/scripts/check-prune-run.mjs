@@ -22,6 +22,7 @@ import assert from 'assert/strict';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import zlib from 'zlib';
 import {after, test} from 'node:test';
 import {fileURLToPath, pathToFileURL} from 'url';
 
@@ -102,6 +103,68 @@ test('a compressed rung keeps its sidecar and marker', async () => {
   assert.ok(fs.existsSync(`${files[1]}.gz`));
   assert.ok(fs.existsSync(`${files[1]}.memlab-index.json`));
   assert.ok(fs.existsSync(`${files[1]}.ready`));
+});
+
+test('a compress pass finishes one interrupted after its archive was written', async () => {
+  const files = round('resume');
+  const gz = `${files[1]}.gz`;
+  fs.writeFileSync(gz, zlib.gzipSync(fs.readFileSync(files[1])));
+  const stale = `${files[2]}.gz.0123456789abcdef01.tmp`;
+  fs.writeFileSync(stale, 'partial');
+  const old = new Date(Date.now() - 2 * 3600_000);
+  fs.utimesSync(stale, old, old);
+  const live = `${files[2]}.gz.fedcba9876543210ff.tmp`;
+  fs.writeFileSync(live, 'being written');
+  const text = await prune({
+    run_dir: path.dirname(path.dirname(files[0])),
+    mode: 'compress',
+  });
+  assert.equal(fs.existsSync(files[1]), false, text);
+  assert.ok(fs.existsSync(gz), text);
+  assert.ok(fs.existsSync(`${files[1]}.memlab-index.json`), text);
+  assert.equal(fs.existsSync(stale), false, text);
+  assert.ok(fs.existsSync(live), text);
+  assert.match(
+    text,
+    /\| rung_01_c10\.heapsnapshot +\| [^|]+ \| compress +\|/,
+    text,
+  );
+  assert.match(text, /Removed 1 partial archive/, text);
+});
+
+test('an archive that does not match the rung beside it leaves both', async () => {
+  const files = round('mismatch');
+  const gz = `${files[1]}.gz`;
+  fs.writeFileSync(gz, zlib.gzipSync('{}'));
+  const text = await prune({
+    run_dir: path.dirname(path.dirname(files[0])),
+    mode: 'compress',
+  });
+  assert.ok(fs.existsSync(files[1]), text);
+  assert.ok(fs.existsSync(gz), text);
+  assert.match(
+    text,
+    /rung_01_c10\.heapsnapshot: .*does not match it, so both were left in place/,
+    text,
+  );
+});
+
+test('an archive of other bytes of the same length leaves the rung', async () => {
+  const files = round('same-length');
+  const gz = `${files[1]}.gz`;
+  const bytes = fs.statSync(files[1]).size;
+  fs.writeFileSync(gz, zlib.gzipSync('x'.repeat(bytes)));
+  const text = await prune({
+    run_dir: path.dirname(path.dirname(files[0])),
+    mode: 'compress',
+  });
+  assert.ok(fs.existsSync(files[1]), text);
+  assert.ok(fs.existsSync(gz), text);
+  assert.match(
+    text,
+    /rung_01_c10\.heapsnapshot: .*does not match it, so both were left in place/,
+    text,
+  );
 });
 
 test('a delete pass removes what an earlier deletion left beside a rung', async () => {
