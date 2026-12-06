@@ -427,10 +427,12 @@ export function registerCensus(server: McpServer): void {
           let verdict = '—';
           if (settled != null) {
             const v = settleVerdict(ys[0], last, settled);
+            // A population the driven rungs did not grow has no drain bar,
+            // but one that is larger after idle grew while nothing drove it.
             if (v != null) verdict = `**${v}**`;
             else if (last === 0 && settled > 0) {
               verdict = 'appeared only after settle';
-            }
+            } else if (settled > last) verdict = 'grew after settle';
           }
           return [
             k,
@@ -480,7 +482,7 @@ export function registerCensus(server: McpServer): void {
               roundSettled
               ? ''
               : '_⚠ No settle rung in this round, so no population here can be called a leak — a rising count is equally consistent with in-flight backlog. Re-drive with the runner default (`--settle-minutes 7`)._'
-            : '_Settle verdict: **HELD** when more than a tenth of the driven growth is still there at the settle rung (retention), **DRAINED** when a tenth or less is (backlog); a population that did not grow has none. Both look identical on a growth ladder._',
+            : '_Settle verdict: **HELD** when more than a tenth of the driven growth is still there at the settle rung (retention), **DRAINED** when a tenth or less is (backlog); a population that did not grow has none, unless it is larger at settle than at the last driven rung (`grew after settle`; `appeared only after settle` from 0), which is growth nothing drove. Both look identical on a growth ladder._',
         ];
         return toolResult(lines.join('\n'));
       } catch (err) {

@@ -383,17 +383,21 @@ test('memlab_census reads one segment of a split run, with its own settle rung',
 test('memlab_census reads settle with the shared drain bar and prints the shared Shape', async () => {
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'settle-census-'));
   fs.mkdirSync(path.join(out, 'snapshots'));
-  const plan = [
-    ['rung_00_c0', 100, 0],
-    ['rung_01_c10', 120, 10],
-    ['rung_02_c20', 140, 20],
-    ['rung_03_c30', 150, 30],
-    ['rung_99_settle', 101, 30],
+  const DetachedP = {'Detached HTMLParagraphElement': function () {}}[
+    'Detached HTMLParagraphElement'
   ];
-  const files = plan.map(([name, divs, spans]) => {
+  const plan = [
+    ['rung_00_c0', 100, 0, 50],
+    ['rung_01_c10', 120, 10, 50],
+    ['rung_02_c20', 140, 20, 50],
+    ['rung_03_c30', 150, 30, 50],
+    ['rung_99_settle', 101, 30, 200],
+  ];
+  const files = plan.map(([name, divs, spans, paras]) => {
     globalThis.__settleFixture = {
       divs: Array.from({length: divs}, () => new DetachedDiv()),
       spans: Array.from({length: spans}, () => new DetachedSpan()),
+      paras: Array.from({length: paras}, () => new DetachedP()),
     };
     return v8.writeHeapSnapshot(
       path.join(out, 'snapshots', `${name}.heapsnapshot`),
@@ -414,7 +418,11 @@ test('memlab_census reads settle with the shared drain bar and prints the shared
     await handler({
       run_dir: out,
       metrics: ['detached'],
-      class_names: ['Detached HTMLDivElement', 'Detached HTMLSpanElement'],
+      class_names: [
+        'Detached HTMLDivElement',
+        'Detached HTMLSpanElement',
+        'Detached HTMLParagraphElement',
+      ],
     }),
   );
   assert.match(
@@ -432,6 +440,12 @@ test('memlab_census reads settle with the shared drain bar and prints the shared
   assert.match(
     row('class:Detached HTMLSpanElement'),
     /\|\s*linear\s*\|\s*\+10\s*\|\s*\*\*HELD\*\*\s*\|$/,
+    text,
+  );
+  // Flat while driven, larger after idle: growth nothing drove.
+  assert.match(
+    row('class:Detached HTMLParagraphElement'),
+    /\|\s*grew after settle\s*\|$/,
     text,
   );
 });
