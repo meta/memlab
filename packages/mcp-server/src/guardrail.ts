@@ -664,6 +664,8 @@ export function installAnalysisGuardrail(server: McpServer): void {
         // Timed in `finally`, so calls that time out or throw count too.
         const started = Date.now();
         const startEvictionSeq = evictionSeq();
+        // A call promoted to a job is counted by the job, when it ends.
+        let promoted = false;
         try {
           // `extra` is the second argument for a schema tool, the first
           // otherwise.
@@ -717,26 +719,45 @@ export function installAnalysisGuardrail(server: McpServer): void {
             const job = startJob(
               name,
               async jobExtra => {
-                const {result, stats, evicted, reparsed} =
-                  await runWithRungStats(() =>
-                    withFileSizeLimit(fileLimitOf(params), () =>
-                      runWithReadScope(() =>
-                        withToolCallRecord(name, params, async () =>
-                          ref != null
-                            ? withSnapshotRef(ref, () =>
-                                inner(params, jobExtra),
-                              )
-                            : inner(params, jobExtra),
+                const jobStarted = Date.now();
+                let failed = true;
+                try {
+                  const {result, stats, evicted, reparsed} =
+                    await runWithRungStats(() =>
+                      withFileSizeLimit(fileLimitOf(params), () =>
+                        runWithReadScope(() =>
+                          withToolCallRecord(name, params, async () =>
+                            ref != null
+                              ? withSnapshotRef(ref, () =>
+                                  inner(params, jobExtra),
+                                )
+                              : inner(params, jobExtra),
+                          ),
                         ),
                       ),
-                    ),
-                  );
-                return finish(result, stats, evicted, reparsed, false);
+                    );
+                  const out = finish(result, stats, evicted, reparsed, false);
+                  failed =
+                    (out as {isError?: unknown} | null)?.isError === true;
+                  return out;
+                } catch (e) {
+                  // As in the foreground: a timeout is counted as one, not
+                  // as an error.
+                  if (e instanceof ScanTimeoutError) {
+                    recordCallTimeout();
+                    failed = false;
+                  }
+                  throw e;
+                } finally {
+                  recordCall(name, Date.now() - jobStarted);
+                  if (failed) recordCallError();
+                }
               },
               key,
               {predictedMs: est.ms},
             );
             if (typeof job !== 'string') {
+              promoted = true;
               return toolResult(
                 autoJobReply(
                   name,
@@ -790,7 +811,7 @@ export function installAnalysisGuardrail(server: McpServer): void {
           }
           throw e;
         } finally {
-          recordCall(name, Date.now() - started);
+          if (!promoted) recordCall(name, Date.now() - started);
           endAnalysisBudget();
         }
       };

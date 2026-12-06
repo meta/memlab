@@ -11,7 +11,8 @@
 /**
  * Unit tests for auto-job promotion (auto-job.ts): a ladder call whose rungs
  * left to parse predict more than the foreground budget becomes a job; its
- * result (guardrail.ts) reaches `memlab_job_status` with its notes intact.
+ * result (guardrail.ts) reaches `memlab_job_status` with its notes intact,
+ * and its outcome and duration count in the session's usage.
  *
  *   npm run build-pkg && npm run test-units
  *
@@ -259,4 +260,36 @@ test('a job result keeps its explanatory notes until memlab_job_status shows the
   );
   assert.ok(text.includes(note), text);
   assert.doesNotMatch(text, /already shown in this session were omitted/);
+});
+
+test("a job's error, timeout and duration count in session_usage", async () => {
+  const {z} = await import('zod');
+  const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
+  const {toolResult} = await load('utils.js');
+  const {ScanTimeoutError} = await load('analysis-budget.js');
+  const {perfSnapshot, sessionUsage} = await load('perf-stats.js');
+  const {server, call, collect} = await guardedServer();
+  const run = async (name, body) => {
+    server.tool(name, 'fake', {paths: z.array(z.string()).optional()}, body);
+    return collect(await call(name, {background: true}));
+  };
+  const before = sessionUsage();
+  await run('memlab_replicate', async () => {
+    throw new Error('rung 3 failed to parse');
+  });
+  await run('memlab_settle_check', async () => {
+    throw new ScanTimeoutError(1, 10);
+  });
+  await run('memlab_ab_compare', async () => {
+    await new Promise(r => setTimeout(r, 200));
+    return toolResult('fine', null);
+  });
+  const after = sessionUsage();
+  assert.equal(after.errors - before.errors, 1);
+  assert.equal(after.timeouts - before.timeouts, 1);
+  const ab = perfSnapshot(1000).slowestTools.find(
+    t => t.tool === 'memlab_ab_compare',
+  );
+  assert.equal(ab.count, 1);
+  assert.ok(ab.lastMs >= 190, `${ab.lastMs} ms`);
 });
