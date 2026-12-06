@@ -1775,6 +1775,44 @@ await shapeCheck(
 );
 
 await shapeCheck(
+  'analyze_run: a run.json rung without `index` is numbered by its position',
+  async () => {
+    const run = path.join(tmp, 'no-index-round');
+    fs.mkdirSync(run, {recursive: true});
+    fs.writeFileSync(
+      path.join(run, 'run.json'),
+      JSON.stringify({
+        rungs: [nodeSnapshot, nodeSnapshotLater].map((f, i) => ({
+          path: f,
+          cycles: i * 10,
+        })),
+      }),
+    );
+    const {text} = await call('memlab_analyze_run', {
+      run_json: run,
+      skip_deep_dive: true,
+    });
+    assert(!/undefined/.test(text), `undefined in: ${text.slice(0, 900)}`);
+    assert(
+      /^\|\s*0 \|\s*0 \|/m.test(text) && /^\|\s*1 \|\s*10 \|/m.test(text),
+      `rung column: ${text.slice(0, 900)}`,
+    );
+    assert(/for rung 0 or 1\./.test(text), `heap note: ${text.slice(0, 900)}`);
+  },
+);
+
+await shapeCheck(
+  'snapshot_header: a local file is not described as a cached download',
+  async () => {
+    const {text} = await call('memlab_snapshot_header', {
+      file_path: nodeSnapshot,
+    });
+    assert(/Loadable/.test(text), text);
+    assert(!/re-download|fetched file/.test(text), text);
+  },
+);
+
+await shapeCheck(
   "explain_delta: run_dir reads that round's rungs, not another round's of the same name",
   async () => {
     const round = (name, files) => {

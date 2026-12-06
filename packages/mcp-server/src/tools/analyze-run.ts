@@ -361,8 +361,12 @@ export function registerAnalyzeRun(server: McpServer): void {
         const manifest = JSON.parse(
           fs.readFileSync(manifestPath, 'utf8'),
         ) as RunManifest;
-        const rungs = (manifest.rungs ?? []).filter(r => fs.existsSync(r.path));
-        const missing = (manifest.rungs ?? []).length - rungs.length;
+        const listed = (manifest.rungs ?? []).map((r, i) => ({
+          ...r,
+          index: r.index ?? i,
+        }));
+        const rungs = listed.filter(r => fs.existsSync(r.path));
+        const missing = listed.length - rungs.length;
         if (rungs.length < 2) {
           return errorResult(
             `The run has ${rungs.length} readable rung(s); the protocol needs at least 2. ` +

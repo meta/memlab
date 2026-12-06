@@ -137,7 +137,7 @@ export function registerSnapshotHeader(server: McpServer): void {
 
         if (fitsNodes && fitsEdges) {
           lines.push(
-            `✓ Loadable — under the ceiling on both nodes and edges. Load it with memlab_load_snapshot({file_path: "${file_path}"}); the fetched file is cached so it won't re-download.`,
+            `✓ Loadable — under the ceiling on both nodes and edges. Load it with memlab_load_snapshot({file_path: "${file_path}"})${fetchedFrom ? "; the fetched file is cached so it won't re-download" : ''}.`,
           );
         } else {
           const over =
