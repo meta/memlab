@@ -185,7 +185,9 @@ async function creatorLadder(
       series[series.length - 1],
       settled,
     );
-    if (slope > 0) {
+    // A positive slope alone counts a creator back at its baseline
+    // (0 → 50 → 100 → 0) as one that holds its reactions.
+    if (slope > 0 && series[series.length - 1] > series[0]) {
       if (verdict === 'DRAINED') drainedGrowers++;
       else growing++;
     }

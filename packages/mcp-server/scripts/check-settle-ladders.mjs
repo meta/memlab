@@ -415,3 +415,50 @@ test('memlab_census reads settle with the shared drain bar and prints the shared
     text,
   );
 });
+
+test('pending promises by creator does not count a creator back at its baseline as held', async () => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'settle-creator-'));
+  fs.mkdirSync(path.join(out, 'snapshots'));
+  const plan = [
+    ['rung_00_c0', 1],
+    ['rung_01_c10', 50],
+    ['rung_02_c20', 100],
+    ['rung_03_c30', 1],
+    ['rung_99_settle', 1],
+  ];
+  const files = plan.map(([name, n]) => {
+    globalThis.__settleFixture = {
+      promises: Array.from({length: n}, () => {
+        const pending = new Promise(() => {});
+        pending.then(function backToBaselineFixture() {
+          return 1;
+        });
+        return pending;
+      }),
+    };
+    return v8.writeHeapSnapshot(
+      path.join(out, 'snapshots', `${name}.heapsnapshot`),
+    );
+  });
+  delete globalThis.__settleFixture;
+  fs.writeFileSync(
+    path.join(out, 'run.json'),
+    JSON.stringify({
+      rungs: files
+        .slice(0, 4)
+        .map((f, i) => ({index: i, path: f, cycles: i * 10})),
+      settle_rung: {path: files[4], after_rung_index: 3},
+    }),
+  );
+  const handler = handlerOf(registerPendingPromises);
+  const text = textOf(
+    await handler({
+      run_dir: out,
+      top: 5,
+      group_by: 'creator',
+      include_settle: true,
+    }),
+  );
+  assert.match(text, /backToBaselineFixture/, text);
+  assert.doesNotMatch(text, /creator\(s\) gain reactions every/, text);
+});
