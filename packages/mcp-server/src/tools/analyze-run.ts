@@ -24,10 +24,11 @@ import {
 import {
   clearAllSnapshots,
   evictLeastRecentlyUsed,
-  getSnapshotMetadata,
+  getSessionHandle,
   listSnapshots,
   removeSnapshot,
-  setCurrentSnapshot,
+  restoreCurrentHandle,
+  runWithBorrowedHandle,
   setSnapshot,
   type SnapshotMetadata,
 } from '../heap-state.js';
@@ -272,8 +273,8 @@ export function registerAnalyzeRun(server: McpServer): void {
     'memlab_analyze_run',
     "Point at a leak hunt's `run.json` and get the whole analysis protocol executed in one call: ladder trend, owner attribution for the growth, a detached-DOM population comparison between the first and last rung, dev/automation-artifact classification, and a per-grower adjudication — plus the run's own caveats (gating, relink seams, stall) carried into the write-up. " +
       '`memlab_hunt_report` renders the run and `memlab_leak_report` analyses the ladder; nothing chained them, so how thorough a round got depended on how thorough the operator felt like being, which is the single largest source of variance between rounds. This runs the same sequence every time and states explicitly which steps did not run. ' +
-      'Cost: it loads the ladder transiently for the trend, then holds the FIRST and LAST rung resident together for the attribution and population steps — size `timeout_ms` accordingly (600000+ for a multi-hundred-MB ladder), and expect several minutes. That is past a typical ~120s client tool timeout, so on such a ladder start it with `memlab_start_job` and collect the write-up with `memlab_job_status`. ' +
-      'A full run keeps the snapshots already resident when the two rungs fit beside them, and otherwise unloads the least recently used ones until they do. The top of the write-up says what it unloaded and that the active snapshot is now `run_last`; `skip_deep_dive` leaves resident snapshots alone.',
+      'Cost: it loads the ladder transiently for the trend, then holds the FIRST and LAST rung resident together for the attribution and population steps and releases them when it returns — size `timeout_ms` accordingly (600000+ for a multi-hundred-MB ladder), and expect several minutes. That is past a typical ~120s client tool timeout, so on such a ladder start it with `memlab_start_job` and collect the write-up with `memlab_job_status`. ' +
+      'A full run keeps the snapshots already resident when the two rungs fit beside them, and otherwise unloads the least recently used ones until they do. The top of the write-up says what it unloaded. The active snapshot does not change; `skip_deep_dive` leaves resident snapshots alone.',
     {
       run_json: z
         .string()
@@ -542,7 +543,8 @@ export function registerAnalyzeRun(server: McpServer): void {
 
         // ---- Step 2+: two rungs resident ----
         let unloaded: Array<{handle: string; filePath: string}> = [];
-        const previousActive = getSnapshotMetadata()?.handle ?? null;
+        let loaded = false;
+        const previousActive = getSessionHandle();
         if (skip_deep_dive) {
           unanalyzed.push(
             'owner attribution, detached-DOM population diff and artifact classification (skip_deep_dive was set)',
@@ -552,13 +554,11 @@ export function registerAnalyzeRun(server: McpServer): void {
             ...dropRunRungs(),
             ...makeRoomForRungs([first.path, last.path]),
           ];
-          let loaded = false;
           try {
             await loadRung(first.path, 'run_first');
             await loadRung(last.path, 'run_last');
             loaded = true;
           } catch (err) {
-            dropRunRungs();
             out.push(
               `_Could not hold both rungs resident: ${err instanceof Error ? err.message : String(err)}. Re-run with skip_deep_dive to get the trend alone._`,
               '',
@@ -568,9 +568,9 @@ export function registerAnalyzeRun(server: McpServer): void {
             );
           }
 
+          restoreCurrentHandle(previousActive);
           if (loaded) {
-            setCurrentSnapshot('run_last');
-            out.push(
+            const steps = await runWithBorrowedHandle('run_last', async () => [
               '## 2. Who owns the growth',
               '',
               await runTool(
@@ -625,7 +625,14 @@ export function registerAnalyzeRun(server: McpServer): void {
                 unanalyzed,
               ),
               '',
-            );
+            ]).finally(() => {
+              dropRunRungs();
+              restoreCurrentHandle(previousActive);
+            });
+            out.push(...steps);
+          } else {
+            dropRunRungs();
+            restoreCurrentHandle(previousActive);
           }
         }
 
@@ -669,7 +676,7 @@ export function registerAnalyzeRun(server: McpServer): void {
             `> ⚠ **Unloaded ${unloaded.length} snapshot(s)** that were resident before this call, to make room for the deep dive: ${unloaded.map(m => `\`${m.handle}\` (${m.filePath})`).join(', ')}. Reload with \`memlab_load_snapshot\` and \`keep_previous: true\`.`,
           );
         }
-        const nowActive = getSnapshotMetadata()?.handle ?? null;
+        const nowActive = getSessionHandle();
         if (previousActive != null && nowActive !== previousActive) {
           const kept = listSnapshots().some(m => m.handle === previousActive);
           residency.push(
@@ -683,11 +690,14 @@ export function registerAnalyzeRun(server: McpServer): void {
         const resident = listSnapshots()
           .map(m => m.handle)
           .join(', ');
-        if (resident) {
-          out.push(
-            `_Resident snapshots: ${resident}. Follow up on a specific object with \`memlab_dominator_chain\` / \`memlab_retainer_trace\`, or unload them with \`memlab_snapshots\`._`,
+        const tail: string[] = [];
+        if (resident) tail.push(`Resident snapshots: ${resident}.`);
+        if (loaded) {
+          tail.push(
+            `The first and last rungs were loaded for this call only: follow up on an object of the last rung with \`memlab_dominator_chain\` / \`memlab_retainer_trace\` and \`snapshot: "${last.path}"\`.`,
           );
         }
+        if (tail.length > 0) out.push(`_${tail.join(' ')}_`);
         return toolResult(
           out.join('\n'),
           pathsHeader(paths.map(p => p.replace(/^.*\//, ''))),

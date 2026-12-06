@@ -2000,6 +2000,47 @@ await check(
   },
 );
 
+await shapeCheck(
+  'analyze_run: the deep dive leaves the resident snapshots and the active one as they were',
+  async () => {
+    const run = path.join(tmp, 'resident-round');
+    fs.mkdirSync(run, {recursive: true});
+    fs.writeFileSync(
+      path.join(run, 'run.json'),
+      JSON.stringify({
+        rungs: [nodeSnapshot, nodeSnapshotLater].map((f, i) => ({
+          index: i,
+          path: f,
+          cycles: i * 10,
+        })),
+      }),
+    );
+    for (const [alias, src] of [
+      ['fx_base', nodeSnapshot],
+      ['fx_target', nodeSnapshotLater],
+    ]) {
+      const copy = path.join(run, `${alias}.heapsnapshot`);
+      fs.copyFileSync(src, copy);
+      await call('memlab_load_snapshot', {
+        file_path: copy,
+        alias,
+        keep_previous: true,
+      });
+    }
+    await call('memlab_snapshots', {action: 'switch', handle: 'fx_base'});
+    const before = (await call('memlab_snapshots', {})).text;
+    const {text} = await call('memlab_analyze_run', {run_json: run});
+    assert(/## 2\. Who owns the growth/.test(text), text.slice(0, 900));
+    assert(!/active snapshot is now/i.test(text), text.slice(0, 900));
+    const after = (await call('memlab_snapshots', {})).text;
+    assert(
+      after === before,
+      `resident before analyze_run:\n${before}\nafter:\n${after}`,
+    );
+    assert(/^→ fx_base — /m.test(after), `active after analyze_run: ${after}`);
+  },
+);
+
 child.kill();
 fs.rmSync(tmp, {recursive: true, force: true});
 
