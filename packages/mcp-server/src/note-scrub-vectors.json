@@ -140,6 +140,21 @@
       "name": "deltas, ratios and addresses stay",
       "in": "grew +12345678 B, +1.5 2.3, +100 200, ratio 3:4, IP 10.0.0.1, +1,234,567",
       "out": "grew +12345678 B, +1.5 2.3, +100 200, ratio 3:4, IP 10.0.0.1, +1,234,567"
+    },
+    {
+      "name": "an all-digit run of 16 or more is a number, not hex; a fraction's digits stay",
+      "in": "card 4111111111111111 and id 12345678901234567890 are numbers; 0.025000005960464478 stays",
+      "out": "card (number 16 digits) and id (number 20 digits) are numbers; 0.025000005960464478 stays"
+    },
+    {
+      "name": "a token after `=` or `:` is hashed",
+      "in": "access_token=EAAGm0PX4ZCpsBAKZB2xQ&x=1 and key:EAAGm0PX4ZCpsBAKZB2xQ",
+      "out": "access_token=(token 343204a5f733)&x=1 and key:(token 343204a5f733)"
+    },
+    {
+      "name": "a phone number in parentheses is counted",
+      "in": "call (650-555-0134) or (650.555.0134) today",
+      "out": "call ((phone 10 digits)) or ((phone 10 digits)) today"
     }
   ]
 }

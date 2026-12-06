@@ -70,17 +70,18 @@ const RULES: ReadonlyArray<{kind: string; pattern: RegExp}> = [
   {
     kind: 'token',
     pattern:
-      /(?<![\w+/=-])(?=[\w+/-]*\d[\w+/-]*\d)(?=[\w+/-]*[A-Z])(?=[\w+/-]*[a-z])[\w+/-]{20,}={0,2}(?![\w+/=-])/g,
+      /(?<![\w+/-])(?=[\w+/-]*\d[\w+/-]*\d)(?=[\w+/-]*[A-Z])(?=[\w+/-]*[a-z])[\w+/-]{20,}={0,2}(?![\w+/=-])/g,
   },
   {kind: 'value', pattern: /\b[A-Za-z][A-Za-z0-9]*[_-]\d{4,}\w*/g},
   // Not the digits after a decimal point: `0.025000005960464478` is a
   // number's value, never an id. A run with a letter in it is never a
   // fraction, so it is hashed after `2.` too, unless the letter is a float's
   // exponent (`1.7976931348623157e+308`).
+  // A run of digits alone is left to the number rule, which counts it.
   {
     kind: 'hex',
     pattern:
-      /(?<!\d\.)\b[0-9a-f]{16,}\b|\b(?!\d*e[+-]?\d{1,3}\b)(?=\d*[a-f])[0-9a-f]{16,}\b/gi,
+      /(?<!\d\.)\b(?=\d*[a-f])[0-9a-f]{16,}\b|\b(?!\d*e[+-]?\d{1,3}\b)(?=\d*[a-f])[0-9a-f]{16,}\b/gi,
   },
   // A phone number as written: with a `+` country code (any grouping of 8
   // or more digits), a `(area)` code, or `-` or `.` before its last group,
@@ -89,7 +90,7 @@ const RULES: ReadonlyArray<{kind: string; pattern: RegExp}> = [
   {
     kind: 'phone',
     pattern:
-      /(?<![\w+(.-])(?:\+\d{1,3}[ .-]?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}|\+(?=(?:[ .()-]{0,2}\d){8})\d{1,3}(?:[ .-](?:\(\d{1,4}\)|\d{1,5})){2,5}|\(\d{3}\)[ .-]?\d{3}[ .-]\d{4}|(?:\d{1,3}[.-])?\d{3}([.-])\d{3}\1\d{4}|(?:\d{1,3} )?\d{3} \d{3}-\d{4})(?![\w-]|\.\d)/g,
+      /(?<![\w+.-])(?:\+\d{1,3}[ .-]?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}|\+(?=(?:[ .()-]{0,2}\d){8})\d{1,3}(?:[ .-](?:\(\d{1,4}\)|\d{1,5})){2,5}|\(\d{3}\)[ .-]?\d{3}[ .-]\d{4}|(?:\d{1,3}[.-])?\d{3}([.-])\d{3}\1\d{4}|(?:\d{1,3} )?\d{3} \d{3}-\d{4})(?![\w-]|\.\d)/g,
   },
   {kind: 'number', pattern: /(?<!\d\.)\b\d{9,}\b/g},
 ];
