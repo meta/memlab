@@ -40,6 +40,7 @@ const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
 const {settleVerdict, shapeWithSettle} = await load('ladder-shape.js');
 const {registerDetachedDom} = await load('tools/detached-dom.js');
 const {registerPendingPromises} = await load('tools/pending-promises.js');
+const {registerCensus} = await load('tools/census.js');
 const {settleDrainHeadlines} = await load('tools/analysis-battery.js');
 const {registerCollectionDiff, settleOfRun} = await load(
   'tools/collection-diff.js',
@@ -295,4 +296,66 @@ test('a settle rung collection_diff fails to read is a note, not "no settle rung
   const good = settleOfRun(dir, undefined);
   assert.equal(good.note, null);
   assert.match(good.path ?? '', /rung_99_settle/);
+});
+
+/**
+ * A run that reloaded after rung 2: spans grow 0 → 10 → 20 in segment 0 and
+ * stay at 20 in segment 1, whose settle rung keeps 20.
+ */
+function writeSplitRound() {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'settle-split-'));
+  fs.mkdirSync(path.join(out, 'snapshots'));
+  const plan = [
+    ['rung_00_c0', 0],
+    ['rung_01_c10', 10],
+    ['rung_02_c20', 20],
+    ['rung_03_c0', 20],
+    ['rung_04_c10', 20],
+    ['rung_05_c20', 20],
+    ['rung_99_settle', 20],
+  ];
+  const files = plan.map(([name, spans]) => {
+    globalThis.__settleFixture = {
+      spans: Array.from({length: spans}, () => new DetachedSpan()),
+    };
+    return v8.writeHeapSnapshot(
+      path.join(out, 'snapshots', `${name}.heapsnapshot`),
+    );
+  });
+  delete globalThis.__settleFixture;
+  fs.writeFileSync(
+    path.join(out, 'run.json'),
+    JSON.stringify({
+      rungs: files.slice(0, 6).map((f, i) => ({
+        index: i,
+        path: f,
+        cycles: (i % 3) * 10,
+      })),
+      ladder_splits_after_rung: [2],
+      settle_rung: {path: files[6], after_rung_index: 5},
+    }),
+  );
+  return out;
+}
+
+test('memlab_census reads one segment of a split run, with its own settle rung', async () => {
+  const split = writeSplitRound();
+  const handler = handlerOf(registerCensus);
+  const call = args =>
+    handler({
+      run_dir: split,
+      metrics: ['detached'],
+      class_names: ['Detached HTMLSpanElement'],
+      ...args,
+    });
+  const refused = await call({});
+  assert.equal(refused.isError, true, textOf(refused));
+  assert.match(textOf(refused), /ladder is split/);
+  const first = textOf(await call({segment: 0}));
+  assert.match(first, /3 rung\(s\), /, first);
+  assert.match(first, /\| c0 \| c10 \| c20 \| Δ\/cycle/, first);
+  assert.match(first, /has no settle rung of its own/, first);
+  assert.doesNotMatch(first, /No settle rung in this round|Re-drive/, first);
+  const second = textOf(await call({segment: 1}));
+  assert.match(second, /3 rung\(s\) \+ a settle rung/, second);
 });

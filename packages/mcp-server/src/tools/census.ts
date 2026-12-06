@@ -16,9 +16,11 @@ import {withSnapshotAt} from '../snapshot-borrow.js';
 import {resolveLadderPaths} from './ladder.js';
 import {
   cyclesFromFilename,
-  loadRunManifest,
-  type RunManifest,
+  resolveLadderInputs,
+  segmentArg,
 } from '../run-manifest.js';
+import {resolveRungs} from '../snapshot-borrow.js';
+import {settleFor} from './pending-promises.js';
 import {
   errorResult,
   formatNumber,
@@ -269,6 +271,7 @@ export function registerCensus(server: McpServer): void {
         .describe(
           'A leak-hunt run directory; takes the rung paths and the cycle axis from its run.json. Includes the settle rung when the round has one.',
         ),
+      segment: segmentArg(),
       metrics: z
         .array(z.string())
         .optional()
@@ -290,22 +293,37 @@ export function registerCensus(server: McpServer): void {
           'Cumulative cycle count at each rung. Without it the rate is per RUNG, and two rounds with different spacing are not comparable.',
         ),
     },
-    async ({paths, run_dir, metrics, class_names, cycles}) => {
+    async ({paths, run_dir, segment, metrics, class_names, cycles}) => {
       try {
         let rungPaths: string[] = [];
+        // Where each rung is read from: a compressed rung's decompressed copy.
+        let localPaths: string[] | null = null;
         let axis: number[] | null = cycles ?? null;
         let settlePath: string | null = null;
+        let settleLabel: string | null = null;
+        let settleNote: string | null = null;
+        let roundSettled = false;
 
         if (run_dir != null) {
-          let manifest: RunManifest;
-          try {
-            manifest = loadRunManifest(run_dir);
-          } catch (e) {
-            return errorResult(e);
+          // One segment of a split run (a reload, or each A/B arm), the
+          // rungs still on disk, and that segment's own settle rung.
+          const inputs = resolveLadderInputs({run_dir, segment});
+          rungPaths = inputs.paths;
+          localPaths = resolveRungs(inputs.paths).rungs.map(r => r.localPath);
+          axis = axis ?? inputs.cyclesPerRung;
+          if (inputs.manifest != null) {
+            const settle = settleFor(
+              inputs.manifest,
+              inputs.segment,
+              inputs.segmentCount,
+            );
+            settlePath = settle.path;
+            settleLabel = settle.label;
+            settleNote = settle.note;
+            roundSettled =
+              inputs.manifest.settleRungPath != null ||
+              inputs.manifest.settleRungs.length > 0;
           }
-          rungPaths = manifest.paths;
-          axis = axis ?? manifest.cyclesPerRung;
-          settlePath = manifest.settleRungPath;
         } else if (paths != null && paths.length > 0) {
           rungPaths = resolveLadderPaths(paths).paths;
         } else {
@@ -348,8 +366,9 @@ export function registerCensus(server: McpServer): void {
         const rows: RungCount[] = [];
         for (let i = 0; i < rungPaths.length; i++) {
           const p = rungPaths[i];
-          const counts = await withSnapshotAt(p, async (snap: IHeapSnapshot) =>
-            countOne(snap, chosen, classes),
+          const counts = await withSnapshotAt(
+            localPaths?.[i] ?? p,
+            async (snap: IHeapSnapshot) => countOne(snap, chosen, classes),
           );
           rows.push({
             label: p.replace(/^.*\//, ''),
@@ -364,7 +383,7 @@ export function registerCensus(server: McpServer): void {
             async (snap: IHeapSnapshot) => countOne(snap, chosen, classes),
           );
           settleRow = {
-            label: settlePath.replace(/^.*\//, ''),
+            label: settleLabel ?? settlePath.replace(/^.*\//, ''),
             cycles: null,
             counts,
           };
@@ -434,8 +453,13 @@ export function registerCensus(server: McpServer): void {
             : [
                 '_No cycle axis: rates are per RUNG, so they are NOT comparable with a round driven at different spacing. Pass `cycles`, or use `run_dir`._',
               ]),
+          ...(settleNote != null ? [`_⚠ ${settleNote}_`, ''] : []),
           settleRow == null
-            ? '_⚠ No settle rung in this round, so no population here can be called a leak — a rising count is equally consistent with in-flight backlog. Re-drive with the runner default (`--settle-minutes 7`)._'
+            ? // `settleNote` says why this segment has none: re-driving would
+              // not give it one.
+              roundSettled
+              ? ''
+              : '_⚠ No settle rung in this round, so no population here can be called a leak — a rising count is equally consistent with in-flight backlog. Re-drive with the runner default (`--settle-minutes 7`)._'
             : '_A population that rises across the driven rungs and does NOT move across the settle rung is retention. One that collapses was backlog. Both look identical on a growth ladder._',
         ];
         return toolResult(lines.join('\n'));

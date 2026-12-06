@@ -179,3 +179,92 @@ test('rungCycles: run.json by file name, else _c<N>, else null', () => {
     fs.rmSync(dir, {recursive: true, force: true});
   }
 });
+
+/**
+ * Two segments of three rungs (a reload after rung 2), each with cycles
+ * 0/10/20, and a settle rung captured after the last.
+ */
+function splitRun() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-across-split-'));
+  const snaps = path.join(dir, 'snapshots');
+  fs.mkdirSync(snaps);
+  const rungs = [0, 10, 20, 0, 10, 20].map((c, i) => ({
+    index: i,
+    path: path.join(snaps, `rung_0${i}_c${c}.heapsnapshot`),
+    cycles: c,
+  }));
+  const settle = path.join(snaps, 'rung_99_settle.heapsnapshot');
+  for (const p of [...rungs.map(r => r.path), settle]) {
+    fs.writeFileSync(p, '{}');
+  }
+  fs.writeFileSync(
+    path.join(dir, 'run.json'),
+    JSON.stringify({
+      rungs,
+      ladder_splits_after_rung: [2],
+      settle_rung: {path: settle, after_rung_index: 5},
+    }),
+  );
+  return {dir, paths: rungs.map(r => r.path), settle};
+}
+
+test('evalAcrossRungPaths: a split run reads one segment with its own settle rung', async () => {
+  const {evalAcrossRungPaths} = await import(pathToFileURL(built).href);
+  const {dir, paths, settle} = splitRun();
+  assert.throws(
+    () => evalAcrossRungPaths(dir, undefined, {includeSettle: true}),
+    /ladder is split.*Pass `segment: <n>`/s,
+  );
+  assert.deepEqual(evalAcrossRungPaths(dir, undefined, {segment: 0}), [
+    ...paths.slice(0, 3),
+  ]);
+  // Segment 0 has no settle rung of its own: the round's is another isolate's.
+  assert.deepEqual(
+    evalAcrossRungPaths(dir, undefined, {segment: 0, includeSettle: true}),
+    paths.slice(0, 3),
+  );
+  assert.deepEqual(
+    evalAcrossRungPaths(dir, undefined, {segment: 1, includeSettle: true}),
+    [...paths.slice(3), settle],
+  );
+  assert.deepEqual(evalAcrossRungPaths(dir, [3, 5], {segment: 1}), [
+    paths[3],
+    paths[5],
+  ]);
+  assert.throws(
+    () => evalAcrossRungPaths(dir, [0, 5], {segment: 1}),
+    /outside segment 1/,
+  );
+  assert.throws(() => evalAcrossRungPaths(dir, [0, 5]), /ladder is split/);
+  assert.deepEqual(
+    evalAcrossRungPaths(dir, undefined, {segment: 'all', includeSettle: true}),
+    [...paths, settle],
+  );
+});
+
+test('evalAcrossRungPaths: an unsplit run reads its rungs still on disk', async () => {
+  const {evalAcrossRungPaths} = await import(pathToFileURL(built).href);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-across-pruned-'));
+  const rungs = [0, 10, 20, 30].map((c, i) => ({
+    index: i,
+    path: path.join(dir, `rung_0${i}_c${c}.heapsnapshot`),
+    cycles: c,
+  }));
+  const settle = path.join(dir, 'rung_99_settle.heapsnapshot');
+  for (const r of rungs) if (r.index !== 1) fs.writeFileSync(r.path, '{}');
+  fs.writeFileSync(settle, '{}');
+  fs.writeFileSync(
+    path.join(dir, 'run.json'),
+    JSON.stringify({rungs, settle_rung: {path: settle, after_rung_index: 3}}),
+  );
+  assert.deepEqual(evalAcrossRungPaths(dir, undefined, {includeSettle: true}), [
+    rungs[0].path,
+    rungs[2].path,
+    rungs[3].path,
+    settle,
+  ]);
+  assert.throws(
+    () => evalAcrossRungPaths(dir, undefined, {segment: 1}),
+    /no segment 1/,
+  );
+});

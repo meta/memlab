@@ -48,7 +48,13 @@ import {
   rungContextFor,
   runEval,
 } from './eval.js';
-import {loadRunManifest} from '../run-manifest.js';
+import {
+  ladderSegments,
+  loadRunManifest,
+  resolveLadderInputs,
+  segmentArg,
+  settleRungForSegment,
+} from '../run-manifest.js';
 import {
   growthShape,
   type GrowthShapeResult,
@@ -103,6 +109,65 @@ export function rungPaths(
   opts: {includeSettle?: boolean} = {},
 ): string[] {
   return resolveRungSelectors(runDir, rungs, opts);
+}
+
+/**
+ * The rungs of `runDir` one call reads. A run split by a reload, or into A/B
+ * arms, holds one isolate per segment, and a series across two of them is no
+ * ladder: such a run needs `segment`, which reads that segment's rungs (the
+ * ones still on disk) and its own settle rung. `segment: "all"` reads the
+ * whole ladder as one.
+ */
+export function evalAcrossRungPaths(
+  runDir: string,
+  rungs: RungSelector[] | undefined,
+  opts: {includeSettle?: boolean; segment?: number | 'all'} = {},
+): string[] {
+  const picked = rungs != null && rungs.length > 0;
+  if (opts.segment === 'all') {
+    return resolveRungSelectors(runDir, rungs, {
+      includeSettle: opts.includeSettle,
+    });
+  }
+  const manifest = loadRunManifest(runDir);
+  const segments = ladderSegments(manifest);
+  // Throws for a split run without `segment`, or a segment it does not have.
+  const inputs = resolveLadderInputs({run_dir: runDir, segment: opts.segment});
+  if (segments.length <= 1) {
+    const out = picked
+      ? resolveRungSelectors(runDir, rungs)
+      : [...inputs.paths];
+    if (opts.includeSettle) {
+      for (const p of resolveRungSelectors(runDir, undefined, {
+        includeSettle: true,
+      })) {
+        if (!manifest.paths.includes(p) && !out.includes(p)) out.push(p);
+      }
+    }
+    return out;
+  }
+  const segment = inputs.segment as NonNullable<typeof inputs.segment>;
+  let out = [...inputs.paths];
+  if (picked) {
+    out = resolveRungSelectors(runDir, rungs);
+    const outside = out.filter(
+      p => manifest.paths.includes(p) && !segment.paths.includes(p),
+    );
+    if (outside.length > 0) {
+      throw new Error(
+        `\`rungs\` names ${outside.map(p => `\`${path.basename(p)}\``).join(', ')}, outside segment ${segment.index} (rungs ${segment.firstRung}-${segment.lastRung}): a series across segments spans two isolates. Pick rungs of one segment, or pass \`segment: "all"\` to override.`,
+      );
+    }
+  }
+  if (opts.includeSettle) {
+    const settle = settleRungForSegment(
+      manifest,
+      segment,
+      inputs.segmentCount,
+    ).path;
+    if (settle != null && !out.includes(settle)) out = [...out, settle];
+  }
+  return out;
 }
 
 /** How one `paths` entry was served: by a resident handle, or parsed. */
@@ -457,8 +522,9 @@ export function registerEvalAcross(server: McpServer): void {
         .boolean()
         .optional()
         .describe(
-          'With `run_dir`: also run on the settle rung(s) (each arm\'s, in an A/B round), after the rungs chosen. The same as adding "settle" to `rungs`.',
+          'With `run_dir`: also run on the settle rung, after the rungs chosen: the round\'s, or on a split run the settle rung of `segment` (its own isolate\'s, none when it has none). The same as adding "settle" to `rungs`.',
         ),
+      segment: segmentArg(),
       timeout_ms: z
         .number()
         .optional()
@@ -617,6 +683,7 @@ async function runEvalAcross({
   run_dir,
   rungs,
   include_settle,
+  segment,
   timeout_ms,
   max_nodes,
   stop_on_error,
@@ -639,6 +706,7 @@ async function runEvalAcross({
   run_dir?: string;
   rungs?: RungSelector[];
   include_settle?: boolean;
+  segment?: number | 'all';
   timeout_ms?: number;
   max_nodes?: number;
   stop_on_error: boolean;
@@ -656,19 +724,22 @@ async function runEvalAcross({
       );
     }
     if (
-      (rungs != null || include_settle === true) &&
+      (rungs != null || include_settle === true || segment != null) &&
       (run_dir == null || run_dir === '')
     ) {
       return errorResult(
         new Error(
-          `\`${rungs != null ? 'rungs' : 'include_settle'}\` needs \`run_dir\`.`,
+          `\`${rungs != null ? 'rungs' : include_settle === true ? 'include_settle' : 'segment'}\` needs \`run_dir\`.`,
         ),
       );
     }
     let targets: Target[];
     const files =
       run_dir != null && run_dir !== ''
-        ? rungPaths(run_dir, rungs, {includeSettle: include_settle === true})
+        ? evalAcrossRungPaths(run_dir, rungs, {
+            includeSettle: include_settle === true,
+            segment,
+          })
         : (paths ?? []);
     if (files.length > 0) {
       const {rungs: resolved} = resolveRungs(files);
