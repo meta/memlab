@@ -251,7 +251,7 @@ export function residentFirst(paths: readonly string[]): number[] {
   const resident: number[] = [];
   const rest: number[] = [];
   paths.forEach((p, i) =>
-    (findResidentByPath(p) != null ? resident : rest).push(i),
+    (findResidentByPath(p, {full: true}) != null ? resident : rest).push(i),
   );
   return [...resident, ...rest];
 }
@@ -425,14 +425,16 @@ export async function withSnapshotAt<T>(
   localPath: string,
   fn: (snapshot: IHeapSnapshot) => Promise<T> | T,
 ): Promise<T> {
-  let resident = findResidentByPath(localPath);
+  // Never a LIGHT resident: `fn` reads dominators and retained sizes from
+  // the graph it is handed, which a light parse lacks (zeros, not an error).
+  let resident = findResidentByPath(localPath, {full: true});
   // Pinned when found, so the parsing call keeps its copy for this borrow.
   let waitedFor: string | null = null;
   if (resident == null && isParseInFlight(localPath)) {
     currentProgress().note?.(
       `waiting for another call's parse of ${localPath.replace(/^.*\//, '')}`,
     );
-    resident = await residentAfterParse(localPath, {pin: true});
+    resident = await residentAfterParse(localPath, {pin: true, full: true});
     waitedFor = resident?.handle ?? null;
   }
   let snapshot: IHeapSnapshot | null =
@@ -499,7 +501,7 @@ export async function withSnapshotAt<T>(
     // A load of the same file that finished during this parse: keep one copy.
     const late =
       snapshot != null && resident == null
-        ? findResidentByPath(localPath)
+        ? findResidentByPath(localPath, {full: true})
         : null;
     if (late != null) {
       resident = late;

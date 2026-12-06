@@ -370,6 +370,40 @@ test("a handle never names a second capture, so a saved population is refused on
   assert.deepEqual(resolveSavedNodeIds('pop'), [1, 2, 3]);
 });
 
+test('a ladder read parses a full copy instead of borrowing a LIGHT resident', async () => {
+  hs.clearAllSnapshots();
+  await withEnv({MEMLAB_SESSION_RUNGS: '6'}, async () => {
+    const ladder = fs.mkdtempSync(path.join(dir, 'light-'));
+    const p = v8.writeHeapSnapshot(
+      path.join(ladder, 'rung_00_c0.heapsnapshot'),
+    );
+    const lightGraph = {};
+    hs.setSnapshot(lightGraph, p, {
+      ...meta('rung_00_c0.heapsnapshot'),
+      light: true,
+    });
+    const read = () =>
+      withSnapshotAt(p, snap => {
+        let full = true;
+        try {
+          hs.getSnapshot();
+        } catch {
+          full = false;
+        }
+        return {snap, full};
+      });
+    const first = await read();
+    assert.notEqual(first.snap, lightGraph);
+    assert.equal(first.full, true);
+    assert.ok(first.snap.nodes.get(0).retainedSize > 0);
+    const again = await runWithRungStats(read);
+    assert.equal(again.result.snap, first.snap);
+    assert.deepEqual(again.stats, {parsed: 0, cached: 1});
+    assert.deepEqual(residentFirst([p]), [0]);
+    assert.equal(hs.getSnapshotByHandle(hs.getSessionHandle()), lightGraph);
+  });
+});
+
 test('a result that read rungs says how many were cached', () => {
   hs.clearAllSnapshots();
   const r = withRungLine({content: [{type: 'text', text: 'done'}]}, 1, 3);

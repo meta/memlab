@@ -773,8 +773,12 @@ export function clearAllSnapshots(): void {
  * has in memory; that check has to key on the resolved path, since the handle is
  * derived from the file name and may have been disambiguated.
  */
-export function findResidentByPath(filePath: string): SnapshotMetadata | null {
+export function findResidentByPath(
+  filePath: string,
+  opts: {full?: boolean} = {},
+): SnapshotMetadata | null {
   for (const hit of residentsByPath(filePath)) {
+    if (opts.full === true && hit.light) continue;
     if (isUnchangedOnDisk(hit)) return hit;
     // A file rewritten since it was parsed (a round re-driven into the same
     // directory) is a different capture under the same name. A cached rung
@@ -878,14 +882,14 @@ export function isParseInFlight(filePath: string): boolean {
  */
 export async function residentAfterParse(
   filePath: string,
-  opts: {pin?: boolean} = {},
+  opts: {pin?: boolean; full?: boolean} = {},
 ): Promise<SnapshotMetadata | null> {
   // Bounded: a rung evicted right after each parse is parsed by the caller.
   for (let i = 0; i < 3; i++) {
     const pending = inFlightParses.get(parseKey(filePath));
     if (pending == null) return null;
     await pending;
-    const hit = findResidentByPath(filePath);
+    const hit = findResidentByPath(filePath, {full: opts.full});
     if (hit != null) {
       if (opts.pin === true) pinHandle(hit.handle);
       return hit;

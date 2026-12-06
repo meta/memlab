@@ -1539,7 +1539,7 @@ export function registerLoadSnapshot(server: McpServer): void {
             (await residentAfterParse(resolved, {pin: true}))?.handle ?? null;
         }
         if (!force_reload) {
-          const resident = findResidentByPath(resolved);
+          const resident = findResidentByPath(resolved, {full: !light});
           if (resident != null && (!resident.light || light)) {
             const hitEvictionNote = keep_previous
               ? null
