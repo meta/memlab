@@ -225,6 +225,151 @@ test('a rung pinned by another call is kept, and evicted once released', async (
   }
 });
 
+test("a replace-mode load during a borrow stays the session's, and the borrow's cleanup leaves it alone", async () => {
+  hs.clearAllSnapshots();
+  const a0 = hs.setSnapshot({}, file('A0.heapsnapshot'), meta('A0'));
+  const roundA = fs.mkdtempSync(path.join(dir, 'rA-'));
+  const roundB = fs.mkdtempSync(path.join(dir, 'rB-'));
+  const rungA = v8.writeHeapSnapshot(
+    path.join(roundA, 'rung_03_c80.heapsnapshot'),
+  );
+  const rungB = path.join(roundB, 'rung_03_c80.heapsnapshot');
+  fs.writeFileSync(rungB, 'round B');
+  const user = {};
+  let borrowed = null;
+  await withSnapshotAt(rungA, () => {
+    borrowed = hs.getCurrentHandle();
+    hs.clearAllSnapshots();
+    hs.setSnapshot(user, rungB, meta('rung_03_c80.heapsnapshot'));
+    assert.equal(hs.getCurrentHandle(), borrowed);
+  });
+  const session = hs.getSessionHandle();
+  assert.notEqual(session, null);
+  assert.notEqual(session, borrowed);
+  assert.equal(hs.getSnapshotByHandle(session), user);
+  assert.equal(hs.isCachedHandle(session), false);
+  assert.deepEqual(
+    hs.listSnapshots().map(m => m.filePath),
+    [rungB],
+  );
+  assert.equal(hs.findResidentByPath(rungA), null);
+  assert.equal(hs.getMetadataByHandle(a0.handle), null);
+  assert.equal(hs.takeActiveNotice(), null);
+});
+
+test('a borrowed rung the call made the active snapshot stays loaded after the call', async () => {
+  hs.clearAllSnapshots();
+  hs.setSnapshot({}, file('prev.heapsnapshot'), meta('prev'));
+  const ladder = fs.mkdtempSync(path.join(dir, 'activate-'));
+  const rung = v8.writeHeapSnapshot(
+    path.join(ladder, 'rung_02_c20.heapsnapshot'),
+  );
+  let borrowed = null;
+  // Without the session rung cache, a rung not kept is removed when its call ends.
+  const cap = process.env.MEMLAB_SESSION_RUNGS;
+  process.env.MEMLAB_SESSION_RUNGS = '0';
+  try {
+    await withSnapshotAt(rung, () => {
+      borrowed = hs.getCurrentHandle();
+      assert.equal(hs.retainOnlySnapshot(borrowed), true);
+    });
+  } finally {
+    if (cap == null) delete process.env.MEMLAB_SESSION_RUNGS;
+    else process.env.MEMLAB_SESSION_RUNGS = cap;
+  }
+  assert.equal(hs.getSessionHandle(), borrowed);
+  assert.notEqual(hs.getMetadataByHandle(borrowed), null);
+  assert.equal(hs.isCachedHandle(borrowed), false);
+});
+
+test('a load that finishes during a borrow parse stays active', async () => {
+  hs.clearAllSnapshots();
+  hs.setSnapshot({}, file('before.heapsnapshot'), meta('before'));
+  const ladder = fs.mkdtempSync(path.join(dir, 'span-'));
+  const rung = v8.writeHeapSnapshot(
+    path.join(ladder, 'rung_01_c10.heapsnapshot'),
+  );
+  const user = {};
+  const read = withSnapshotAt(rung, () => null);
+  for (let i = 0; i < 2000 && !hs.isParseInFlight(rung); i++) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(hs.isParseInFlight(rung), true);
+  const mine = hs.setSnapshot(user, file('mine-now.heapsnapshot'), meta('m'), {
+    replace: false,
+  });
+  await read;
+  assert.equal(hs.getSessionHandle(), mine.handle);
+  assert.equal(hs.getSnapshotByHandle(mine.handle), user);
+});
+
+test('a borrow reads its own snapshot across a replace-mode load, and fails loudly once it is unloaded', async () => {
+  hs.clearAllSnapshots();
+  hs.setSnapshot({tag: 'A'}, file('A.heapsnapshot'), meta('A'));
+  const r1Path = file('rung_01_c10.heapsnapshot');
+  const r1 = hs.setSnapshot({tag: 'R1'}, r1Path, meta('rung_01_c10'), {
+    replace: false,
+  }).handle;
+  hs.restoreCurrentHandle('A');
+  const seen = [];
+  await hs.runWithBorrowedHandle(r1, async () => {
+    seen.push(hs.getSnapshot().tag);
+    hs.clearAllSnapshots();
+    seen.push(hs.getSnapshot().tag);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    hs.setSnapshot({tag: 'B'}, file('B.heapsnapshot'), meta('B'));
+    seen.push(hs.getSnapshot().tag, hs.getFilePath());
+    assert.deepEqual(
+      hs.listSnapshots().map(m => m.handle),
+      ['B'],
+    );
+  });
+  assert.deepEqual(seen, ['R1', 'R1', 'R1', r1Path]);
+  assert.equal(hs.getSnapshot().tag, 'B');
+  assert.equal(hs.getMetadataByHandle(r1), null);
+  assert.equal(hs.isPinned(r1), false);
+
+  const r2 = hs.setSnapshot({tag: 'R2'}, r1Path, meta('rung_01_c10'), {
+    replace: false,
+  }).handle;
+  hs.restoreCurrentHandle('B');
+  await hs.runWithBorrowedHandle(r2, async () => {
+    hs.removeSnapshot(r2);
+    assert.throws(() => hs.getSnapshot(), /was unloaded while the call ran/);
+    assert.throws(() => hs.getFilePath(), /was unloaded while the call ran/);
+  });
+  assert.equal(hs.getSnapshot().tag, 'B');
+});
+
+test("a handle never names a second capture, so a saved population is refused on another round's rung", async () => {
+  hs.clearAllSnapshots();
+  const {resolveSavedNodeIds} = await import(
+    pathToFileURL(path.join(dist, 'result-handles.js')).href
+  );
+  const rung = name => {
+    const d = path.join(dir, name, 'snapshots');
+    fs.mkdirSync(d, {recursive: true});
+    const p = path.join(d, 'rung_00_c0.heapsnapshot');
+    fs.writeFileSync(p, name);
+    return p;
+  };
+  const a = hs.setSnapshot({}, rung('pop-A'), meta('rung_00_c0.heapsnapshot'));
+  hs.setSavedResult('pop', [1, 2, 3], a.handle);
+  hs.removeSnapshot(a.handle);
+  const b = hs.setSnapshot({}, rung('pop-B'), meta('rung_00_c0.heapsnapshot'));
+  assert.notEqual(b.handle, a.handle);
+  assert.throws(() => resolveSavedNodeIds('pop'), /Node ids are per capture/);
+  // The same capture parsed again is the same handle, and its ids still hold.
+  hs.clearAllSnapshots();
+  const again = hs.setSnapshot(
+    {},
+    path.join(dir, 'pop-A', 'snapshots', 'rung_00_c0.heapsnapshot'),
+    meta('rung_00_c0.heapsnapshot'),
+  );
+  assert.equal(again.handle, a.handle);
+  assert.deepEqual(resolveSavedNodeIds('pop'), [1, 2, 3]);
+});
+
 test('a result that read rungs says how many were cached', () => {
   hs.clearAllSnapshots();
   const r = withRungLine({content: [{type: 'text', text: 'done'}]}, 1, 3);
@@ -562,7 +707,8 @@ test('a second resident of the same file does not make `first` / `last` ambiguou
   const hc = hs.setSnapshot({}, c, meta('rung_02_c20.heapsnapshot'), {
     replace: false,
   }).handle;
-  assert.equal(hb2, `${hb}#2`);
+  assert.notEqual(hb2, hb);
+  assert.match(hb2, /^rung_01_c10#\d+$/);
   assert.equal(hs.resolveHandle('last'), hc);
   assert.equal(hs.resolveHandle('r1'), hb);
   assert.equal(hs.snapshotRefAmbiguity('last'), null);
@@ -597,7 +743,7 @@ test("a compressed rung's handle and `r<N>` are the rung's, not its temp file's"
     withSnapshotAt(localPath, () => null),
   );
   const handle = hs.findResidentByPath(localPath)?.handle;
-  assert.equal(handle, 'rung_01_c35');
+  assert.match(handle, /^rung_01_c35(#\d+)?$/);
   assert.equal(hs.resolveHandle('r1'), handle);
 });
 
@@ -605,7 +751,7 @@ test('the rung cache is listed where the resident snapshots are', async () => {
   hs.clearAllSnapshots();
   assert.equal(hs.cachedRungLine(), null);
   const p = file('rung_02_c20.heapsnapshot');
-  hs.setSnapshot(
+  const {handle} = hs.setSnapshot(
     {},
     p,
     {...meta('rung_02_c20.heapsnapshot'), totalSize: 3 << 20},
@@ -613,12 +759,12 @@ test('the rung cache is listed where the resident snapshots are', async () => {
       replace: false,
     },
   );
-  hs.setCachedHandle('rung_02_c20', true);
+  hs.setCachedHandle(handle, true);
   hs.restoreCurrentHandle(null);
   assert.equal(hs.listSnapshots().length, 0);
   assert.equal(
     hs.cachedRungLine(),
-    '1 parsed rung(s) in the rung cache (not listed above; 3 MB of heap): rung_02_c20',
+    `1 parsed rung(s) in the rung cache (not listed above; 3 MB of heap): ${handle}`,
   );
   const {registerServerStatus} = await import(
     pathToFileURL(path.join(dist, 'tools', 'server-status.js')).href
@@ -638,6 +784,9 @@ test('the rung cache is listed where the resident snapshots are', async () => {
   );
   assert.match(
     text,
-    /- 1 parsed rung\(s\) in the rung cache \(not listed above; 3 MB of heap\): rung_02_c20/,
+    new RegExp(
+      `- 1 parsed rung\\(s\\) in the rung cache \\(not listed above; 3 MB of heap\\): ${handle}$`,
+      'm',
+    ),
   );
 });

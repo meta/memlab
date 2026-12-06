@@ -32,6 +32,7 @@ import {
   getSnapshotByHandle,
   removeSnapshot,
   getSessionHandle,
+  holdsSnapshot,
   isPinned,
   restoreCurrentHandle,
   runWithBorrowedHandle,
@@ -504,6 +505,8 @@ export async function withSnapshotAt<T>(
       resident = late;
       snapshot = getSnapshotByHandle(late.handle) ?? snapshot;
     } else if (resident == null && snapshot != null) {
+      // A load the caller made during the parse is the session's now.
+      const sessionNow = getSessionHandle();
       const meta = setSnapshot(
         snapshot,
         localPath,
@@ -522,7 +525,7 @@ export async function withSnapshotAt<T>(
       temporaryHandle = meta.handle;
       // `setSnapshot` made the rung the session's snapshot; it is this
       // call's only.
-      restoreCurrentHandle(previousHandle);
+      restoreCurrentHandle(sessionNow);
     }
     endParse?.();
     endParse = null;
@@ -539,26 +542,36 @@ export async function withSnapshotAt<T>(
     return await runWithBorrowedHandle(borrowed, () => fn(rung));
   } finally {
     endParse?.();
+    // Unloaded during the call (by a replace-mode load), the handle may name
+    // another capture now, and made the session's snapshot during it (a load
+    // of the same file), it is the user's: either way not this call's to keep
+    // or drop.
+    const own =
+      temporaryHandle != null &&
+      temporaryHandle !== getSessionHandle() &&
+      holdsSnapshot(temporaryHandle, snapshot)
+        ? temporaryHandle
+        : null;
     // Retained: removed later by its scope (or evicted for room) instead.
     const kept =
-      temporaryHandle != null &&
+      own != null &&
       retention != null &&
       snapshot != null &&
-      retain(retention, temporaryHandle, snapshot, previousHandle);
-    if (temporaryHandle != null && !kept && isPinned(temporaryHandle)) {
+      retain(retention, own, snapshot, previousHandle);
+    if (own != null && !kept && isPinned(own)) {
       // A concurrent reader of the same file is borrowing it: leave it to
       // the idle unloader and the memory guard instead.
-      setCachedHandle(temporaryHandle, true);
-    } else if (temporaryHandle != null && !kept) {
-      removeSnapshot(temporaryHandle);
+      setCachedHandle(own, true);
+    } else if (own != null && !kept) {
+      removeSnapshot(own);
       // Ladder tools borrow one rung after another; free each before the next.
       // This frame's own reference has to go first, or the GC keeps the rung.
       snapshot = null;
       releaseMemory(1);
     }
-    // Only when the session handle is gone: a load the caller made meanwhile
+    // Only when no snapshot is active: a load the caller made meanwhile
     // stays active. A fallback is announced in the next result.
-    if (previousHandle != null && getMetadataByHandle(previousHandle) == null) {
+    if (previousHandle != null && getSessionHandle() == null) {
       restoreCurrentHandle(previousHandle);
     }
     unpinHandle(previousHandle);

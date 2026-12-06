@@ -505,7 +505,15 @@ export function roundOf(dir: string): RecordRound {
  * snapshot; none when the call touched no snapshot.
  */
 function currentRound(): RecordRound | undefined {
-  const file =
-    lastSnapshotReadInScope() ?? getSnapshotMetadata()?.filePath ?? null;
+  const file = lastSnapshotReadInScope() ?? activeFilePath();
   return file == null ? undefined : roundOf(roundDirOf(file));
+}
+
+/** The active snapshot's file; none when a borrowed one was unloaded. */
+function activeFilePath(): string | null {
+  try {
+    return getSnapshotMetadata()?.filePath ?? null;
+  } catch {
+    return null;
+  }
 }

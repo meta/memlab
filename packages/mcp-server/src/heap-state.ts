@@ -112,30 +112,120 @@ let currentHandle: string | null = null;
 // active only inside that call's async context. Switching the session's
 // handle instead let two overlapping calls corrupt it: the second saved the
 // first's temporary rung as "previous", which was gone when it restored.
-const borrowedHandle = new AsyncLocalStorage<string>();
-
-/** The handle tools read: this call's borrowed one, else the session's. */
-function activeHandle(): string | null {
-  const borrowed = borrowedHandle.getStore();
-  return borrowed != null && loaded.has(borrowed) ? borrowed : currentHandle;
+// A borrow holds the graph it started with: a handle name alone can be
+// unloaded and then name another capture.
+interface Borrow {
+  handle: string;
+  snapshot: IHeapSnapshot | undefined;
 }
+
+const borrowedHandle = new AsyncLocalStorage<Borrow>();
+
+/**
+ * The handle tools read: this call's borrowed one, else the session's.
+ * Throws when the borrowed snapshot was unloaded during the call: reading the
+ * session's snapshot instead would answer about another capture.
+ */
+function activeHandle(): string | null {
+  const borrow = borrowedHandle.getStore();
+  if (borrow == null) return currentHandle;
+  if (
+    borrow.snapshot == null ||
+    loaded.get(borrow.handle)?.snapshot !== borrow.snapshot
+  ) {
+    throw new Error(
+      `Snapshot "${borrow.handle}", which this call was reading, was unloaded while the call ran (memlab_unload_snapshot). Run the call again.`,
+    );
+  }
+  return borrow.handle;
+}
+
+/** `activeHandle()` for bookkeeping that must not throw. */
+function activeHandleOrNull(): string | null {
+  try {
+    return activeHandle();
+  } catch {
+    return null;
+  }
+}
+
+// Handles a running call reads (`runWithBorrowedHandle`), counted. A
+// replace-mode unload leaves them to their borrowers (`orphaned`), and they
+// are dropped when the last borrow ends.
+const borrowCounts = new Map<string, number>();
+const orphaned = new Set<string>();
 
 /**
  * Run `fn` with `handle` as the active snapshot for this async context only.
  * The session's active snapshot, and concurrent calls, do not see the switch.
  */
 export function runWithBorrowedHandle<T>(handle: string, fn: () => T): T {
+  const borrow: Borrow = {handle, snapshot: loaded.get(handle)?.snapshot};
   pinHandle(handle);
-  try {
-    const out = borrowedHandle.run(handle, fn);
-    if (out instanceof Promise) {
-      return out.finally(() => unpinHandle(handle)) as T;
-    }
+  borrowCounts.set(handle, (borrowCounts.get(handle) ?? 0) + 1);
+  const end = () => {
     unpinHandle(handle);
+    endBorrow(borrow);
+  };
+  try {
+    const out = borrowedHandle.run(borrow, fn);
+    if (out instanceof Promise) {
+      return out.finally(end) as T;
+    }
+    end();
     return out;
   } catch (err) {
-    unpinHandle(handle);
+    end();
     throw err;
+  }
+}
+
+function endBorrow({handle, snapshot}: Borrow): void {
+  const left = (borrowCounts.get(handle) ?? 0) - 1;
+  if (left > 0) {
+    borrowCounts.set(handle, left);
+    return;
+  }
+  borrowCounts.delete(handle);
+  if (!orphaned.delete(handle)) return;
+  if (
+    handle !== currentHandle &&
+    !pinned.has(handle) &&
+    holdsSnapshot(handle, snapshot)
+  ) {
+    removeSnapshot(handle);
+  }
+}
+
+/** True when `handle` names exactly this parsed graph. */
+export function holdsSnapshot(
+  handle: string,
+  snapshot: IHeapSnapshot | null | undefined,
+): boolean {
+  return snapshot != null && loaded.get(handle)?.snapshot === snapshot;
+}
+
+/**
+ * Unload every resident snapshot but `keep`. One a running call is reading
+ * stays, as a cached rung, until that call ends.
+ */
+function unloadAllExcept(keep: string | null): void {
+  for (const h of [...loaded.keys()]) {
+    if (h === keep) continue;
+    if (borrowCounts.has(h)) {
+      orphaned.add(h);
+      cachedHandles.add(h);
+      continue;
+    }
+    loaded.delete(h);
+    lastUsed.delete(h);
+    lastUsedAt.delete(h);
+  }
+  for (const h of [...evalScratch.keys()]) {
+    if (!loaded.has(h)) evalScratch.delete(h);
+  }
+  for (const h of [...cachedHandles]) {
+    if (!loaded.has(h)) cachedHandles.delete(h);
   }
 }
 
@@ -176,7 +266,7 @@ export function unloadIdleSnapshots(
   for (const handle of [...loaded.keys()]) {
     if (
       handle === currentHandle ||
-      handle === activeHandle() ||
+      handle === activeHandleOrNull() ||
       pinned.has(handle)
     ) {
       continue;
@@ -234,7 +324,7 @@ export function evictLeastRecentlyUsed(): SnapshotMetadata | null {
   for (const handle of loaded.keys()) {
     if (
       handle === currentHandle ||
-      handle === activeHandle() ||
+      handle === activeHandleOrNull() ||
       pinned.has(handle)
     ) {
       continue;
@@ -277,12 +367,7 @@ export function getEvalScratch(): Record<string, unknown> {
   return s;
 }
 
-function dropEvalScratch(handle: string | null): void {
-  if (handle == null) {
-    evalScratch.clear();
-    cachedHandles.clear();
-    return;
-  }
+function dropEvalScratch(handle: string): void {
   evalScratch.delete(handle);
   cachedHandles.delete(handle);
 }
@@ -504,7 +589,19 @@ export function listSavedResults(): Array<{name: string; handle: string}> {
   }));
 }
 
-function uniqueHandle(base: string): string {
+// Every handle this process has issued, with the capture it was issued for.
+// Saved results and populations name the handle their ids were read on, so a
+// handle never names a second capture: every round names its rungs alike,
+// and a reused `rung_00_c0` handed one round's ids to another round's rung.
+const issuedHandles = new Map<string, string>();
+
+function captureIdentity(filePath: string, stat: FileStat | null): string {
+  return [path.resolve(filePath), stat?.size ?? '', stat?.mtimeMs ?? ''].join(
+    '\u0000',
+  );
+}
+
+function uniqueHandle(base: string, identity: string): string {
   // Sanitize to a short slug, then disambiguate against existing handles.
   // `rung_01_c43.heapsnapshot.gz` is `rung_01_c43`, like its plain spelling.
   const slug =
@@ -514,10 +611,12 @@ function uniqueHandle(base: string): string {
       .replace(/[^A-Za-z0-9._-]+/g, '_')
       .replace(/^_+|_+$/g, '')
       .slice(0, 40) || 'snapshot';
-  if (!loaded.has(slug)) return slug;
-  let i = 2;
-  while (loaded.has(`${slug}#${i}`)) i++;
-  return `${slug}#${i}`;
+  const free = (h: string): boolean =>
+    !loaded.has(h) && (issuedHandles.get(h) ?? identity) === identity;
+  let handle = slug;
+  for (let i = 2; !free(handle); i++) handle = `${slug}#${i}`;
+  issuedHandles.set(handle, identity);
+  return handle;
 }
 
 /**
@@ -600,17 +699,18 @@ export function setSnapshot(
   opts: {alias?: string; replace?: boolean} = {},
 ): SnapshotMetadata {
   const replace = opts.replace ?? true;
-  if (replace) {
-    loaded.clear();
-    dropEvalScratch(null);
-  }
-  const handle = uniqueHandle(opts.alias || metadata.fileName);
+  if (replace) unloadAllExcept(null);
+  const fileStat = metadata.fileStat ?? statOrNull(filePath);
+  const handle = uniqueHandle(
+    opts.alias || metadata.fileName,
+    captureIdentity(filePath, fileStat),
+  );
   const full: SnapshotMetadata = {
     handle,
     filePath,
     ...metadata,
     light: metadata.light === true,
-    fileStat: metadata.fileStat ?? statOrNull(filePath),
+    fileStat,
   };
   loaded.set(handle, {snapshot, metadata: full});
   currentHandle = handle;
@@ -661,9 +761,7 @@ function fallbackHandle(): string | null {
  * in P2403258184 §3).
  */
 export function clearAllSnapshots(): void {
-  loaded.clear();
-  lastUsed.clear();
-  dropEvalScratch(null);
+  unloadAllExcept(null);
   currentHandle = null;
   headerEmittedFor = null;
 }
@@ -822,13 +920,9 @@ function realPathOrNull(filePath: string): string | null {
  */
 export function retainOnlySnapshot(handle: string): boolean {
   if (!loaded.has(handle)) return false;
+  unloadAllExcept(handle);
   cachedHandles.delete(handle);
-  for (const h of [...loaded.keys()]) {
-    if (h === handle) continue;
-    loaded.delete(h);
-    lastUsed.delete(h);
-    dropEvalScratch(h);
-  }
+  orphaned.delete(handle);
   currentHandle = handle;
   touch(handle);
   headerEmittedFor = null;
@@ -983,6 +1077,7 @@ export function setCurrentSnapshot(ref: string): boolean {
   const handle = resolveHandle(ref);
   if (handle == null) return false;
   cachedHandles.delete(handle);
+  orphaned.delete(handle);
   currentHandle = handle;
   touch(handle);
   headerEmittedFor = null;
@@ -997,7 +1092,10 @@ export function restoreCurrentHandle(handle: string | null): void {
   // The memory guard cannot evict the saved handle (borrowers pin it), but an
   // unload or a replace-mode load inside the call can still remove it. Then
   // fall back the way `removeSnapshot` does, and say so in the next result.
-  const next = handle == null || loaded.has(handle) ? handle : fallbackHandle();
+  const next =
+    handle == null || (loaded.has(handle) && !orphaned.has(handle))
+      ? handle
+      : fallbackHandle();
   if (handle != null && next !== handle) {
     activeNotice =
       next != null
@@ -1022,6 +1120,8 @@ export function removeSnapshot(ref: string): boolean {
   const existed = loaded.delete(handle);
   if (existed) {
     lastUsed.delete(handle);
+    lastUsedAt.delete(handle);
+    orphaned.delete(handle);
     dropEvalScratch(handle);
   }
   if (existed && currentHandle === handle) {
