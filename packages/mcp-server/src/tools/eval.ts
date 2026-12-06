@@ -3295,28 +3295,42 @@ function readEvalStore(): Record<string, unknown> {
 }
 
 /**
+ * The store for an eval helper: `{}` when there is none yet, and an error,
+ * never `{}`, when it does not parse, so a torn store is neither read as
+ * empty nor overwritten.
+ */
+function loadEvalStore(
+  file: string = evalStorePath(),
+): Record<string, unknown> {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    throw err;
+  }
+  const store = parseEvalStore(text);
+  if (store == null) {
+    throw new Error(
+      `${file} is not a JSON object, so it was neither read nor changed. Fix or remove it, then re-run.`,
+    );
+  }
+  return store;
+}
+
+/**
  * Change the store under its cross-process lock, writing through a temp file
  * and a rename, so neither a concurrent writer nor a reader mid-write loses
- * keys. A store that does not parse is refused, never overwritten.
+ * keys. A store that does not parse is refused, never overwritten. `change`
+ * returning false leaves the file as it is.
  */
 function updateEvalStore(
-  change: (store: Record<string, unknown>) => void,
+  change: (store: Record<string, unknown>) => boolean | void,
 ): void {
   const file = evalStorePath();
   const locked = withFileLockSync(file, () => {
-    let text: string | null = null;
-    try {
-      text = fs.readFileSync(file, 'utf8');
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-    }
-    const store = text == null ? {} : parseEvalStore(text);
-    if (store == null) {
-      throw new Error(
-        `${file} is not a JSON object, so nothing was stored and it was left as it is. Fix or remove it, then re-run.`,
-      );
-    }
-    change(store);
+    const store = loadEvalStore(file);
+    if (change(store) === false) return;
     const tmp = `${file}.${process.pid}.tmp`;
     try {
       fs.writeFileSync(tmp, JSON.stringify(store, null, 2));
@@ -6924,7 +6938,7 @@ export async function runEval({
       return value;
     };
     const recall = (name?: string): unknown => {
-      const store = readEvalStore();
+      const store = loadEvalStore();
       return name == null ? Object.keys(store) : store[name];
     };
 
@@ -7004,9 +7018,10 @@ export async function runEval({
     const fn = (name: string): unknown => {
       const cached = fnCache.get(name);
       if (cached != null) return cached;
-      const src = readEvalStore()[FN_PREFIX + name];
+      const store = loadEvalStore();
+      const src = store[FN_PREFIX + name];
       if (typeof src !== 'string') {
-        const known = Object.keys(readEvalStore())
+        const known = Object.keys(store)
           .filter(k => k.startsWith(FN_PREFIX))
           .map(k => k.slice(FN_PREFIX.length));
         throw new Error(
@@ -7022,16 +7037,18 @@ export async function runEval({
       return compiled;
     };
     const listFns = (): Array<{name: string; src: string}> =>
-      Object.entries(readEvalStore())
+      Object.entries(loadEvalStore())
         .filter(([k]) => k.startsWith(FN_PREFIX))
         .map(([k, v]) => ({name: k.slice(FN_PREFIX.length), src: String(v)}));
     const forgetFn = (name: string): boolean => {
-      if (!(FN_PREFIX + name in readEvalStore())) return false;
+      let had = false;
       updateEvalStore(store => {
+        had = FN_PREFIX + name in store;
+        if (!had) return false;
         delete store[FN_PREFIX + name];
       });
       fnCache.delete(name);
-      return true;
+      return had;
     };
 
     // Evenly-spaced sampling, not random: two calls over the same population

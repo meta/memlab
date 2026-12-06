@@ -153,3 +153,53 @@ test('the remember store is never overwritten when unreadable, and waits for its
     else process.env.MEMLAB_STATE_DIR = saved;
   }
 });
+
+test('every eval-store helper refuses a store that does not parse', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'memlab-eval-store-'));
+  const file = v8.writeHeapSnapshot(path.join(dir, 's.heapsnapshot'));
+  const saved = process.env.MEMLAB_STATE_DIR;
+  process.env.MEMLAB_STATE_DIR = path.join(dir, 'state');
+  const store = path.join(dir, 'state', 'eval-store.json');
+  const run = async code => {
+    let value;
+    const r = await withSnapshotAt(file, () =>
+      runEval({
+        code,
+        onResult: x => {
+          value = JSON.parse(JSON.stringify(x));
+        },
+      }),
+    );
+    return {
+      value,
+      text: r.content.map(c => c.text).join('\n'),
+      isError: r.isError,
+    };
+  };
+  const torn = '{"__fn:f": "x => x", "k": 1, "torn":';
+  try {
+    fs.mkdirSync(path.dirname(store), {recursive: true});
+    fs.writeFileSync(store, torn);
+    for (const code of [
+      "result = helpers.forgetFn('f');",
+      "result = helpers.recall('k');",
+      'result = helpers.recall();',
+      "result = helpers.fn('f')(1);",
+      'result = helpers.listFns();',
+    ]) {
+      const r = await run(code);
+      assert.equal(r.isError, true, `${code}: ${r.text}`);
+      assert.match(r.text, /eval-store\.json is not a JSON object/, code);
+      assert.equal(fs.readFileSync(store, 'utf8'), torn, code);
+    }
+    fs.writeFileSync(store, '{"__fn:f": "x => x", "k": 1}');
+    const forgot = await run(
+      "result = [helpers.forgetFn('f'), helpers.forgetFn('f'), helpers.recall('k')];",
+    );
+    assert.deepEqual(forgot.value, [true, false, 1], forgot.text);
+    assert.deepEqual(JSON.parse(fs.readFileSync(store, 'utf8')), {k: 1});
+  } finally {
+    if (saved == null) delete process.env.MEMLAB_STATE_DIR;
+    else process.env.MEMLAB_STATE_DIR = saved;
+  }
+});
