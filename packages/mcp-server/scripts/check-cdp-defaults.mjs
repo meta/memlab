@@ -11,7 +11,8 @@
 /**
  * Unit tests for the live tools' browser defaults (cdp-defaults.ts): an
  * explicit `port`, else MEMLAB_CDP_PORT, else the round's run.json, else 9222,
- * and the reply says which.
+ * and the reply says which; a capture (cdp-capture.ts) writes owner-only
+ * files and removes its partial file when the snapshot fails.
  *
  *   npm run build-pkg && npm run test-units
  *
@@ -36,6 +37,7 @@ const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
 const {cdpTarget} = await load('cdp-defaults.js');
 const {loadRunManifest} = await load('run-manifest.js');
 const {registerCapture} = await load('tools/capture.js');
+const {captureLive} = await load('cdp-capture.js');
 const {z} = await import('zod');
 
 delete process.env.MEMLAB_CDP_PORT;
@@ -208,4 +210,104 @@ test('capture list_targets attaches to the round’s browser and says so', async
   } finally {
     srv.close();
   }
+});
+
+/**
+ * A stand-in for Chrome's DevTools websocket: answers every call, and streams
+ * one chunk for `takeHeapSnapshot` before answering it or failing it.
+ */
+function fakeDevtools(snapshot) {
+  return class FakeWebSocket {
+    constructor() {
+      this.onopen = null;
+      this.onmessage = null;
+      this.onerror = null;
+      this.onclose = null;
+      setImmediate(() => this.onopen?.());
+    }
+    send(raw) {
+      const msg = JSON.parse(raw);
+      const reply = body =>
+        setImmediate(() =>
+          this.onmessage?.({data: JSON.stringify({id: msg.id, ...body})}),
+        );
+      if (msg.method !== 'HeapProfiler.takeHeapSnapshot') {
+        reply({result: {}});
+        return;
+      }
+      this.onmessage?.({
+        data: JSON.stringify({
+          method: 'HeapProfiler.addHeapSnapshotChunk',
+          params: {chunk: '{"snapshot":{}}'},
+        }),
+      });
+      reply(
+        snapshot === 'fails'
+          ? {error: {message: 'Target crashed'}}
+          : {result: {}},
+      );
+    }
+    close() {}
+  };
+}
+
+async function withDevtools(snapshot, fn) {
+  const srv = http.createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    res.end(
+      JSON.stringify([
+        {
+          type: 'page',
+          title: 'The app',
+          url: 'https://app.example/chat',
+          webSocketDebuggerUrl: 'ws://127.0.0.1/devtools/page/1',
+        },
+      ]),
+    );
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  const saved = globalThis.WebSocket;
+  globalThis.WebSocket = fakeDevtools(snapshot);
+  try {
+    return await fn(srv.address().port);
+  } finally {
+    globalThis.WebSocket = saved;
+    await new Promise(r => srv.close(r));
+  }
+}
+
+const captureOpts = (port, outDir) => ({
+  port,
+  urlFilter: '',
+  target: 'page',
+  outDir,
+  titleFilter: '',
+  callTimeoutMs: 2000,
+  snapshotTimeoutMs: 2000,
+});
+
+test('a captured snapshot is readable by its owner only', async () => {
+  const outDir = path.join(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'cdp-capture-')),
+    'snaps',
+  );
+  const rows = await withDevtools('ok', port =>
+    captureLive(captureOpts(port, outDir)),
+  );
+  assert.equal(rows[0].status, 'ok');
+  assert.equal(fs.statSync(rows[0].path).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(outDir).mode & 0o777, 0o700);
+  assert.deepEqual(
+    fs.readdirSync(outDir).filter(f => f.endsWith('.part')),
+    [],
+  );
+});
+
+test('a capture that fails leaves no partial file behind', async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cdp-capture-'));
+  await assert.rejects(
+    withDevtools('fails', port => captureLive(captureOpts(port, outDir))),
+    /Target crashed/,
+  );
+  assert.deepEqual(fs.readdirSync(outDir), []);
 });

@@ -173,8 +173,11 @@ class CdpConnection {
     await this.call('HeapProfiler.enable', {}, sessionId, 20_000);
     await this.call('HeapProfiler.collectGarbage', {}, sessionId, 60_000);
     const tmp = `${file}.part`;
-    const fd = fs.openSync(tmp, 'w');
+    // A heap snapshot holds the page's content: readable by this user only,
+    // and created, never opened through a link planted at the name.
+    const fd = fs.openSync(tmp, 'wx', 0o600);
     this.sinks.set(sessionId ?? '', fd);
+    let complete = false;
     try {
       await this.call(
         'HeapProfiler.takeHeapSnapshot',
@@ -182,9 +185,11 @@ class CdpConnection {
         sessionId,
         timeoutMs,
       );
+      complete = true;
     } finally {
       this.sinks.delete(sessionId ?? '');
       fs.closeSync(fd);
+      if (!complete) fs.rmSync(tmp, {force: true});
     }
     fs.renameSync(tmp, file);
     return fs.statSync(file).size;
@@ -368,7 +373,7 @@ export async function evaluateLive(
 
 export async function captureLive(opts: CaptureOptions): Promise<CaptureRow[]> {
   const pages = await matchingPages(opts.port, opts.urlFilter);
-  fs.mkdirSync(opts.outDir, {recursive: true});
+  fs.mkdirSync(opts.outDir, {recursive: true, mode: 0o700});
   const stamp = Date.now();
   const conn = await CdpConnection.open(
     pages[0].webSocketDebuggerUrl,
