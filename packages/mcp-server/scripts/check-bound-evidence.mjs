@@ -178,6 +178,61 @@ class LogTailFixture {
 }
 const logTail = new LogTailFixture();
 for (let i = 0; i < 25; i++) logTail.logs.set(`lt${i}`, {i});
+// Limits on something else than the collection's size, beside it on its
+// owner: none of them caps how many entries it holds.
+class GalleryFixture {
+  constructor() {
+    this.items = new Map();
+    this.maxWidth = 1920;
+    this.maxRetries = 5;
+    this.rateLimit = 1000;
+  }
+}
+const gallery = new GalleryFixture();
+for (let i = 0; i < 300; i++) gallery.items.set(`g${i}`, {i});
+// A size cap named for its owner, and one named for the collection.
+class ThumbCacheFixture {
+  constructor() {
+    this.store = new Map();
+    this.maxCacheSize = 400;
+    this.maxThumbWidth = 4096;
+  }
+}
+const thumbCache = new ThumbCacheFixture();
+for (let i = 0; i < 40; i++) thumbCache.store.set(`t${i}`, {i});
+class SessionTableFixture {
+  constructor() {
+    this.sessions = new Map();
+    this.maxSessions = 100;
+  }
+}
+const sessionTable = new SessionTableFixture();
+for (let i = 0; i < 40; i++) sessionTable.sessions.set(`s${i}`, {i});
+// A limit on one item, named like the owner or the collection.
+class ImageCacheFixture {
+  constructor() {
+    this.store = new Map();
+    this.maxImageSize = 2048;
+  }
+}
+const imageCache = new ImageCacheFixture();
+for (let i = 0; i < 300; i++) imageCache.store.set(`i${i}`, {i});
+class PhotoGalleryFixture {
+  constructor() {
+    this.photoCache = new Map();
+    this.maxPhotoWidth = 1920;
+  }
+}
+const photoGallery = new PhotoGalleryFixture();
+for (let i = 0; i < 300; i++) photoGallery.photoCache.set(`p${i}`, {i});
+class SessionPoolFixture {
+  constructor() {
+    this.sessionMap = new Map();
+    this.maxSessionRetries = 500;
+  }
+}
+const sessionPool = new SessionPoolFixture();
+for (let i = 0; i < 300; i++) sessionPool.sessionMap.set(`r${i}`, {i});
 const scopeReader = () => [
   RENDER_INFO_SIZE_LIMIT,
   tracedScope,
@@ -193,6 +248,12 @@ globalThis.__boundFixture = {
   queryLog,
   outbox,
   logTail,
+  gallery,
+  thumbCache,
+  sessionTable,
+  imageCache,
+  photoGallery,
+  sessionPool,
   capped,
   lru,
   unboundedFixture,
@@ -328,6 +389,45 @@ test('a per-item limit in bytes is listed but does not bound the collection', ()
     ),
     b.lines.join('\n'),
   );
+});
+
+test("a limit on its owner that is not the collection's size is not a cap", () => {
+  const b = boundEvidence(snapN, mapOf(snapN, 'GalleryFixture', 'items'));
+  assert.equal(b.verdict, 'no-bound-found', b.lines.join('\n'));
+  assert.equal(b.entries, 300);
+  assert.ok(
+    !b.lines.some(l => /maxWidth|maxRetries|rateLimit/.test(l)),
+    b.lines.join('\n'),
+  );
+  const owner = boundEvidence(
+    snapN,
+    mapOf(snapN, 'ThumbCacheFixture', 'store'),
+  );
+  assert.equal(owner.verdict, 'bounded-by-cap', owner.lines.join('\n'));
+  assert.match(owner.summary, /maxCacheSize` = 400/);
+  assert.ok(
+    !owner.lines.some(l => /maxThumbWidth/.test(l)),
+    owner.lines.join('\n'),
+  );
+  const named = boundEvidence(
+    snapN,
+    mapOf(snapN, 'SessionTableFixture', 'sessions'),
+  );
+  assert.equal(named.verdict, 'bounded-by-cap', named.lines.join('\n'));
+  assert.match(named.summary, /maxSessions` = 100/);
+});
+
+test('a per-item limit named like the owner or the collection is not a cap', () => {
+  for (const [holder, prop, name] of [
+    ['ImageCacheFixture', 'store', 'maxImageSize'],
+    ['PhotoGalleryFixture', 'photoCache', 'maxPhotoWidth'],
+    ['SessionPoolFixture', 'sessionMap', 'maxSessionRetries'],
+  ]) {
+    const b = boundEvidence(snapN, mapOf(snapN, holder, prop));
+    const text = b.lines.join('\n');
+    assert.equal(b.verdict, 'no-bound-found', `${holder}: ${text}`);
+    assert.ok(!text.includes(name), `${holder}: ${text}`);
+  }
 });
 
 test('a unit cap that names the collection but not what it keeps does not bound it', () => {

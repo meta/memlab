@@ -235,6 +235,73 @@ function scopeCapNamesCollection(
   );
 }
 
+// Words that say a cap counts the collection's entries.
+const ENTRY_COUNT_WORDS = new Set([
+  'size',
+  'count',
+  'entries',
+  'items',
+  'length',
+  'len',
+  'capacity',
+]);
+
+// Words that name a container: `<container> size` counts its entries, where
+// `<item> size` (`maxImageSize`) is the size of one item.
+const CONTAINER_WORDS = new Set([
+  'cache',
+  'pool',
+  'queue',
+  'buffer',
+  'map',
+  'list',
+  'store',
+  'registry',
+  'set',
+  'table',
+  'history',
+  'stack',
+  'ring',
+  'backlog',
+  'collection',
+  'index',
+  'lru',
+]);
+
+/**
+ * An owner object's field caps the collection only when its name says it
+ * counts entries (`limit`, `maxSize`, `capacity`), is the collection's name
+ * and nothing else (`maxSessions` beside `sessions`), or counts the entries
+ * of a container named like the owner (`maxCacheSize` on a `ThumbCache`).
+ * Any other limit on the owner (`maxWidth`, `maxRetries`, `rateLimit`), or
+ * on one item named like it (`maxImageSize` on an `ImageCache`,
+ * `maxPhotoWidth` beside `photoCache`), is not a size, and reading it as one
+ * cleared an unbounded collection.
+ */
+function objectCapNamesCollection(
+  capName: string,
+  heldAs: readonly string[],
+  ownerName: string,
+): boolean {
+  const words = nameWords(capName);
+  const counts = (w: string): boolean =>
+    GENERIC_WORDS.has(w) || ENTRY_COUNT_WORDS.has(w);
+  if (words.every(counts)) return true;
+  const held = new Set(heldAs.flatMap(h => nameWords(h)));
+  if (
+    scopeCapNamesCollection(capName, heldAs) &&
+    words.every(w => counts(w) || held.has(w))
+  ) {
+    return true;
+  }
+  const at = words.findIndex(w => ENTRY_COUNT_WORDS.has(w));
+  return (
+    at > 0 &&
+    CONTAINER_WORDS.has(words[at - 1]) &&
+    scopeCapNamesCollection(capName, [ownerName])
+  );
+}
+
 /** The edge names `owner` holds `c` under. */
 function heldAsNames(owner: IHeapNode, c: IHeapNode): string[] {
   const out: string[] = [];
@@ -303,6 +370,13 @@ function capsOf(owners: readonly IHeapNode[], c: IHeapNode): Cap[] {
       if (nameWords(f.name).some(w => TIME_WORDS.has(w))) continue;
       if (scope && !scopeCapNamesCollection(f.name, heldAs)) continue;
       const unit = capUnit(f.name);
+      if (
+        !scope &&
+        unit == null &&
+        !objectCapNamesCollection(f.name, heldAs, o.name)
+      ) {
+        continue;
+      }
       out.push({
         field: f,
         value: numberValue(f.node),
@@ -597,7 +671,6 @@ export function boundEvidence(
     );
   }
   const caps = capsOf(owners, c);
-  const size = entries ?? 0;
   for (const cap of caps.slice(0, 5))
     lines.push(capLine(cap, entries, numbers));
   const lru = lruShape(c, owners);
@@ -620,8 +693,13 @@ export function boundEvidence(
   // A cap in characters or bytes on what the owner keeps bounds it too, but
   // its value says nothing about the entry count.
   const enforced =
-    caps.find(x => x.value != null && x.unit == null && x.value >= size) ??
-    caps.find(x => x.value != null && x.unit != null && x.governs);
+    caps.find(
+      x =>
+        x.value != null &&
+        x.unit == null &&
+        entries != null &&
+        x.value >= entries,
+    ) ?? caps.find(x => x.value != null && x.unit != null && x.governs);
   let verdict: BoundVerdict;
   let summary: string;
   if (holding.length > 0) {
