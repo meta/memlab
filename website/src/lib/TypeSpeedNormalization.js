@@ -45,12 +45,10 @@ module.exports = function normalizeTypeSpeed(events, speedFactor = 1) {
 
       // randomize the type speed a little to feel less like a machine
     } else if (content.length === 1) {
-      // eslint-disable-next-line fb-www/unsafe-math-random
       deltas[i] = 110 + Math.random(0, 40);
 
       // characters that needs more than 1 keystroke to type
       if (shiftCharacters.has(content)) {
-        // eslint-disable-next-line fb-www/unsafe-math-random
         deltas[i] += 70 + Math.random(0, 20);
       }
     }
