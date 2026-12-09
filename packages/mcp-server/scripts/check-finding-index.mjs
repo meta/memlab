@@ -351,3 +351,45 @@ test('an authoritative seed sets the status and fix of an entry the index holds'
     fs.rmSync(path.join(tmpDir, 'findings.ws-auth.json'), {force: true});
   }
 });
+
+test('an authoritative row clears the fix it leaves out, and an empty title keeps the old one', async () => {
+  const previousDirs = process.env.MEMLAB_FAMILIES_DIR;
+  const refs = fs.mkdtempSync(path.join(tmpDir, 'refs-'));
+  const memory = fs.mkdtempSync(path.join(tmpDir, 'memory-'));
+  process.env.MEMLAB_FAMILIES_DIR = [refs, memory].join(path.delimiter);
+  try {
+    await call({
+      action: 'record',
+      retainer_path: PATH_A,
+      round: 'r7',
+      status: 'fixed',
+      fixed_behind: 'old_gate',
+      title: 'Leaky thing',
+      workstream: 'ws-reopen',
+    });
+    fs.writeFileSync(
+      path.join(refs, 'findings.ws-reopen.json'),
+      JSON.stringify({
+        findings: [
+          {retainer_path: PATH_A, status: 'fixed', fixed_behind: 'old_gate'},
+        ],
+      }),
+    );
+    // Memory reopened the finding: known, no gate, no title.
+    fs.writeFileSync(
+      path.join(memory, 'findings.ws-reopen.json'),
+      JSON.stringify({
+        authoritative: true,
+        findings: [{retainer_path: PATH_A, status: 'known', title: ''}],
+      }),
+    );
+    const {text} = await call({action: 'list', workstream: 'ws-reopen'});
+    assert.doesNotMatch(text, /old_gate/, text);
+    assert.match(text, /\| known /, text);
+    assert.match(text, /Leaky thing/);
+  } finally {
+    if (previousDirs == null) delete process.env.MEMLAB_FAMILIES_DIR;
+    else process.env.MEMLAB_FAMILIES_DIR = previousDirs;
+    fs.rmSync(path.join(tmpDir, 'findings.ws-reopen.json'), {force: true});
+  }
+});
