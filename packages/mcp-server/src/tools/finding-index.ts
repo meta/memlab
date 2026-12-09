@@ -355,9 +355,15 @@ const layeredSeeds = new WeakMap<FindingIndex, Map<string, string>>();
 /**
  * Lay the seed findings UNDER the index that was read: a seed answers `check`
  * and `list` where the index has no entry of that fingerprint, an index entry
- * always wins, and `saveIndex` writes a seed entry back only once a call has
+ * otherwise wins, and `saveIndex` writes a seed entry back only once a call has
  * changed it. Pointing `MEMLAB_FINDINGS_INDEX` at a personal file therefore
  * no longer hides what the seeds know.
+ *
+ * A seed file with `"authoritative": true` (one written from a team's shared
+ * record of its findings) also sets the status, title and fix fields of an
+ * index entry it shares a fingerprint with, so a finding fixed or retracted
+ * there reads that way here even after the index has recorded it. Sightings,
+ * rounds and counts stay the index's own. The next save keeps the change.
  */
 function layerSeedFindings(
   index: FindingIndex,
@@ -366,6 +372,7 @@ function layerSeedFindings(
   const files = seedFindingFiles(workstream);
   if (files.length === 0) return index;
   const seeds: FindingIndex = {version: 1, findings: {}, combos_driven: {}};
+  const authoritative = new Set<string>();
   for (const file of files) {
     try {
       const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -373,22 +380,40 @@ function layerSeedFindings(
         ? parsed
         : ((parsed as {findings?: unknown[]})?.findings ?? []);
       if (!Array.isArray(rows)) continue;
-      importFindings(
-        seeds,
-        rows.flatMap(row => {
-          const r = IMPORTED_FINDING_SCHEMA.safeParse(row);
-          return r.success ? [r.data] : [];
-        }),
-      );
+      const valid = rows.flatMap(row => {
+        const r = IMPORTED_FINDING_SCHEMA.safeParse(row);
+        return r.success ? [r.data] : [];
+      });
+      importFindings(seeds, valid);
+      if ((parsed as {authoritative?: unknown})?.authoritative === true) {
+        for (const row of valid) {
+          const id = identityOf(row);
+          if ('problem' in id) continue;
+          authoritative.add(
+            fingerprintOf(id.signature, row.growing_classes ?? []),
+          );
+        }
+      }
     } catch {
       // An unreadable seed must not block the index it sits under.
     }
   }
   const added = new Map<string, string>();
   for (const [fp, f] of Object.entries(seeds.findings)) {
-    if (Object.hasOwn(index.findings, fp)) continue;
-    index.findings[fp] = f;
-    added.set(fp, JSON.stringify(f));
+    const existing = index.findings[fp];
+    if (existing == null) {
+      index.findings[fp] = f;
+      added.set(fp, JSON.stringify(f));
+      continue;
+    }
+    if (!authoritative.has(fp)) continue;
+    index.findings[fp] = {
+      ...existing,
+      status: f.status,
+      title: f.title ?? existing.title,
+      fixed_behind: f.fixed_behind ?? existing.fixed_behind,
+      fixed_by_diffs: f.fixed_by_diffs ?? existing.fixed_by_diffs,
+    };
   }
   if (added.size > 0) layeredSeeds.set(index, added);
   return index;

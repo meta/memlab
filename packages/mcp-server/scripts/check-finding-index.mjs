@@ -306,3 +306,48 @@ test("an empty index offers the asked workstream's seed, not another app's", asy
   assert.match(scoped.text, /references\/findings\.wa-web\.json/);
   assert.doesNotMatch(scoped.text, /comet/);
 });
+
+test('an authoritative seed sets the status and fix of an entry the index holds', async () => {
+  const previousDirs = process.env.MEMLAB_FAMILIES_DIR;
+  const refs = fs.mkdtempSync(path.join(tmpDir, 'refs-'));
+  const memory = fs.mkdtempSync(path.join(tmpDir, 'memory-'));
+  process.env.MEMLAB_FAMILIES_DIR = [refs, memory].join(path.delimiter);
+  const seed = path.join(memory, 'findings.ws-auth.json');
+  try {
+    await call({
+      action: 'record',
+      retainer_path: PATH_A,
+      round: 'r5',
+      status: 'known',
+      workstream: 'ws-auth',
+    });
+    const row = {
+      retainer_path: PATH_A,
+      status: 'fixed',
+      fixed_behind: 'web_gate',
+      fixed_by_diffs: ['D1234567'],
+      title: 'Leaky thing',
+    };
+    fs.writeFileSync(
+      path.join(refs, 'findings.ws-auth.json'),
+      JSON.stringify({findings: [{retainer_path: PATH_A, status: 'known'}]}),
+    );
+    // A seed that is not authoritative never overrides what the index holds.
+    fs.writeFileSync(seed, JSON.stringify({findings: [row]}));
+    const plain = await call({action: 'list', workstream: 'ws-auth'});
+    assert.doesNotMatch(plain.text, /fixed \(web_gate\)/, plain.text);
+    fs.writeFileSync(
+      seed,
+      JSON.stringify({authoritative: true, findings: [row]}),
+    );
+    const {text} = await call({action: 'list', workstream: 'ws-auth'});
+    assert.match(text, /fixed \(web_gate\)/, text);
+    assert.match(text, /Leaky thing/);
+    // The sighting is still the index's own.
+    assert.match(text, /\br5\b/);
+  } finally {
+    if (previousDirs == null) delete process.env.MEMLAB_FAMILIES_DIR;
+    else process.env.MEMLAB_FAMILIES_DIR = previousDirs;
+    fs.rmSync(path.join(tmpDir, 'findings.ws-auth.json'), {force: true});
+  }
+});
