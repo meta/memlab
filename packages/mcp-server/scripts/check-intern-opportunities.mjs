@@ -405,3 +405,29 @@ test("an over-cap group's fix reads its long values' own copies per value", asyn
     text,
   );
 });
+
+test('daily_sweep refuses a file over the per-file limit before parsing it', async () => {
+  const fresh = v8.writeHeapSnapshot(
+    path.join(dir, 'sweep-limit.heapsnapshot'),
+  );
+  process.env.MEMLAB_MAX_FILE_SIZE_MB = '1';
+  try {
+    const text = textOf(
+      await handler({
+        limit: 15,
+        min_copies: 100,
+        min_savings: 5000,
+        summary_only: false,
+        daily_sweep: [fresh],
+      }),
+    );
+    const row = text.split('\n').find(l => l.includes('sweep-limit')) ?? '';
+    assert.match(
+      row,
+      /\| refused: .* over MEMLAB_MAX_FILE_SIZE_MB \(1 MB\)/,
+      text,
+    );
+  } finally {
+    delete process.env.MEMLAB_MAX_FILE_SIZE_MB;
+  }
+});

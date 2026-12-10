@@ -32,7 +32,7 @@ import {
 } from '../holder-label.js';
 import {pathLabelWithSource} from '../path-source-label.js';
 import {withSnapshotAt} from '../snapshot-borrow.js';
-import {resolveSnapshotPath} from './load-snapshot.js';
+import {fileSizeRefusal, resolveSnapshotPath} from './load-snapshot.js';
 import fs from 'fs';
 import {isPendingPromise} from '../promise-chains.js';
 import {buildStringIndex} from '../string-index.js';
@@ -498,13 +498,42 @@ async function dailySweep(
   run: (a: InternArgs) => Promise<ToolReply>,
 ): Promise<ToolReply> {
   const rows: string[][] = [];
-  for (const file of args.daily_sweep ?? []) {
+  // Every file is resolved and size-checked before any is parsed: an
+  // oversized one late in the list is refused at once, not after the loads
+  // before it, and never parsed past the per-file limit a load would apply.
+  const plan = (args.daily_sweep ?? []).map(file => {
     try {
-      const local = resolveSnapshotPath(file).localPath;
-      if (!fs.existsSync(local)) {
-        rows.push([file, 'MISSING', '—', '—', '—', '—']);
-        continue;
-      }
+      const {localPath, fetchedFrom} = resolveSnapshotPath(file);
+      if (!fs.existsSync(localPath)) return {file, row: 'MISSING'};
+      const sizeMB = fs.statSync(localPath).size / (1024 * 1024);
+      const refusal = fileSizeRefusal(
+        file,
+        localPath,
+        sizeMB,
+        undefined,
+        fetchedFrom != null,
+      );
+      return refusal != null
+        ? {
+            file,
+            row: `refused: ${refusal.slice(0, 160)} (load it first with memlab_load_snapshot; a loaded file is read without the limit)`,
+          }
+        : {file, local: localPath};
+    } catch (err) {
+      return {
+        file,
+        row: `error: ${(err instanceof Error ? err.message : String(err)).slice(0, 120)}`,
+      };
+    }
+  });
+  for (const p of plan) {
+    const file = p.file;
+    if (p.local == null) {
+      rows.push([file, p.row ?? 'MISSING', '—', '—', '—', '—']);
+      continue;
+    }
+    const local = p.local;
+    try {
       const row = await withSnapshotAt(local, async snapshot => {
         const r = (await run({...args, summary_only: true})) as unknown as {
           content?: Array<{text?: string}>;
