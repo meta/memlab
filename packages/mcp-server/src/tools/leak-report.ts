@@ -9,6 +9,7 @@
  */
 
 import {samplesSection} from '../run-samples.js';
+import {boundEvidence, type BoundEvidence} from '../bound-evidence.js';
 import {
   appFamiliesFor,
   familyAnnotator,
@@ -1536,6 +1537,26 @@ export function registerLeakReport(server: McpServer): void {
             : null,
         );
         const knownNotes: Array<string | null> = [];
+        // `memlab_bound_evidence` on the newest instance of a row that grew
+        // at every step: a cap, an LRU shape or a per-entry expiry on the
+        // collection holding it. Read once per row.
+        let boundedClasses = 0;
+        const boundRead = new Map<Evidence, BoundEvidence | null>();
+        const boundOfRow = (ev: Evidence): BoundEvidence | null => {
+          if (boundRead.has(ev)) return boundRead.get(ev) ?? null;
+          const probe = ev.newest[0] ?? ev.example;
+          let b: BoundEvidence | null = null;
+          if (probe != null) {
+            try {
+              const read = boundEvidence(snapshot, probe);
+              if (/^bounded/.test(read.verdict)) b = read;
+            } catch {
+              // A bound that cannot be read is not a bound.
+            }
+          }
+          boundRead.set(ev, b);
+          return b;
+        };
         const tableRows = candidates.map(r => {
           const ev = evidence.get(r.key) as Evidence;
           const devShare = ev.total > 0 ? ev.devOnly / ev.total : 0;
@@ -1716,6 +1737,17 @@ export function registerLeakReport(server: McpServer): void {
             notLinearClasses++;
             kind = 'not_linear';
             verdict = `↑ every step but ${shape.shape} (last-interval Δ ${lastDeltaCell(shape)}) — not a leak candidate`;
+          } else if (
+            r.trend === 'monotonic-up' &&
+            settledCounts != null &&
+            boundOfRow(ev) != null
+          ) {
+            // A ring buffer, an LRU or a capped cache grows until it is
+            // full: a candidate only once it grows past what bounds it.
+            const bound = boundOfRow(ev) as BoundEvidence;
+            boundedClasses++;
+            kind = 'bounded';
+            verdict = `📏 bounded by design — ${bound.summary}; a leak only if it grows past that`;
           } else if (r.trend === 'monotonic-up') {
             // "LEAK candidate" is the line that gets quoted out of this
             // table, so it must not appear when the evidence that would
@@ -2180,6 +2212,9 @@ export function registerLeakReport(server: McpServer): void {
               : '') +
             (notLinearClasses > 0
               ? `; ${formatNumber(notLinearClasses)} grew every step but their Shape is not \`linear\` (a step then flat, a late step, or too few rungs to tell)`
+              : '') +
+            (boundedClasses > 0
+              ? `; ${formatNumber(boundedClasses)} BOUNDED BY DESIGN (the collection holding the newest instance has a cap, an LRU shape or a per-entry expiry: \`memlab_bound_evidence\`; a leak only once it grows past that)`
               : '') +
             '.',
           '',

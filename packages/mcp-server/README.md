@@ -261,6 +261,8 @@ Ladder tables (`memlab_eval_across` growth, `memlab_collection_diff`, `memlab_co
 
 The browser's performance-timeline buffers (`PerformanceEventTiming`, `LayoutShift`, `LayoutShiftAttribution`, `LargestContentfulPaint`) hold at most a fixed number of entries per document. A class of these at or under its cap reads `⏱ browser performance buffer under its cap (bounded)` in `memlab_leak_report`, `memlab_sequence_analysis` and the verdict table's artifact column, and is not a leak candidate; past the cap, something else holds the entries and the row is not labelled.
 
+In `memlab_leak_report`, a row that grew at every step and survived settle is checked with `memlab_bound_evidence` on its newest instance before it is called a LEAK candidate: when the collection holding it has a cap at or above its size, an LRU shape (a Map beside a linked list) or a per-entry expiry timer, the row reads `📏 bounded by design` with what bounds it, and is a leak only once it grows past that.
+
 On a minified build, variable names are mangled but record fields are not. A probe that returns -1 ("not found") at every rung, or a positive control whose edge is missing on a minified heap, is reported UNRESOLVED rather than FLAT or FAIL. A `map-size` positive control can declare `value_keys` (property names its values carry) so it is found by shape instead.
 
 ## Getting a Heap Snapshot
