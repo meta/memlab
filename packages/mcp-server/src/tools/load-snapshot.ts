@@ -90,10 +90,12 @@ import {ScanTimeoutError} from '../analysis-budget.js';
 import {appPriorsNote} from '../app-priors.js';
 import {missingSnapshotMessage} from '../rung-select.js';
 import {namedHolderPath} from '../holder-label.js';
+import {beginLoad, endLoad} from '../load-history.js';
 
 // The bucket the Nest auto-capture + the Manifold links in diffs use, so a
 // bare snapshot filename resolves predictably (Feedback §7).
 export const REMOTE_SNAPSHOT_SCHEME = 'manifold://'; // genericity-ok: the existing remote snapshot source
+const REMOTE_SNAPSHOT_SCHEME_RE = /^manifold:\/\//; // genericity-ok: the existing remote snapshot source
 export const DEFAULT_MANIFOLD_BUCKET = 'nest_server_nodejs_heap_snapshots';
 
 // Size caps for the OOM guard. Server heap snapshots (Nest auto-capture, the
@@ -1607,6 +1609,8 @@ export function registerLoadSnapshot(server: McpServer): void {
       const releaseLoad = await acquireLoadLock();
       let waitedFor: string | null = null;
       let endParse: (() => void) | null = null;
+      // The file name a load-history mark is open for (load-history.ts).
+      let historyName: string | null = null;
       try {
         // Read before anything unloads: replace mode frees the others ahead
         // of the parse, not at setSnapshot.
@@ -1957,6 +1961,10 @@ export function registerLoadSnapshot(server: McpServer): void {
         // Until the graph is registered: a ladder tool reading this file
         // meanwhile waits for it instead of parsing a second copy.
         endParse = beginParse(resolved);
+        historyName = path.basename(
+          fetchedFrom ?? file_path.replace(REMOTE_SNAPSHOT_SCHEME_RE, ''),
+        );
+        beginLoad(historyName, getOldSpaceLimitMB());
         let snapshot;
         try {
           if (light) {
@@ -1993,6 +2001,8 @@ export function registerLoadSnapshot(server: McpServer): void {
             msg.includes('JavaScript heap') ||
             msg.includes('ENOMEM')
           ) {
+            if (historyName != null) endLoad(historyName, 'oom');
+            historyName = null;
             const heapMB = getOldSpaceLimitMB();
             return errorResult(
               new Error(
@@ -2029,7 +2039,7 @@ export function registerLoadSnapshot(server: McpServer): void {
 
         const {env, workerKind} = detectEnv(snapshot);
         const fileName = path.basename(
-          fetchedFrom ?? file_path.replace(/^manifold:\/\//, ''),
+          fetchedFrom ?? file_path.replace(REMOTE_SNAPSHOT_SCHEME_RE, ''),
         );
         const workerTitle =
           workerKind != null ? workerTitleFromFile(fileName) : null;
@@ -2055,6 +2065,10 @@ export function registerLoadSnapshot(server: McpServer): void {
         );
         endParse();
         endParse = null;
+        if (historyName != null) {
+          endLoad(historyName, 'ok', (Date.now() - startedAt) / 1000);
+          historyName = null;
+        }
 
         loadedAtMs.set(meta.handle, Date.now());
         for (const h of [...loadedAtMs.keys()]) {
@@ -2259,6 +2273,7 @@ export function registerLoadSnapshot(server: McpServer): void {
         return errorResult(err);
       } finally {
         endParse?.();
+        if (historyName != null) endLoad(historyName, 'aborted');
         unpinHandle(waitedFor);
         releaseLoad();
       }

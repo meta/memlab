@@ -23,7 +23,9 @@ import {
   checkRemoteSnapshot,
   remoteKeyOf,
   REMOTE_SNAPSHOT_SCHEME,
+  getOldSpaceLimitMB,
 } from './load-snapshot.js';
+import {crashWarning} from '../load-history.js';
 import {
   formatBytes,
   formatNumber,
@@ -196,6 +198,8 @@ export function registerSnapshotHeader(server: McpServer): void {
 
         const lines: string[] = [];
         lines.push(`Snapshot header: ${fileName}`);
+        const crashed = crashWarning(fileName, getOldSpaceLimitMB());
+        if (crashed != null) lines.push(crashed);
         if (fetchedFrom) lines.push(`Fetched from Manifold: ${fetchedFrom}`);
         lines.push(`File size: ${formatBytes(fileStat.size)}`);
 

@@ -32,6 +32,8 @@ import {
   textResult,
 } from '../utils.js';
 import {populationLines} from '../result-handles.js';
+import {crashedFiles, loadHistoryCount} from '../load-history.js';
+import {getOldSpaceLimitMB} from './load-snapshot.js';
 
 /**
  * The plugin's stable scripts path, when the launcher exported one. The plugin
@@ -113,7 +115,7 @@ function age(s: number): string {
 export function registerServerStatus(server: McpServer): void {
   server.tool(
     'memlab_server_status',
-    'Cheap liveness/health check: returns instantly with the server VERSION, process RSS, uptime, and the resident snapshots. The version answers "is the attached server actually my local build?" — a running server keeps old code in memory after a rebuild, and the only previous way to tell was a hand-rolled JSON-RPC initialize handshake. Use it to confirm the server is responsive (vs. stuck behind a heavy scan) and to watch RSS against the snapshot-size ceiling. Scan tools are time-budgeted (timeout_ms) so a heavy scan returns cleanly instead of wedging the server; if a call ever seems hung, this check should still answer immediately. It also reports the idle-unload / RSS soft-cap settings and what they unloaded; `all: true` lists every memlab server process on the host (pid, parent, RSS, age), so an orphaned one holding gigabytes is visible.',
+    'Cheap liveness/health check: returns instantly with the server VERSION, process RSS, uptime, and the resident snapshots. The version answers "is the attached server actually my local build?" — a running server keeps old code in memory after a rebuild, and the only previous way to tell was a hand-rolled JSON-RPC initialize handshake. Use it to confirm the server is responsive (vs. stuck behind a heavy scan) and to watch RSS against the snapshot-size ceiling. Scan tools are time-budgeted (timeout_ms) so a heavy scan returns cleanly instead of wedging the server; if a call ever seems hung, this check should still answer immediately. It also reports the idle-unload / RSS soft-cap settings and what they unloaded; `all: true` lists every memlab server process on the host (pid, parent, RSS, age), so an orphaned one holding gigabytes is visible. It also gives the current old-space limit and the snapshot files whose load crashed a server or ran out of memory on this host, from a persisted load history.',
     {
       all: z
         .boolean()
@@ -216,6 +218,33 @@ export function registerServerStatus(server: McpServer): void {
               ? `; ${formatNumber(evicted)} snapshot(s) evicted (${evicted > kept.length ? `last ${kept.length}: ` : ''}${kept.join(', ')})`
               : ''),
         );
+        const oldSpace = getOldSpaceLimitMB();
+        const crashed = crashedFiles();
+        lines.push(
+          '',
+          `**Load history** (persisted per file name, \`load-history.json\` under the state dir): old-space limit now ${oldSpace > 0 ? `~${formatNumber(oldSpace)} MB` : 'unknown'}; ${formatNumber(loadHistoryCount())} file(s) recorded, ${formatNumber(crashed.length)} whose load crashed a server or ran out of memory.`,
+        );
+        if (crashed.length > 0) {
+          lines.push(
+            '',
+            markdownTable(
+              ['File', 'Crashes', 'Last crash', 'Limit then', 'Last good load'],
+              crashed.slice(0, 8).map(([name, e]) => {
+                const last = e.crashes[e.crashes.length - 1];
+                return [
+                  name,
+                  formatNumber(e.crashes.length),
+                  `${last.at.slice(0, 16).replace('T', ' ')} (${last.kind})`,
+                  `~${formatNumber(last.oldSpaceMb)} MB`,
+                  e.lastOk != null
+                    ? `${e.lastOk.at.slice(0, 10)}, ~${formatNumber(e.lastOk.oldSpaceMb)} MB`
+                    : '—',
+                ];
+              }),
+              new Set([1]),
+            ),
+          );
+        }
         if (perf.loads.length > 0) {
           lines.push(
             '',

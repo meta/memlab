@@ -626,6 +626,8 @@ Output: status, file path, node/edge counts, total size, handle, quick diagnosis
 
 Reads a snapshot's header without loading it: node and edge counts, capture time and file size. There is no dominator pass, so it can't wedge or OOM the server. It reports whether the capture fits under the current load ceiling. If it doesn't fit, it estimates the largest capture of the same app that would.
 
+A file whose earlier load crashed a memlab server, or ran out of memory, on this host is flagged at the top, with the old-space limit it had then and whether the limit is higher now (from `~/.memlab/load-history.json`).
+
 `file_paths` checks a list of snapshots for existence in one call and downloads nothing: each local path, remote URL or bare snapshot filename is reported EXISTS, MISSING (never uploaded, or a wrong name) or UNKNOWN (the remote snapshot store could not be asked), with where it was found.
 
 ```
@@ -719,6 +721,7 @@ The server keeps a few small files so that work survives a restart:
 | `~/.memlab/hypothesis-watch.json` | `memlab_hypothesis({watch: true})`: the predicates kept for a sweep and each one's last two results, which `memlab_analysis_battery` re-judges on every later round of that sweep | `MEMLAB_STATE_DIR` |
 | `~/.memlab/results/<time>-<tool>-<hash>.json` | `memlab_eval` and `memlab_eval_across`: the whole value of a result too large to print, whose path the summary's footer gives. Files older than 7 days are deleted | `MEMLAB_STATE_DIR` |
 | `~/.memlab/jobs/<id>.json` (and `<id>.md`) | `memlab_start_job` and `memlab_analysis_battery({async: true})`: one entry per handle (tool, server pid, status, a battery's output directory, a job's result text), read by `memlab_job_status` / `memlab_battery_status` for a handle this process does not hold. Entries older than 7 days are deleted | `MEMLAB_STATE_DIR` |
+| `~/.memlab/load-history.json` | `memlab_load_snapshot`: per snapshot file name, the old-space limit of each load and whether it ended in a server crash (an in-progress mark left by a process that is gone) or a caught out-of-memory. `memlab_snapshot_header` warns on a file that crashed a server and compares that server's limit with the current one; `memlab_server_status` lists the crashed files. Mode `0600`, the 500 most recent files | `MEMLAB_STATE_DIR` |
 | `$TMPDIR/memlab-cache-<uid>/` | Decompressed `.gz` snapshots, mode `0700` | — |
 
 ## Environment Variables
