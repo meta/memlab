@@ -14,7 +14,9 @@
  *
  * A load that kills the server cannot report it. So a load writes an
  * in-progress mark before its parse, clears it when it ends, and a mark left
- * by a process that is gone is read, later, as a crash. Kept in
+ * by a process that is gone is read, later, as a crash. A server stopped
+ * mid-load (SIGTERM, SIGINT, SIGHUP or a clean exit) clears its mark first:
+ * it did not crash. Kept in
  * `load-history.json` under MEMLAB_STATE_DIR so a restarted server, or the
  * next session, can say "this file crashed a server with a 16 GB limit"
  * before the same load is tried again.
@@ -146,8 +148,49 @@ function current(): History {
 const entry = (h: History, name: string): LoadEntry =>
   (h[name] ??= {loads: 0, crashes: []});
 
+const STOP_SIGNALS: NodeJS.Signals[] = ['SIGTERM', 'SIGINT', 'SIGHUP'];
+let disarmStop: (() => void) | null = null;
+
+function clearOwnMarks(): void {
+  update(h => {
+    let changed = false;
+    for (const e of Object.values(h)) {
+      if (e.inProgress?.pid === process.pid) {
+        delete e.inProgress;
+        changed = true;
+      }
+    }
+    return changed;
+  });
+}
+
+/**
+ * While a mark is held, a stop signal or a clean exit clears it. The signal
+ * is raised again once its handler is gone, so the process still stops the
+ * way it would have. An exit with an error code keeps the mark.
+ */
+function armStop(): void {
+  if (disarmStop != null) return;
+  const onSignal = (signal: NodeJS.Signals): void => {
+    clearOwnMarks();
+    disarmStop?.();
+    process.kill(process.pid, signal);
+  };
+  const onExit = (code: number): void => {
+    if (code === 0) clearOwnMarks();
+  };
+  for (const s of STOP_SIGNALS) process.on(s, onSignal);
+  process.on('exit', onExit);
+  disarmStop = () => {
+    for (const s of STOP_SIGNALS) process.off(s, onSignal);
+    process.off('exit', onExit);
+    disarmStop = null;
+  };
+}
+
 /** Before a full parse of `name` starts. */
 export function beginLoad(name: string, oldSpaceMb: number): void {
+  armStop();
   update(h => {
     reap(h);
     entry(h, name).inProgress = {
@@ -165,6 +208,7 @@ export function endLoad(
   outcome: 'ok' | 'oom' | 'aborted',
   seconds = 0,
 ): void {
+  disarmStop?.();
   update(h => {
     const e = h[name];
     if (e?.inProgress == null || e.inProgress.pid !== process.pid) {

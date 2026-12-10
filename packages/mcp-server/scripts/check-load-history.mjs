@@ -184,3 +184,41 @@ test('a light load clears its mark without recording a good full load', async ()
   assert.equal(e.loads, 0);
   assert.equal(e.lastOk, undefined);
 });
+
+test('a server stopped mid-load leaves no crash; one killed does', async () => {
+  const mod = pathToFileURL(path.join(dist, 'load-history.js')).href;
+  const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'load-history-stop-'));
+  const stopMidLoad = signal =>
+    new Promise((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `const {beginLoad} = await import(${JSON.stringify(mod)}); beginLoad('${signal}-1.heapsnapshot', 4096); process.stdout.write('ready'); setInterval(() => {}, 1000);`,
+        ],
+        {
+          env: {...process.env, MEMLAB_STATE_DIR: shared},
+          stdio: ['ignore', 'pipe', 'inherit'],
+        },
+      );
+      child.stdout.once('data', () => child.kill(signal));
+      child.on('error', reject);
+      child.on('exit', (code, sig) => resolve(sig));
+    });
+  try {
+    assert.equal(await stopMidLoad('SIGTERM'), 'SIGTERM');
+    assert.equal(await stopMidLoad('SIGKILL'), 'SIGKILL');
+    process.env.MEMLAB_STATE_DIR = shared;
+    const stopped = loadHistoryOf('SIGTERM-1.heapsnapshot');
+    assert.equal(stopped.inProgress, undefined);
+    assert.deepEqual(stopped.crashes, []);
+    assert.equal(
+      loadHistoryOf('SIGKILL-1.heapsnapshot').crashes[0]?.kind,
+      'crash',
+    );
+  } finally {
+    process.env.MEMLAB_STATE_DIR = state;
+    fs.rmSync(shared, {recursive: true, force: true});
+  }
+});
