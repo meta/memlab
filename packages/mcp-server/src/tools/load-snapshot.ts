@@ -55,7 +55,11 @@ import {
   resetEmittedNotes,
   shouldEmitNote,
 } from '../heap-state.js';
-import {makeProgressReporter} from '../progress.js';
+import {
+  currentProgress,
+  makeProgressReporter,
+  type ProgressReporter,
+} from '../progress.js';
 import {getRegisteredTool} from '../tool-registry.js';
 import {
   INLINE_JOB_BUDGET_MS,
@@ -736,6 +740,59 @@ function gzSpellingOf(asLocal: string): string | null {
   if (!/\.gz$/i.test(asLocal)) return null;
   const plain = asLocal.slice(0, -3);
   return SNAPSHOT_SUFFIX.test(plain) && fs.existsSync(asLocal) ? plain : null;
+}
+
+/** Where an async load finds the reporter of the job it runs in. */
+const LOAD_JOB = Symbol('memlab_load_snapshot job');
+
+/** The `extra` of a load run as a job, carrying the job's reporter. */
+export function loadJobExtra(
+  jobExtra: object,
+  reporter: ProgressReporter,
+): object {
+  return {...jobExtra, [LOAD_JOB]: reporter};
+}
+
+function jobReporterOf(extra: unknown): ProgressReporter | null {
+  return extra != null && typeof extra === 'object'
+    ? ((extra as {[LOAD_JOB]?: ProgressReporter})[LOAD_JOB] ?? null)
+    : null;
+}
+
+/** The stage a job status poll names for each load phase. */
+function loadStage(step: number, light: boolean): string | null {
+  switch (step) {
+    case 1:
+      return 'resolve / fetch';
+    case 2:
+      return 'guards';
+    case 3:
+      return light ? 'parse' : 'parse + dominator pass';
+    case 5:
+      return 'index';
+    case 6:
+      return 'diagnose';
+    default:
+      return null;
+  }
+}
+
+/** `base`, also naming each phase's stage to the job the load runs in. */
+function withJobStages(
+  base: ProgressReporter,
+  extra: unknown,
+  light: boolean,
+): ProgressReporter {
+  const job = jobReporterOf(extra);
+  if (job?.stage == null) return base;
+  return {
+    ...base,
+    phase(step: number, total: number, message: string): void {
+      base.phase(step, total, message);
+      const label = loadStage(step, light);
+      if (label != null) job.stage?.(label);
+    },
+  };
 }
 
 export function resolveSnapshotPath(filePath: string): {
@@ -1452,8 +1509,14 @@ export function registerLoadSnapshot(server: McpServer): void {
             ranInlineNote(predicted),
           );
         }
-        const job = startJob('memlab_load_snapshot', jobExtra =>
-          self.handler(args, jobExtra),
+        // The job's own reporter rides along, so the load names its stage
+        // and, once the file is local, its predicted time in job_status.
+        const job = startJob(
+          'memlab_load_snapshot',
+          jobExtra =>
+            self.handler(args, loadJobExtra(jobExtra, currentProgress())),
+          null,
+          {predictedMs: predicted},
         );
         if (typeof job === 'string') return errorResult(new Error(job));
         return textResult(
@@ -1470,7 +1533,11 @@ export function registerLoadSnapshot(server: McpServer): void {
       // 6 phases: resolve → guards → parse → (dominators | skipped) → index →
       // diagnose. Reported at boundaries only; see progress.ts for why there is
       // nothing finer-grained available.
-      const progress = makeProgressReporter(extra, 'load_snapshot');
+      const progress = withJobStages(
+        makeProgressReporter(extra, 'load_snapshot'),
+        extra,
+        light === true,
+      );
       const PHASES = 6;
       const startedAt = Date.now();
       const releaseLoad = await acquireLoadLock();
@@ -1638,6 +1705,9 @@ export function registerLoadSnapshot(server: McpServer): void {
         // large/deep snapshot can wedge the server with no timeout. Peek the
         // counts cheaply from the header and refuse BEFORE starting the pass.
         const counts = peekSnapshotCounts(resolved);
+        if (counts != null) {
+          jobReporterOf(extra)?.predict?.(predictLoadMs(counts));
+        }
         const autoCeilings = computeDefaultCeilings();
         const effectiveMaxNodes = max_nodes ?? autoCeilings.maxNodes;
         const effectiveMaxEdges = max_edges ?? autoCeilings.maxEdges;

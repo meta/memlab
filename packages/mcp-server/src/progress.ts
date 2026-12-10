@@ -56,6 +56,13 @@ export interface ProgressReporter {
    * know how many rungs its caller will ask for.
    */
   note?(message: string): void;
+  /**
+   * Name the stage the work is in (`fetch`, `parse + dominator pass`), for a
+   * job status poll; no step count, so a job's percent stays time-based.
+   */
+  stage?(label: string): void;
+  /** The work's predicted wall time, once it is known (after a fetch). */
+  predict?(ms: number): void;
 }
 
 const NOOP: ProgressReporter = {

@@ -57,6 +57,8 @@ export interface Job {
   predictedMs: number | null;
   /** The last progress phase it reported (`step` of `total`, 1-based). */
   phase: {step: number; total: number} | null;
+  /** The stage it last named (`parse + dominator pass`, `2/5 rung_02…`). */
+  stage?: string | null;
   /** Settles when the job finishes, fails or is abandoned. */
   settled: Promise<void>;
 }
@@ -69,6 +71,8 @@ export interface JobProgress {
   /** Seconds left, estimated; null if unknown (or past the prediction). */
   eta_s: number | null;
   elapsed_s: number;
+  /** The stage it is in, when it names one. */
+  phase?: string;
 }
 
 /**
@@ -105,6 +109,7 @@ export function jobProgress(job: Job, now = Date.now()): JobProgress {
     pct,
     eta_s: eta != null ? Math.max(1, Math.round(eta / 1000)) : null,
     elapsed_s,
+    ...(job.stage != null ? {phase: job.stage} : {}),
   };
 }
 
@@ -300,8 +305,17 @@ export function startJob(
   const reporter: ProgressReporter = {
     phase: (step, total, message) => {
       job.phase = {step, total};
+      job.stage = `${step}/${total} ${message.length > 48 ? `${message.slice(0, 47)}…` : message}`;
       job.notes.push(`[${elapsed(job)}] ${step}/${total} ${message}`);
       writeNotes(job.notes);
+    },
+    stage: label => {
+      job.stage = label;
+      job.notes.push(`[${elapsed(job)}] ${label}`);
+      writeNotes(job.notes);
+    },
+    predict: ms => {
+      if (ms > 0) job.predictedMs = ms;
     },
     note: message => {
       job.notes.push(`[${elapsed(job)}] ${message}`);
@@ -442,7 +456,7 @@ export function registerJobs(server: McpServer): void {
 
   server.tool(
     'memlab_job_status',
-    `Report on a job started with \`memlab_start_job\` (or a call that started one), and return its full result once it has finished. While it runs the reply is one line, \`{state, pct, eta_s, elapsed_s}\`; \`wait_s\` (up to ${MAX_STATUS_WAIT_MS / 1000}) long-polls and returns as soon as the job finishes. With no \`job_id\`, lists every job this server knows about.`,
+    `Report on a job started with \`memlab_start_job\` (or a call that started one), and return its full result once it has finished. While it runs the reply is one line, \`{state, pct, eta_s, elapsed_s, phase}\` (\`phase\` is the stage it is in: for a snapshot load \`resolve / fetch\`, \`parse + dominator pass\`, \`index\`, \`diagnose\`; for a ladder job the rung); \`wait_s\` (up to ${MAX_STATUS_WAIT_MS / 1000}) long-polls and returns as soon as the job finishes. With no \`job_id\`, lists every job this server knows about.`,
     {
       job_id: z
         .string()
@@ -470,7 +484,7 @@ export function registerJobs(server: McpServer): void {
         .optional()
         .default('compact')
         .describe(
-          'While the job runs: "compact" (default) is one `{state, pct, eta_s, elapsed_s}` line; "notes" adds its last progress notes.',
+          'While the job runs: "compact" (default) is one `{state, pct, eta_s, elapsed_s, phase}` line; "notes" adds its last progress notes.',
         ),
     },
     async ({job_id, wait_ms, wait_s, detail}) => {

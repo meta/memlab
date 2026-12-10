@@ -336,7 +336,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_job_status',
-        'Collect a background job: the full result when it is done; while it runs, one `{state, pct, eta_s, elapsed_s}` line (`detail: "notes"` adds its per-rung notes). `wait_s` (up to 90 s; or `wait_ms`) long-polls and returns as soon as the job finishes.',
+        'Collect a background job: the full result when it is done; while it runs, one `{state, pct, eta_s, elapsed_s, phase}` line (`detail: "notes"` adds its per-rung notes). `wait_s` (up to 90 s; or `wait_ms`) long-polls and returns as soon as the job finishes.',
       ],
       [
         'memlab_shape_census_diff',

@@ -13,7 +13,9 @@
  * as the job finishes, a running job is one compact `{state, pct, eta_s}`
  * line (its notes behind `detail: "notes"`), and `jobProgress` reads the
  * percent and ETA from the job's phases or its prediction. The job ledger
- * (job-ledger.ts) is readable by this user only.
+ * (job-ledger.ts) is readable by this user only. A job names its stage
+ * (`phase`), and a snapshot load run as a job names its load stages and
+ * gives its predicted time once the file header is read.
  *
  *   npm run build-pkg && node scripts/check-job-long-poll.mjs
  *
@@ -26,6 +28,7 @@ import os from 'os';
 import path from 'path';
 import {test} from 'node:test';
 import {fileURLToPath, pathToFileURL} from 'url';
+import v8 from 'v8';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(here, '..', 'dist');
@@ -42,6 +45,9 @@ const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
 const {jobProgress, registerJobs, startJob} = await load('tools/jobs.js');
 const {currentProgress} = await load('progress.js');
 const {toolResult} = await load('utils.js');
+const {loadJobExtra, registerLoadSnapshot} = await load(
+  'tools/load-snapshot.js',
+);
 const {z} = await import('zod');
 
 let shape;
@@ -173,4 +179,58 @@ test('jobProgress: phases first, else the prediction, capped at 99%', () => {
     eta_s: 0,
     elapsed_s: 3,
   });
+});
+
+test('a job that names its stage and predicts its time reports both', async () => {
+  let release;
+  const gate = new Promise(resolve => {
+    release = resolve;
+  });
+  const job = startJob('memlab_fake_load', async () => {
+    currentProgress().stage?.('parse + dominator pass');
+    currentProgress().predict?.(60_000);
+    await gate;
+    return toolResult('loaded', null);
+  });
+  await sleep(50);
+  const p = JSON.parse((await status({job_id: job.id})).split('\n')[0]);
+  assert.equal(p.phase, 'parse + dominator pass');
+  assert.equal(typeof p.pct, 'number');
+  assert.equal(typeof p.eta_s, 'number');
+  release();
+  await status({job_id: job.id, wait_s: 30});
+});
+
+test('a snapshot load run as a job names its stages and predicts its time', async () => {
+  let loadShape;
+  let loadHandler;
+  registerLoadSnapshot({
+    tool: (...a) => {
+      loadShape = a[2];
+      loadHandler = a.at(-1);
+    },
+  });
+  const file = v8.writeHeapSnapshot(
+    path.join(process.env.MEMLAB_STATE_DIR, 'job-load.heapsnapshot'),
+  );
+  const stages = [];
+  const predicted = [];
+  const reporter = {
+    phase: () => {},
+    stage: label => stages.push(label),
+    predict: ms => predicted.push(ms),
+  };
+  const r = await loadHandler(
+    z.object(loadShape).parse({file_path: file, quiet: true}),
+    loadJobExtra({}, reporter),
+  );
+  assert.notEqual(r.isError, true, JSON.stringify(r).slice(0, 400));
+  assert.deepEqual(stages.slice(0, 3), [
+    'resolve / fetch',
+    'guards',
+    'parse + dominator pass',
+  ]);
+  assert.ok(stages.includes('index'), stages.join(', '));
+  assert.equal(predicted.length, 1);
+  assert.ok(predicted[0] > 0);
 });
