@@ -399,6 +399,42 @@ interface Step {
    * when the report named fewer targets.
    */
   traceRank?: number;
+  /**
+   * `memlab_growth_cohort` by source module for the leak report's first
+   * closure candidate (an anonymous or minified closure says nothing by its
+   * name). Its class is filled in when it runs; skipped when the report named
+   * no closure.
+   */
+  closureCohort?: boolean;
+}
+
+/** The closure candidate's newest instances, grouped by the module that made them. */
+export function closureCohortStep(baseRung: string): Step {
+  return {
+    tool: 'memlab_growth_cohort',
+    args: {
+      node_type: 'closure',
+      group_by: 'source_module',
+      baseline_path: baseRung,
+      cohort: 2000,
+    },
+    stem: 'closure_growth_by_module',
+    closureCohort: true,
+  };
+}
+
+/** The first closure among the leak report's trace targets on `finalRung`. */
+export function closureTargetFor(
+  targets: readonly TraceTarget[],
+  finalRung: string,
+): TraceTarget | null {
+  return (
+    targets.find(
+      t =>
+        t.type === 'closure' &&
+        path.resolve(t.snapshot) === path.resolve(finalRung),
+    ) ?? null
+  );
 }
 
 /**
@@ -1840,7 +1876,10 @@ export function registerAnalysisBattery(server: McpServer): void {
             ? perArmPlan(basePlan, ab, run_dir, probeSet?.name ?? null)
             : splitSegment != null
               ? segmentPlan(basePlan, splitSegment)
-              : withTraceSteps(basePlan, traceSteps(trace_top)),
+              : withTraceSteps(basePlan, [
+                  ...traceSteps(trace_top),
+                  closureCohortStep(baseRung),
+                ]),
           skip,
         );
 
@@ -1963,6 +2002,16 @@ export function registerAnalysisBattery(server: McpServer): void {
                   continue;
                 }
                 args = {node_id: traced.node_id};
+              }
+              if (step.closureCohort === true) {
+                const closure = closureTargetFor(traceTargets, finalRung);
+                if (closure == null) {
+                  skipped++;
+                  tracked.doneSteps = finished;
+                  skip();
+                  continue;
+                }
+                args = {...step.args, class_name: closure.class};
               }
               const entry = getRegisteredTool(step.tool);
               if (entry == null) {

@@ -38,6 +38,8 @@ const {
   traceTargetFor,
   traceTargetsOf,
   outputStems,
+  closureCohortStep,
+  closureTargetFor,
 } = await import(pathToFileURL(built).href);
 
 const target = (cls, id, snapshot = '/r/rung_03.heapsnapshot') => ({
@@ -119,5 +121,42 @@ test('targets are read from the structured result, or are none', () => {
   assert.deepEqual(
     traceTargetsOf({structuredContent: {trace_targets: 'x'}}),
     [],
+  );
+});
+
+test('the closure cohort step reads the first closure candidate on the final rung', () => {
+  const step = closureCohortStep('/r/rung_00.heapsnapshot');
+  assert.equal(step.tool, 'memlab_growth_cohort');
+  assert.equal(step.stem, 'closure_growth_by_module');
+  assert.deepEqual(step.args, {
+    node_type: 'closure',
+    group_by: 'source_module',
+    baseline_path: '/r/rung_00.heapsnapshot',
+    cohort: 2000,
+  });
+  const targets = [
+    {
+      class: 'Item',
+      type: 'object',
+      node_id: 1,
+      snapshot: '/r/rung_03.heapsnapshot',
+    },
+    {
+      class: '',
+      type: 'closure',
+      node_id: 2,
+      snapshot: '/r/rung_02.heapsnapshot',
+    },
+    {
+      class: 'e',
+      type: 'closure',
+      node_id: 3,
+      snapshot: '/r/rung_03.heapsnapshot',
+    },
+  ];
+  assert.equal(closureTargetFor(targets, '/r/rung_03.heapsnapshot').class, 'e');
+  assert.equal(
+    closureTargetFor(targets.slice(0, 2), '/r/rung_03.heapsnapshot'),
+    null,
   );
 });
