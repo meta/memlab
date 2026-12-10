@@ -105,6 +105,9 @@ function overCapHint(g: InternGroup): string {
 /** Cross-load groups whose copy layout is read (two dominator walks each). */
 const LAYOUT_GROUPS = 5;
 
+/** Copies of each value kept per group, for reading where they sit. */
+const GROUP_COPY_SAMPLES = 3;
+
 // The canonical parse-boundary intern fix caps at 128 chars (the skill's
 // recommended cap: interning very long, low-cardinality strings costs a large
 // unique-set retention for little collapse). So the "within-load capturable"
@@ -223,6 +226,9 @@ interface InternGroup {
   savingsCappable: number;
   savingsOverCap: number;
   topStrings: Array<{value: string; count: number; size: number}>;
+  // Sampled copies of the top value held through this group (property ×
+  // shape); the same value held by other groups is not among them.
+  topCopyIds: number[];
   exampleParentId: number;
   // True when the duplicated strings are held as ARRAY ELEMENTS (columnar /
   // rows-as-arrays — e.g. a mysql2/Drizzle rowsAsArray result buffer) rather than
@@ -648,7 +654,10 @@ export function registerInternOpportunities(server: McpServer): void {
             propertyName: string;
             parentShapeProps: string[];
             parentShapeKey: string;
-            strings: Map<string, {count: number; size: number}>;
+            strings: Map<
+              string,
+              {count: number; size: number; copyIds: number[]}
+            >;
             totalCopies: number;
             totalSize: number;
             // Copies whose string nodes are retained only via dev/automation
@@ -671,6 +680,7 @@ export function registerInternOpportunities(server: McpServer): void {
             string,
             {
               sampledCount: number;
+              copyIds: number[];
               propName: string;
               parentProps: string[];
               shapeKey: string;
@@ -819,6 +829,9 @@ export function registerInternOpportunities(server: McpServer): void {
             const dist = groupDist.get(groupKey);
             if (dist) {
               dist.sampledCount++;
+              if (dist.copyIds.length < GROUP_COPY_SAMPLES) {
+                dist.copyIds.push(nodeId);
+              }
               dist.sampleRetained += node.retainedSize;
               dist.indexSpan = widenSpan(dist.indexSpan, elementIndex);
               if (coRetainedVia) {
@@ -828,6 +841,7 @@ export function registerInternOpportunities(server: McpServer): void {
             } else {
               groupDist.set(groupKey, {
                 sampledCount: 1,
+                copyIds: [nodeId],
                 propName,
                 parentProps,
                 shapeKey,
@@ -864,6 +878,7 @@ export function registerInternOpportunities(server: McpServer): void {
                 existing.strings.set(value, {
                   count: trueCount,
                   size: trueSize,
+                  copyIds: dist.copyIds,
                 });
               }
               existing.totalCopies += trueCount;
@@ -890,7 +905,12 @@ export function registerInternOpportunities(server: McpServer): void {
                 propertyName: dist.propName,
                 parentShapeProps: dist.parentProps,
                 parentShapeKey: dist.shapeKey,
-                strings: new Map([[value, {count: trueCount, size: trueSize}]]),
+                strings: new Map([
+                  [
+                    value,
+                    {count: trueCount, size: trueSize, copyIds: dist.copyIds},
+                  ],
+                ]),
                 totalCopies: trueCount,
                 totalSize: trueSize,
                 devOnlyCopies: trueDevOnly,
@@ -985,6 +1005,10 @@ export function registerInternOpportunities(server: McpServer): void {
             savingsCappable,
             savingsOverCap,
             topStrings: topStrings.slice(0, 3),
+            topCopyIds:
+              topStrings.length > 0
+                ? (g.strings.get(topStrings[0].value)?.copyIds ?? [])
+                : [],
             exampleParentId: g.exampleParentId,
             arrayElement: g.arrayElement,
             indexSpan: g.indexSpan,
@@ -1292,9 +1316,7 @@ export function registerInternOpportunities(server: McpServer): void {
         for (const g of shown
           .filter(x => x.crossLoad && !x.coRetained && !x.inFlight)
           .slice(0, LAYOUT_GROUPS)) {
-          const top = g.topStrings[0];
-          const ids = top != null ? stringMap.get(top.value)?.exampleIds : null;
-          const l = ids != null ? copyLayout(snapshot, ids, g.totalSize) : null;
+          const l = copyLayout(snapshot, g.topCopyIds, g.totalSize);
           if (l != null) layouts.set(g, l);
         }
         const twoXCrossLoadSavings = shown
@@ -1310,15 +1332,20 @@ export function registerInternOpportunities(server: McpServer): void {
         const topCrossLoad = shown.find(g => layouts.has(g));
         const topLayout =
           topCrossLoad != null ? layouts.get(topCrossLoad) : undefined;
-        const structuralTwoX = shown
-          .filter(
-            g =>
-              g.crossLoad &&
-              !g.coRetained &&
-              isExactlyTwoX(g) &&
-              layouts.get(g)?.kind === 'records',
-          )
-          .reduce((sum, g) => sum + g.savingsIfInterned, 0);
+        const structuralGroups = shown.filter(
+          g =>
+            bucketOf(g) === 'crossLoad' &&
+            isExactlyTwoX(g) &&
+            layouts.get(g)?.kind === 'records',
+        );
+        const structuralTwoX = structuralGroups.reduce(
+          (sum, g) => sum + g.savingsIfInterned,
+          0,
+        );
+        const structuralLayout =
+          structuralGroups.length > 0
+            ? layouts.get(structuralGroups[0])
+            : undefined;
         const retentionBugSuspected =
           crossLoadDupSavings > 0 &&
           crossLoadDupSavings >= withinLoadSavings &&
@@ -1348,11 +1375,15 @@ export function registerInternOpportunities(server: McpServer): void {
           verdict = `Verdict: ⚠ likely **retention/concurrency bug** (NOT interning) — ${formatBytes(twoXCrossLoadSavings)} of cross-load duplication at ~2.0× (copies ÷ unique), i.e. two copies of the same dataset held at once (stale+fresh double-buffer / setInterval)${twoXLayout != null ? `: ${layoutClause(twoXLayout)}` : ''}. A per-request intern pool will NOT help; fix the double retention at the source.`;
         } else if (
           structuralTwoX > 0 &&
-          topLayout?.kind === 'records' &&
+          structuralLayout != null &&
           crossLoadSavings >= withinLoadSavings &&
-          crossLoadSavings >= coRetainedSavings
+          crossLoadSavings >= coRetainedSavings &&
+          crossLoadSavings >= frameworkSavings &&
+          crossLoadSavings >= lowRoiSavings &&
+          crossLoadSavings >= harnessSavings &&
+          crossLoadSavings >= inFlightSavings
         ) {
-          verdict = `Verdict: mostly **cross-load** (${formatBytes(crossLoadSavings)}), ${formatBytes(structuralTwoX)} of it at ~2.0× but NOT a double buffer — ${layoutClause(topLayout)}. Fix it where the records are built: intern the values at construction, or share one list between the records.`;
+          verdict = `Verdict: mostly **cross-load** (${formatBytes(crossLoadSavings)}), ${formatBytes(structuralTwoX)} of it at ~2.0× but NOT a double buffer — ${layoutClause(structuralLayout)}. Fix it where the records are built: intern the values at construction, or share one list between the records.`;
         } else if (
           coRetainedSavings >= withinLoadSavings &&
           coRetainedSavings >= crossLoadSavings &&

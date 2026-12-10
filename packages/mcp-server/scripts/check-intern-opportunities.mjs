@@ -13,7 +13,8 @@
  * the indexes of a list held by a property are one group, while the columns
  * of rows held as arrays stay one group each; a ~2× cross-load group is
  * called a double buffer only when its copies sit in two datasets, not in
- * sibling records of one collection, and the verdict names where they sit; a
+ * sibling records of one collection, read from the group's own copies, and
+ * the verdict names where a ~2× group sits and yields to a larger bucket; a
  * group held only by pending async work is in flight, out of the headline;
  * over-cap duplication is split by copies per value, with a fix per group;
  * `daily_sweep` screens several files, one row each.
@@ -87,6 +88,48 @@ const doubleBuffer = snapshotWith('buffer', () => {
   const gen = () =>
     Array.from({length: 1500}, (_, i) => ({title: mk('title', i), n: i}));
   return {stale: gen(), fresh: gen()};
+});
+
+// The double buffer above, and the first half of its titles also copied
+// into two log records each, allocated first: one value, two groups.
+const sharedValues = snapshotWith('shared', () => {
+  const logs = [];
+  for (let i = 0; i < 750; i++) {
+    logs.push({msg: mk('title', i)}, {msg: mk('title', i)});
+  }
+  const gen = () =>
+    Array.from({length: 1500}, (_, i) => ({title: mk('title', i), n: i}));
+  return {logs, stale: gen(), fresh: gen()};
+});
+
+// The sibling records above under a larger framework-owned cookie group.
+const frameworkOverStructural = snapshotWith('framework', () => {
+  const runs = new Map();
+  for (let r = 0; r < 300; r++) {
+    const ids = [];
+    for (let k = 0; k < 9; k++) ids.push(mk('job', Math.floor(r / 2) * 9 + k));
+    runs.set(`run-${r}`, {run: r, job_ids: ids});
+  }
+  const reqs = Array.from({length: 6000}, (_, i) => ({
+    cookie: mk('ck', i % 300),
+    n: i,
+  }));
+  return {runs, reqs};
+});
+
+// A larger 3.5x records group ahead of the 2x sibling records.
+const mixedFactors = snapshotWith('mixed', () => {
+  const runs = new Map();
+  for (let r = 0; r < 300; r++) {
+    const ids = [];
+    for (let k = 0; k < 9; k++) ids.push(mk('job', Math.floor(r / 2) * 9 + k));
+    runs.set(`run-${r}`, {run: r, job_ids: ids});
+  }
+  const tags = Array.from({length: 2800}, (_, i) => ({
+    tag: mk('tag', i % 800),
+    n: i,
+  }));
+  return {tags, runs};
 });
 
 // An extraction working set held only by a suspended async function: the
@@ -248,4 +291,38 @@ test('daily_sweep screens several snapshots, one row each', async () => {
   assert.match(row('siblings.heapsnapshot'), /\[0\.\.8\]/, text);
   assert.match(row('siblings.heapsnapshot'), /\| @\d+ \S+ [\d.]+ [KM]B/, text);
   assert.match(row('gone.heapsnapshot'), /\| MISSING +\|/, text);
+});
+
+test("each group reads the copies it holds, not another group's", async () => {
+  const text = await run(sharedValues, {min_savings: 10000});
+  assert.match(
+    text,
+    /^- `\.title` on `[^`]*` \(2\.0×\): the copies of a sample value sit in two datasets /m,
+    text,
+  );
+  assert.match(
+    text,
+    /^- `\.msg` on `[^`]*` \(2\.0×\): the copies of a sample value sit in sibling records /m,
+    text,
+  );
+  assert.match(
+    text,
+    /^Verdict: ⚠ likely \*\*retention\/concurrency bug\*\*/m,
+    text,
+  );
+});
+
+test('a larger framework bucket outranks the structural cross-load verdict', async () => {
+  const text = await run(frameworkOverStructural);
+  assert.doesNotMatch(text, /^Verdict: mostly \*\*cross-load\*\*/m, text);
+  assert.match(text, /^Verdict: .*framework\/infra-owned/m, text);
+});
+
+test('the structural verdict cites a ~2x group, not the top group', async () => {
+  const text = await run(mixedFactors);
+  assert.match(
+    text,
+    /^Verdict: mostly \*\*cross-load\*\* .* NOT a double buffer — the copies of a sample value sit in sibling records \(`\["run-\d+"\]` and `\["run-\d+"\]`\)/m,
+    text,
+  );
 });
