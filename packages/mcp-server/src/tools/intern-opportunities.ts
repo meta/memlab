@@ -25,8 +25,15 @@ import {
   toolResult,
 } from '../utils.js';
 import {cachedDevReach} from './dev-artifacts.js';
-import {dominatorMeet, incomingLabel} from '../holder-label.js';
+import {
+  dominatorMeet,
+  incomingLabel,
+  namedHolderPath,
+} from '../holder-label.js';
 import {pathLabelWithSource} from '../path-source-label.js';
+import {withSnapshotAt} from '../snapshot-borrow.js';
+import {resolveSnapshotPath} from './load-snapshot.js';
+import fs from 'fs';
 import {isPendingPromise} from '../promise-chains.js';
 import {buildStringIndex} from '../string-index.js';
 import {
@@ -440,6 +447,109 @@ export function layoutClause(l: CopyLayout): string {
     : `the copies of a sample value sit in sibling records${sidesText(l)} of one collection, ${l.root}: each record holds its own copy, which is structural duplication, not two generations`;
 }
 
+type ToolReply = ReturnType<typeof toolResult>;
+
+/** The parameters the per-snapshot run takes. */
+interface InternArgs {
+  limit: number;
+  min_copies: number;
+  min_savings: number;
+  summary_only: boolean;
+}
+
+/** The largest object by retained size, with where it hangs. */
+function topRetainer(snapshot: IHeapSnapshot): string {
+  let best: IHeapNode | null = null;
+  snapshot.nodes.forEach(n => {
+    if (n.id <= 3 || (n.type !== 'object' && n.type !== 'closure')) return;
+    if (best == null || n.retainedSize > best.retainedSize) best = n;
+  });
+  const b = best as IHeapNode | null;
+  if (b == null) return '—';
+  const held = namedHolderPath(b);
+  return `@${b.id} ${b.name || b.type} ${formatBytes(b.retainedSize)}${held != null ? `, via ${held}` : ''}`;
+}
+
+/** One row per snapshot of `daily_sweep`, read from each summary report. */
+async function dailySweep(
+  args: InternArgs & {daily_sweep?: string[]},
+  run: (a: InternArgs) => Promise<ToolReply>,
+): Promise<ToolReply> {
+  const rows: string[][] = [];
+  for (const file of args.daily_sweep ?? []) {
+    try {
+      const local = resolveSnapshotPath(file).localPath;
+      if (!fs.existsSync(local)) {
+        rows.push([file, 'MISSING', '—', '—', '—', '—']);
+        continue;
+      }
+      const row = await withSnapshotAt(local, async snapshot => {
+        const r = (await run({...args, summary_only: true})) as unknown as {
+          content?: Array<{text?: string}>;
+          isError?: boolean;
+        };
+        const text = (r.content ?? []).map(c => c.text ?? '').join('\n');
+        if (r.isError === true) {
+          return [file, `error: ${text.slice(0, 120)}`, '—', '—', '—', '—'];
+        }
+        const verdict =
+          /^Verdict: (.*)$/m
+            .exec(text)?.[1]
+            ?.replace(/\*\*/g, '')
+            .slice(0, 110) ?? '—';
+        const within =
+          /Within-load \([^)]*\): ([\d.,]+ [KMG]?B)/.exec(text)?.[1] ?? '0 B';
+        const cappable = /≤128-char cappable \([^)]*\): ([\d.,]+ [KMG]?B)/.exec(
+          text,
+        )?.[1];
+        const top = text
+          .split('\n')
+          .find(l => /^\| [.[]/.test(l))
+          ?.split('|')
+          .map(c => c.trim())
+          .filter(Boolean);
+        return [
+          file,
+          cappable != null ? `${within} (${cappable} cappable)` : within,
+          verdict,
+          top != null ? `${top[0]} on ${top[1]} (${top[7] ?? '?'})` : '—',
+          topRetainer(snapshot),
+          `${formatNumber(snapshot.nodes.length)} nodes`,
+        ];
+      });
+      rows.push(row);
+    } catch (err) {
+      rows.push([
+        file,
+        `error: ${(err instanceof Error ? err.message : String(err)).slice(0, 120)}`,
+        '—',
+        '—',
+        '—',
+        '—',
+      ]);
+    }
+  }
+  return toolResult(
+    [
+      `# String interning daily sweep (${formatNumber(rows.length)} snapshot(s))`,
+      '',
+      markdownTable(
+        [
+          'Snapshot',
+          'Within-load',
+          'Verdict',
+          'Top group (savings)',
+          'Largest retainer',
+          'Size',
+        ],
+        rows,
+      ),
+      '',
+      "_Each row is that snapshot's `summary_only` report; run the tool on one snapshot for its groups._",
+    ].join('\n'),
+  );
+}
+
 export function registerInternOpportunities(server: McpServer): void {
   server.tool(
     'memlab_intern_opportunities',
@@ -475,8 +585,28 @@ export function registerInternOpportunities(server: McpServer): void {
         .describe(
           'Triage mode: return only the headline savings split (within-load / co-retained / cross-load, the over-cap part split by copies per value), a one-line verdict, the ranked group table, one fix line per over-cap group and where the cross-load copies sit — dropping the per-group top-strings, the "How to fix" block, and "Next steps". Ideal for screening many snapshots without flooding context.',
         ),
+      daily_sweep: z
+        .array(z.string())
+        .min(1)
+        .max(20)
+        .optional()
+        .describe(
+          'Screen several snapshots in one call: local paths, remote URLs or bare snapshot filenames. Each is loaded in turn (a full load, released after unless already resident) and gets one row: within-load and cappable bytes, the verdict, the top group, and the largest retainer with its Map key or holder. Loads are sequential, so for large captures run it with memlab_start_job.',
+        ),
     },
-    async ({limit, min_copies, min_savings, summary_only}) => {
+    async function internHandler({
+      limit,
+      min_copies,
+      min_savings,
+      summary_only,
+      daily_sweep,
+    }): Promise<ToolReply> {
+      if (daily_sweep != null) {
+        return dailySweep(
+          {limit, min_copies, min_savings, summary_only, daily_sweep},
+          a => internHandler({...a, daily_sweep: undefined}),
+        );
+      }
       try {
         const snapshot = getSnapshot();
         const meta = getSnapshotMetadata();

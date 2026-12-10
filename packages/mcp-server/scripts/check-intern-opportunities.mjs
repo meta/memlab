@@ -15,7 +15,8 @@
  * called a double buffer only when its copies sit in two datasets, not in
  * sibling records of one collection, and the verdict names where they sit; a
  * group held only by pending async work is in flight, out of the headline;
- * over-cap duplication is split by copies per value, with a fix per group.
+ * over-cap duplication is split by copies per value, with a fix per group;
+ * `daily_sweep` screens several files, one row each.
  *
  *   npm run build-pkg && node scripts/check-intern-opportunities.mjs
  *
@@ -216,4 +217,35 @@ test('over-cap duplication is split by copies per value, with a fix per group', 
     /^- `\.manifest` on `\{[^`]*manifest[^`]*\}`: 5 value\(s\) × ~4\.0 copies each, ~[\d.]+ KB per copy, [\d.]+ KB over the cap — not an intern-pool target: keep one copy and store a reference or a hash/m,
     text,
   );
+});
+
+test('daily_sweep screens several snapshots, one row each', async () => {
+  const text = textOf(
+    await handler({
+      limit: 15,
+      min_copies: 100,
+      min_savings: 5000,
+      summary_only: false,
+      daily_sweep: [
+        siblings,
+        doubleBuffer,
+        path.join(dir, 'gone.heapsnapshot'),
+      ],
+    }),
+  );
+  assert.match(
+    text,
+    /^# String interning daily sweep \(3 snapshot\(s\)\)$/m,
+    text,
+  );
+  const row = name => text.split('\n').find(l => l.includes(name)) ?? '';
+  assert.match(row('buffer.heapsnapshot'), /retention\/concurrency bug/, text);
+  assert.match(
+    row('buffer.heapsnapshot'),
+    /\| \.title ⤫ on \{[^}]*title[^}]*\} \([\d.]+ KB\) +\|/,
+    text,
+  );
+  assert.match(row('siblings.heapsnapshot'), /\[0\.\.8\]/, text);
+  assert.match(row('siblings.heapsnapshot'), /\| @\d+ \S+ [\d.]+ [KM]B/, text);
+  assert.match(row('gone.heapsnapshot'), /\| MISSING +\|/, text);
 });
