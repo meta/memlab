@@ -89,6 +89,7 @@ import {
 import {ScanTimeoutError} from '../analysis-budget.js';
 import {appPriorsNote} from '../app-priors.js';
 import {missingSnapshotMessage} from '../rung-select.js';
+import {namedHolderPath} from '../holder-label.js';
 
 // The bucket the Nest auto-capture + the Manifold links in diffs use, so a
 // bare snapshot filename resolves predictably (Feedback §7).
@@ -1145,7 +1146,7 @@ function standingNoteKey(snapshot: IHeapSnapshot, sourcePath: string): string {
   return `load-snapshot:app-shape:path:${specific ? dir : sourcePath}`;
 }
 
-function quickDiagnosis(
+export function quickDiagnosis(
   snapshot: IHeapSnapshot,
   totalSelfSize: number,
   light = false,
@@ -1234,8 +1235,13 @@ function quickDiagnosis(
   if (largest && totalSelfSize > 0) {
     const pct = ((largest.size / totalSelfSize) * 100).toFixed(0);
     if (largest.size >= totalSelfSize * 0.3) {
+      // A minified class name (`c`) says nothing; the Map key or property
+      // it hangs off on its shortest path usually names the cache.
+      const node = snapshot.getNodeById(largest.id);
+      const held = node != null ? namedHolderPath(node) : null;
       warnings.push(
-        `⚠ @${largest.id} ${truncateNodeName(largest.name, largest.type, largest.size, 40)} (${largest.type}) retains ${formatBytes(largest.size)} (${pct}% of heap)`,
+        `⚠ @${largest.id} ${truncateNodeName(largest.name, largest.type, largest.size, 40)} (${largest.type}) retains ${formatBytes(largest.size)} (${pct}% of heap)` +
+          (held != null ? `, held via ${held}` : ''),
       );
     }
   }

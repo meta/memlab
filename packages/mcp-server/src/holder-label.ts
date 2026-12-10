@@ -75,3 +75,40 @@ export function dominatorMeet(
   }
   return null;
 }
+
+/** Property names that are V8 storage, not a name the program gave. */
+const STORAGE_EDGE = /^(table|elements|properties|map|__proto__|prototype)$/;
+
+/**
+ * The named hops nearest `node` on its shortest path, root-first: the key of
+ * each Map entry it is held under (`["parsed_zip"]`) and each property or
+ * variable that holds it (`Registry.entries`), up to `max`. Null when the
+ * path names nothing (a minified holder reached through storage only).
+ */
+export function namedHolderPath(
+  node: IHeapNode,
+  max = 3,
+  maxHops = 40,
+): string | null {
+  const hops: string[] = [];
+  let cur: IHeapNode = node;
+  for (let i = 0; i < maxHops && hops.length < max; i++) {
+    const e = cur.pathEdge ?? null;
+    if (e == null) break;
+    const from = e.fromNode;
+    if (from.id <= 3) break;
+    const name = String(e.name_or_index);
+    if (e.type === 'element' || e.type === 'internal' || e.type === 'hidden') {
+      const slot = mapSlotOf(from, cur);
+      if (slot != null) hops.push(`[${JSON.stringify(clip(slot.key, 60))}]`);
+    } else if (
+      (e.type === 'property' || e.type === 'context') &&
+      !/^\d+$/.test(name) &&
+      !STORAGE_EDGE.test(name)
+    ) {
+      hops.push(`${clip(from.name || from.type, 40)}.${clip(name, 60)}`);
+    }
+    cur = from;
+  }
+  return hops.length > 0 ? hops.reverse().join(' → ') : null;
+}

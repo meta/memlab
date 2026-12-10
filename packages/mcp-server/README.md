@@ -611,6 +611,7 @@ Load and parse a `.heapsnapshot` (or `.heapsnapshot.gz`) file. Builds indexes, c
 - **Size ceilings:** `max_file_size_mb`, `max_nodes` and `max_edges` override the defaults, and `force: true` bypasses the ceilings and the headroom guard (see [Prerequisites](#prerequisites)).
 - **Light loads:** `light: true` skips the dominator / retained-size / shortest-path pass.
 - **Orientation:** the first full load of a session ends with an Orientation block: the app-attributable split (app vs bundle source, code, dev-only, other realms), the realms present, and the three largest shape populations by what cutting them frees. It costs a few seconds (about 4 s on a 2M-node heap). `orient: true` asks for it on a later load or in a `quiet` or terse session, and `orient: false` skips it; heaps over 20M nodes skip it.
+- **Dominant retainer:** when one object retains 30% or more of the heap, the quick diagnosis warns with its retained size and where it hangs on its shortest path: up to three Map keys and property names nearest it, root-first (`held via Registry.entries → ["parsed_zip"]`), since a minified class name such as `c` names nothing.
 - **Session output controls:** `quiet` and `suppress_suggestions` trim repeated boilerplate.
 
 ```
