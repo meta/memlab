@@ -886,10 +886,50 @@ function renderToolSchema(name: string): string {
   ].join('\n');
 }
 
+const clipWhen = (s: string): string =>
+  s.length > 140 ? `${s.slice(0, 139)}…` : s;
+
+/** The enabled tools, one line each, then one line per hidden group. */
+function compactToolsetIndex(
+  registered: ReadonlySet<string>,
+  hidden: ReadonlySet<string>,
+): string[] {
+  const whenOf = new Map<string, string>();
+  for (const g of GROUPS) {
+    for (const [n, w] of g.tools) if (!whenOf.has(n)) whenOf.set(n, w);
+  }
+  const enabled = [...registered].filter(n => !hidden.has(n)).sort();
+  const lines = [
+    `## Enabled (${formatNumber(enabled.length)})`,
+    '',
+    ...enabled.map(n => {
+      const w = whenOf.get(n);
+      return `- \`${n}\`${w != null ? ` — ${clipWhen(w)}` : ''}`;
+    }),
+    '',
+    `## Hidden, by group (${formatNumber(hidden.size)})`,
+    '',
+  ];
+  for (const g of GROUPS) {
+    const off = g.tools
+      .map(([n]) => n)
+      .filter(n => hidden.has(n) && registered.has(n));
+    if (off.length === 0) continue;
+    lines.push(
+      `- \`${g.key}\` — ${g.question}: ${off.map(n => n.replace(/^memlab_/, '')).join(', ')}`,
+    );
+  }
+  lines.push(
+    '',
+    '_`memlab_tools({enable: "<group>"})` turns a group on, `enable: "<tool>"` one tool; `question: "…"` searches every group; `full: true` prints the whole index._',
+  );
+  return lines;
+}
+
 export function registerToolsIndex(server: McpServer): void {
   server.tool(
     'memlab_tools',
-    'Index of every memlab tool, grouped by the QUESTION it answers ("what is this heap made of", "is anything growing", "why is X retained", "is it real or an artifact", …). Call this first when you are not sure which tool fits, or when you suspect the server has something better than the one you were about to use — it costs one call and lists tools whose schemas have not been fetched yet, which is otherwise impossible to discover under deferred tool loading. Pass `question` to filter to matching groups, or `tool` to find which group a tool belongs to.',
+    'Index of every memlab tool, grouped by the QUESTION it answers ("what is this heap made of", "is anything growing", "why is X retained", "is it real or an artifact", …). Call this first when you are not sure which tool fits, or when you suspect the server has something better than the one you were about to use — it costs one call and lists tools whose schemas have not been fetched yet, which is otherwise impossible to discover under deferred tool loading. Pass `question` to filter to matching groups, or `tool` to find which group a tool belongs to. Under MEMLAB_TOOLSET / MEMLAB_TOOLSETS it prints the enabled tools first and one line per group of hidden ones (`full: true` for the whole index).',
     {
       question: z
         .string()
@@ -909,6 +949,12 @@ export function registerToolsIndex(server: McpServer): void {
         .describe(
           'Expose more toolsets this session, comma-separated: core, analysis, composition, growth, retention, artifacts, dom, collections, strings, inspect, ask, sharing, session, or "all"; a tool name (`memlab_timers`, or `timers`) enables that one tool. Only matters when the server was started with MEMLAB_TOOLSET / MEMLAB_TOOLSETS.',
         ),
+      full: z
+        .boolean()
+        .optional()
+        .describe(
+          'Under MEMLAB_TOOLSET / MEMLAB_TOOLSETS, print the whole index (every group, hidden tools marked) instead of the enabled tools and one line per hidden group.',
+        ),
       schema: z
         .boolean()
         .optional()
@@ -919,7 +965,7 @@ export function registerToolsIndex(server: McpServer): void {
             "a tool's parameters except by passing a wrong one and reading the refusal.",
         ),
     },
-    async ({question, tool, enable, schema}) => {
+    async ({question, tool, enable, schema, full}) => {
       try {
         if (enable != null) {
           const names = new Set(listToolNames());
@@ -1010,11 +1056,18 @@ export function registerToolsIndex(server: McpServer): void {
             : []),
           ...(sets != null
             ? [
-                `Toolsets exposed: ${sets.join(', ')} (MEMLAB_TOOLSET / MEMLAB_TOOLSETS). ${formatNumber(hidden.size)} tool(s) marked _(hidden)_ below are off; \`memlab_tools({enable: "<toolset>"})\` turns a group on, \`enable: "<tool name>"\` one tool. Toolsets: ${TOOLSET_KEYS.join(', ')}.`,
+                `Toolsets exposed: ${sets.join(', ')} (MEMLAB_TOOLSET / MEMLAB_TOOLSETS). ${formatNumber(hidden.size)} tool(s) ${question == null && wanted == null && !full ? 'are off, listed by group below' : 'marked _(hidden)_ below are off'}; \`memlab_tools({enable: "<toolset>"})\` turns a group on, \`enable: "<tool name>"\` one tool. Toolsets: ${TOOLSET_KEYS.join(', ')}.`,
                 '',
               ]
             : []),
         ];
+        // Under a toolset, an unfiltered index is the enabled tools, then one
+        // line per group of hidden ones: the whole index is ~50 KB, most of it
+        // tools this session cannot call until it enables them.
+        if (sets != null && question == null && wanted == null && !full) {
+          lines.push(...compactToolsetIndex(registered, hidden));
+          return textResult(lines.join('\n'));
+        }
         if (groups.length === 0) {
           // Name BOTH filters when both were passed: `tool` narrows first, so
           // "no group matches <question>" alone describes the wrong search and

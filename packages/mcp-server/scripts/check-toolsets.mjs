@@ -109,7 +109,21 @@ test('MEMLAB_TOOLSET=analysis exposes about 25 tools with the router', async () 
     assert.ok(!names.includes('memlab_timers'));
     const index = await call('memlab_tools');
     assert.match(index, /Toolsets exposed: analysis/);
-    assert.match(index, /memlab_timers/);
+    // The enabled tools first, then one line per group of hidden ones.
+    assert.match(index, /^## Enabled \(\d+\)$/m);
+    assert.match(index, /^- `memlab_verdict_table` — /m);
+    assert.match(index, /^## Hidden, by group \(\d+\)$/m);
+    assert.match(index, /^- `[a-z]+` — .*\btimers\b/m);
+    assert.doesNotMatch(index, /_\(hidden\)_/);
+    assert.ok(
+      index.length < 15000,
+      `the toolset index is ${index.length} characters`,
+    );
+    const whole = await call('memlab_tools', {full: true});
+    assert.match(whole, /`memlab_timers` _\(hidden\)_/);
+    assert.ok(whole.length > index.length * 2);
+    const asked = await call('memlab_tools', {question: 'timer'});
+    assert.match(asked, /`memlab_timers` _\(hidden\)_/);
     const enabled = await call('memlab_tools', {enable: 'timers'});
     assert.match(enabled, /Enabled 1 tool\(s\): `memlab_timers`/);
     assert.ok((await list()).includes('memlab_timers'));
