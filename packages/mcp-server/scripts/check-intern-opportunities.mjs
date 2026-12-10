@@ -13,8 +13,9 @@
  * the indexes of a list held by a property are one group, while the columns
  * of rows held as arrays stay one group each; a ~2× cross-load group is
  * called a double buffer only when its copies sit in two datasets, not in
- * sibling records of one collection, read from the group's own copies, and
- * the verdict names where a ~2× group sits and yields to a larger bucket; a
+ * sibling records of one collection, read from the group's own copies of a
+ * value it holds twice, and the verdict names where a ~2× group sits and
+ * yields to a larger bucket; a
  * group held only by pending async work is in flight, out of the headline,
  * read from its own copies when another group holds the same value;
  * over-cap duplication is split by copies per value, with a fix per group;
@@ -88,6 +89,16 @@ const siblings = snapshotWith('siblings', () => {
 const doubleBuffer = snapshotWith('buffer', () => {
   const gen = () =>
     Array.from({length: 1500}, (_, i) => ({title: mk('title', i), n: i}));
+  return {stale: gen(), fresh: gen()};
+});
+
+// A double buffer whose largest values repeat within each generation: the
+// first two copies of the top value both sit in `stale`.
+const repeatedTopValue = snapshotWith('repeated', () => {
+  const title = i =>
+    i < 20 ? ['hot', i % 10, 'y'.repeat(60)].join('-') : mk('title', i);
+  const gen = () =>
+    Array.from({length: 1500}, (_, i) => ({title: title(i), n: i}));
   return {stale: gen(), fresh: gen()};
 });
 
@@ -355,6 +366,20 @@ test("in flight is read from the group's own copies of a shared value", async ()
   assert.match(
     text,
     /\| \.content(?:(?!⏳)[^|])*\| \{[^}|]*kept[^}|]*\} /,
+    text,
+  );
+});
+
+test('a top value repeated within each generation still reads as two datasets', async () => {
+  const text = await run(repeatedTopValue, {min_savings: 10000});
+  assert.match(
+    text,
+    /^- `\.title` on `[^`]*` \(2\.0×\): the copies of a sample value sit in two datasets /m,
+    text,
+  );
+  assert.match(
+    text,
+    /^Verdict: ⚠ likely \*\*retention\/concurrency bug\*\*/m,
     text,
   );
 });

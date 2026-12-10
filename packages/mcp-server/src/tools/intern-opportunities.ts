@@ -232,6 +232,11 @@ interface InternGroup {
   // Sampled copies of the top value held through this group (property ×
   // shape); the same value held by other groups is not among them.
   topCopyIds: number[];
+  // The two copies whose holders tell a double buffer from sibling records:
+  // those of the largest value held exactly twice through this group, else
+  // the top value's. A value repeated within each generation can put its
+  // first two copies in the same one.
+  layoutCopyIds: number[];
   exampleParentId: number;
   // True when the duplicated strings are held as ARRAY ELEMENTS (columnar /
   // rows-as-arrays — e.g. a mysql2/Drizzle rowsAsArray result buffer) rather than
@@ -563,7 +568,7 @@ export function registerInternOpportunities(server: McpServer): void {
   server.tool(
     'memlab_intern_opportunities',
     'Identify string interning opportunities by grouping duplicated strings by the property name and parent object shape that holds them. Shows total savings per (property × shape) combination — the key metric for deciding where to add a string interning pool. Also surfaces ARRAY-ELEMENT / columnar duplication (strings held as elements of a rowsAsArray / string[][] result buffer — a common Nest mysql2/Drizzle shape) as first-class groups keyed by column index and array-owner shape (a list held by a property, such as `Run.job_ids[]`, is one group over all its indexes, shown as `[0..8]`), folded into the within-load headline; these are marked with a filled square and fixed by interning at the array-construction/parse site. The within-load figure is split at the canonical 128-char intern cap into cappable (<=128 chars, what the recommended fix reclaims) vs over-cap (longer strings the cap skips), so the headline matches what a compliant fix actually reclaims. Replaces the manual workflow of: duplicated_strings → retainer_summary → codebase grep. ' +
-      'For each cross-load group it reads where two copies of the top value sit, two datasets (a double buffer) or sibling records of one collection (structural duplication), and names the owning root, so the ~2× retention-bug verdict is given only for the former. ' +
+      'For each cross-load group it reads where two copies of a value it holds twice (else of its top value) sit, two datasets (a double buffer) or sibling records of one collection (structural duplication), and names the owning root, so the ~2× retention-bug verdict is given only for the former. ' +
       'Retention-aware: flags groups whose duplicated instances are ALSO held by another structure (e.g. a raw array/matrix) as "co-retained" — interning the property there reclaims ~0, so the savings are reported separately and you must dedupe the shared source instead. ' +
       'The headline "within-load capturable" figure also excludes framework/infra-owned strings (HTTP headers, cookies, auth tokens, Next.js URL/cache context), in-flight groups held only through pending async work (a suspended async function or generator, a pending promise: a transient working set), measurement-harness content (the CDP/devtools bridge injected to drive the session — an injected bundle can be the single largest "opportunity" in a driven snapshot while reclaiming nothing in production), and low-ROI groups (high-cardinality + long strings, where the intern pool costs more than it saves), reporting each in its own bucket; and it flags concatenated-string (rope) buildup, which is accumulation rather than duplication and cannot be interned. ' +
       '⚠ Full-heap scan (builds string-duplication groups) — slow and memory-heavy on very large heaps (millions of nodes); raise min_copies / min_savings to bound it.',
@@ -947,8 +952,16 @@ export function registerInternOpportunities(server: McpServer): void {
             count: number;
             size: number;
           }> = [];
+          let pair: {size: number; copyIds: number[]} | null = null;
 
           for (const [value, strStats] of g.strings) {
+            if (
+              strStats.count === 2 &&
+              strStats.copyIds.length === 2 &&
+              (pair == null || strStats.size > pair.size)
+            ) {
+              pair = strStats;
+            }
             if (strStats.count > 1) {
               const perCopy = strStats.size / strStats.count;
               const s = (strStats.count - 1) * perCopy;
@@ -1012,6 +1025,11 @@ export function registerInternOpportunities(server: McpServer): void {
               topStrings.length > 0
                 ? (g.strings.get(topStrings[0].value)?.copyIds ?? [])
                 : [],
+            layoutCopyIds:
+              pair?.copyIds ??
+              (topStrings.length > 0
+                ? (g.strings.get(topStrings[0].value)?.copyIds ?? [])
+                : []),
             exampleParentId: g.exampleParentId,
             arrayElement: g.arrayElement,
             indexSpan: g.indexSpan,
@@ -1309,7 +1327,7 @@ export function registerInternOpportunities(server: McpServer): void {
         const crossLoadDupSavings = shown
           .filter(g => g.crossLoad && !g.coRetained && !g.inFlight)
           .reduce((sum, g) => sum + g.savingsIfInterned, 0);
-        // Where two copies of each cross-load group's top value sit: a ~2×
+        // Where two copies of a value in each cross-load group sit: a ~2×
         // group whose copies are sibling records of one collection is one
         // structural duplication, not a stale+fresh double buffer, and must
         // not be called a retention bug. Two dominator walks per group.
@@ -1317,7 +1335,7 @@ export function registerInternOpportunities(server: McpServer): void {
         for (const g of shown
           .filter(x => x.crossLoad && !x.coRetained && !x.inFlight)
           .slice(0, LAYOUT_GROUPS)) {
-          const l = copyLayout(snapshot, g.topCopyIds, g.totalSize);
+          const l = copyLayout(snapshot, g.layoutCopyIds, g.totalSize);
           if (l != null) layouts.set(g, l);
         }
         const twoXCrossLoadSavings = shown
@@ -1591,7 +1609,7 @@ export function registerInternOpportunities(server: McpServer): void {
 
         if (layouts.size > 0) {
           lines.push(
-            "**Where the cross-load copies sit** (two copies of each group's top value):",
+            '**Where the cross-load copies sit** (two copies of a value each group holds twice, else of its top value):',
             '',
           );
           for (const [g, l] of layouts) {
