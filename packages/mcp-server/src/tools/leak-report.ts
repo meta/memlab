@@ -380,6 +380,50 @@ export function documentSlotNote(count: number): string {
   return `⚠ **${count} growing native population(s) whose sampled instance's shortest path runs only through the document's internal slots** (no JS object on that path): likely Blink loader or stream state that a request left behind. Longer paths are not checked, so run \`memlab_retainer_trace\` on the node before concluding no JS object holds it; if none does, tie it to requests with a network trace of the round.`;
 }
 
+const keptInCompact = (l: string): boolean =>
+  /^(#|\||\*\*|⚠|> ⚠)/.test(l.trim()) ||
+  // A labelled verdict, `Verdict: **LEAK**`.
+  /^[A-Z][\w ]{0,40}: \*\*/.test(l.trim()) ||
+  // A finding bullet carries a bold value; an explanatory one does not.
+  (/^- /.test(l.trim()) && l.includes('**')) ||
+  l.trim() === '';
+
+/**
+ * The compact report's lines: headings, tables, verdicts and finding bullets.
+ * A heading whose first block lost every line goes too, and a line that
+ * introduces a list it lost says where the list is, instead of ending in a
+ * colon.
+ */
+export function compactReportLines(src: readonly string[]): string[] {
+  const keep = src.map(keptInCompact);
+  const blockAfter = (from: number): number[] => {
+    const out: number[] = [];
+    for (let k = from; k < src.length && src[k].trim() !== ''; k++) {
+      out.push(k);
+    }
+    return out;
+  };
+  const out: string[] = [];
+  for (let i = 0; i < src.length; i++) {
+    if (!keep[i]) continue;
+    const line = src[i];
+    if (/^#{1,6} /.test(line.trim())) {
+      let j = i + 1;
+      while (j < src.length && src[j].trim() === '') j++;
+      const block = blockAfter(j);
+      if (block.length > 0 && !block.some(k => keep[k])) continue;
+    } else if (/:\s*$/.test(line)) {
+      const block = blockAfter(i + 1);
+      if (block.length > 0 && !block.some(k => keep[k])) {
+        out.push(line.replace(/:\s*$/, ' (`compact: false` lists them).'));
+        continue;
+      }
+    }
+    out.push(line);
+  }
+  return out;
+}
+
 function proseName(row: {name: string; type: string}): string {
   const flat = displayName(row).replace(/\s+/g, ' ').trim();
   return flat.length > PROSE_NAME_MAX
@@ -2513,19 +2557,7 @@ export function registerLeakReport(server: McpServer): void {
               run_dir != null && run_dir !== '' ? run_dir : paths.join('\n'),
             ));
         const kept = isCompact
-          ? lines
-              .join('\n')
-              .split('\n')
-              .filter(
-                l =>
-                  /^(#|\||\*\*|⚠|> ⚠)/.test(l.trim()) ||
-                  // A labelled verdict, `Verdict: **LEAK**`.
-                  /^[A-Z][\w ]{0,40}: \*\*/.test(l.trim()) ||
-                  // A finding bullet carries a bold value; an explanatory
-                  // one does not.
-                  (/^- /.test(l.trim()) && l.includes('**')) ||
-                  l.trim() === '',
-              )
+          ? compactReportLines(lines.join('\n').split('\n'))
               .join('\n')
               .replace(/\n{3,}/g, '\n\n')
           : lines.join('\n');

@@ -213,3 +213,33 @@ test('compact reads as summary_only on a tool that declares only that', () => {
     compact: true,
   });
 });
+
+test('leak_report compact drops a heading it emptied and closes an intro it emptied', async () => {
+  const {compactReportLines} = await load('tools/leak-report.js');
+  const out = compactReportLines([
+    '## Leak report (3 snapshots)',
+    '',
+    '### Between rungs (samples.jsonl)',
+    '',
+    '- 40 samples over 300s: heap 200 MB → max 210 MB',
+    '- 17 XHR/fetch, 0 unhandled rejection(s)',
+    '',
+    '| Class | Δ |',
+    '|---|--:|',
+    '| Object | +4,555 |',
+    '',
+    '⚠ **2 class(es) where the newest instances and the bulk population have DIFFERENT retainers.** The newest-instance retainer is the one that grew:',
+    '- `Object`: newest via `.a`, bulk via `.b`',
+    '- `Array`: newest via `.c`, bulk via `.d`',
+    '',
+    '### Inside `Object`: the shapes that grew',
+    '',
+    '| Shape | Δ |',
+    '|---|--:|',
+  ]).join('\n');
+  assert.doesNotMatch(out, /Between rungs/);
+  assert.match(out, /\| Object \| \+4,555 \|/);
+  assert.match(out, /the one that grew \(`compact: false` lists them\)\.$/m);
+  assert.doesNotMatch(out, /grew:$/m);
+  assert.match(out, /### Inside `Object`/);
+});
