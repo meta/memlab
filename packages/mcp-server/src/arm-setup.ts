@@ -210,16 +210,18 @@ export function readArmSetup(rungPaths: string[]): ArmSetup {
   const entries: unknown[] = Array.isArray(raw.served_revisions)
     ? raw.served_revisions
     : [];
-  // One identifier for the whole round: a client revision only when every
-  // entry has one, else the checkout's rev, so an entry recorded before the
-  // tier reported its build does not read as a build change. An entry with
-  // no rev then names no build of that kind and is skipped.
-  const everyClient = entries.every(hasClientRevision);
+  // Revisions of one kind only. Once any entry names the tier's client
+  // revision, that is the build and the entries naming it are compared; an
+  // entry recorded before the tier reported one names no build of that kind.
+  // Otherwise the checkout's revs are compared.
+  const anyClient = entries.some(hasClientRevision);
   const recorded: Array<{at: number; rev: string}> = [];
   for (const e of entries) {
     const o = e as {at?: unknown; rev?: unknown};
-    const rev = everyClient
-      ? servedRevisionOf(e)
+    const rev = anyClient
+      ? hasClientRevision(e)
+        ? servedRevisionOf(e)
+        : null
       : typeof o.rev === 'string' && o.rev !== ''
         ? o.rev
         : null;

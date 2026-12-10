@@ -127,4 +127,18 @@ test('an entry without a client_revision does not read as a build change', () =>
     !clientOnly.issues.some(i => /served checkout changed/.test(i)),
     clientOnly.issues.join('\n'),
   );
+  // The tier moving between the entries that name it is still a change.
+  run.served_revisions = [
+    {at: 'bring-up', rev: 'abc123'},
+    {at: 'rung 1', rev: 'abc123', client_revision: 1002},
+    {at: 'rung 2', rev: 'abc123', client_revision: 1003},
+  ];
+  fs.writeFileSync(path.join(round, 'run.json'), JSON.stringify(run));
+  const moved = readArmSetup(rungs.map(r => r.path));
+  assert.ok(
+    moved.issues.some(i =>
+      /served checkout changed between its rungs \(1002 → 1003\)/.test(i),
+    ),
+    moved.issues.join('\n'),
+  );
 });
