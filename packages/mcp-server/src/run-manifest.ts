@@ -391,6 +391,15 @@ export function servedRevisionOf(entry: unknown): string | null {
   return typeof o.rev === 'string' && o.rev !== '' ? o.rev : null;
 }
 
+/** Whether a `served_revisions` entry names a `client_revision`. */
+export function hasClientRevision(entry: unknown): boolean {
+  const c = (entry as {client_revision?: unknown} | null)?.client_revision;
+  return (
+    (typeof c === 'number' && Number.isFinite(c)) ||
+    (typeof c === 'string' && c.trim() !== '')
+  );
+}
+
 function asStringArray(v: unknown): string[] {
   return Array.isArray(v) ? v.filter(x => typeof x === 'string') : [];
 }

@@ -20,7 +20,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import {servedRevisionOf} from './run-manifest.js';
+import {hasClientRevision, servedRevisionOf} from './run-manifest.js';
 
 export interface ArmSetup {
   /**
@@ -207,12 +207,21 @@ export function readArmSetup(rungPaths: string[]): ArmSetup {
   // Each used rung ran the revision recorded last at or before it: the
   // runner records one at bring-up and at every rung, but a run.json written
   // another way may record only the changes.
-  const recorded: Array<{at: number; rev: string}> = [];
-  for (const e of Array.isArray(raw.served_revisions)
+  const entries: unknown[] = Array.isArray(raw.served_revisions)
     ? raw.served_revisions
-    : []) {
-    const o = e as {at?: unknown};
-    const rev = servedRevisionOf(e);
+    : [];
+  // One identifier for the whole round: a client revision only when every
+  // entry has one, else the checkout's rev, so an entry recorded before the
+  // tier reported its build does not read as a build change.
+  const everyClient = entries.every(hasClientRevision);
+  const recorded: Array<{at: number; rev: string}> = [];
+  for (const e of entries) {
+    const o = e as {at?: unknown; rev?: unknown};
+    const rev = everyClient
+      ? servedRevisionOf(e)
+      : typeof o.rev === 'string' && o.rev !== ''
+        ? o.rev
+        : servedRevisionOf(e);
     if (typeof o.at !== 'string' || rev == null) continue;
     const m = /^rung (\d+)$/.exec(o.at);
     const at = o.at === 'bring-up' ? -1 : m ? Number(m[1]) : null;

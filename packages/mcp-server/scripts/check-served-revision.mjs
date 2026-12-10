@@ -90,3 +90,29 @@ test('a CDN tier that moved mid-round is two builds, though the checkout did not
   );
   assert.equal(coverFromRun(dir).served_revision, '1002');
 });
+
+test('an entry without a client_revision does not read as a build change', () => {
+  const round = fs.mkdtempSync(path.join(dir, 'mixed-'));
+  const rungs = [0, 1, 2].map(i => ({
+    index: i,
+    path: path.join(round, `rung_0${i}_c${i * 10}.heapsnapshot`),
+    cycles: i * 10,
+  }));
+  fs.writeFileSync(
+    path.join(round, 'run.json'),
+    JSON.stringify({
+      app: 'example-app',
+      rungs,
+      config: {combos: ['open']},
+      served_revisions: [
+        {at: 'bring-up', rev: 'abc123'},
+        {at: 'rung 2', rev: 'abc123', client_revision: 1002, push_phase: 'C3'},
+      ],
+    }),
+  );
+  const setup = readArmSetup(rungs.map(r => r.path));
+  assert.ok(
+    !setup.issues.some(i => /served checkout changed/.test(i)),
+    setup.issues.join('\n'),
+  );
+});
