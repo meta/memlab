@@ -150,6 +150,7 @@ const entry = (h: History, name: string): LoadEntry =>
 
 const STOP_SIGNALS: NodeJS.Signals[] = ['SIGTERM', 'SIGINT', 'SIGHUP'];
 let disarmStop: (() => void) | null = null;
+const heldMarks = new Set<string>();
 
 function clearOwnMarks(): void {
   update(h => {
@@ -190,6 +191,7 @@ function armStop(): void {
 
 /** Before a full parse of `name` starts. */
 export function beginLoad(name: string, oldSpaceMb: number): void {
+  heldMarks.add(name);
   armStop();
   update(h => {
     reap(h);
@@ -208,7 +210,8 @@ export function endLoad(
   outcome: 'ok' | 'oom' | 'aborted',
   seconds = 0,
 ): void {
-  disarmStop?.();
+  heldMarks.delete(name);
+  if (heldMarks.size === 0) disarmStop?.();
   update(h => {
     const e = h[name];
     if (e?.inProgress == null || e.inProgress.pid !== process.pid) {
