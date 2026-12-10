@@ -58,6 +58,8 @@ interface RunManifest {
    * compares two different experiments, and nothing in the audit said so.
    */
   isolate_age_at_baseline?: {ms_since_navigation?: number} | null;
+  /** Each driven combo's input method; `none` is a zero-interaction control. */
+  input_methods?: Record<string, string> | null;
   totals?: {cycles?: number; ok?: number; fail?: number};
   rungs?: Array<{
     index?: number;
@@ -295,7 +297,19 @@ export function auditManifest(
 
   const steps = m.steps ?? {};
   const stepNames = Object.keys(steps);
-  if (stepNames.length === 0) {
+  const methods = Object.values(m.input_methods ?? {});
+  if (
+    stepNames.length === 0 &&
+    methods.length > 0 &&
+    methods.every(x => x === 'none')
+  ) {
+    checks.push({
+      name: 'per-step landing',
+      status: 'ok',
+      detail:
+        'A zero-interaction control round (every combo drives input `none`): it has no steps to land.',
+    });
+  } else if (stepNames.length === 0) {
     checks.push({
       name: 'per-step landing',
       status: 'caveat',

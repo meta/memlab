@@ -10,8 +10,9 @@
 
 /**
  * Unit tests for the round audit verdict (tools/round-audit.ts): the reload
- * between A/B arms is not a ladder split, and a caveat unchanged since an
- * earlier round of the sweep does not decide this round's verdict.
+ * between A/B arms is not a ladder split, a caveat unchanged since an
+ * earlier round of the sweep does not decide this round's verdict, and a
+ * zero-interaction control round is not caveated for having no steps.
  *
  *   npm run build-pkg && npm run test-units
  *
@@ -63,6 +64,24 @@ const ab = () => ({
   ],
 });
 const status = (audit, name) => audit.checks.find(c => c.name === name)?.status;
+
+test('a zero-interaction control round has no steps to land', () => {
+  const idle = {
+    ...base(),
+    steps: {},
+    input_methods: {'app-idle-control': 'none'},
+  };
+  assert.equal(status(auditManifest(idle), 'per-step landing'), 'ok');
+  assert.equal(auditManifest(idle).verdict, 'TRUSTWORTHY');
+  const driven = {...base(), steps: {}, input_methods: {'app-tabs': 'in-page'}};
+  assert.equal(status(auditManifest(driven), 'per-step landing'), 'caveat');
+  const mixed = {
+    ...base(),
+    steps: {},
+    input_methods: {'app-idle-control': 'none', 'app-tabs': 'in-page'},
+  };
+  assert.equal(status(auditManifest(mixed), 'per-step landing'), 'caveat');
+});
 
 test('the reload between A/B arms is not a split', () => {
   const audit = auditManifest(ab());
