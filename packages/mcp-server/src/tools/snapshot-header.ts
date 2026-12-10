@@ -114,7 +114,16 @@ export async function snapshotExistence(files: string[]): Promise<string> {
   const worker = async () => {
     while (next < files.length) {
       const i = next++;
-      rows[i] = await existsRow(files[i]);
+      // One file's failed check is its own UNKNOWN row, not the call's error.
+      try {
+        rows[i] = await existsRow(files[i]);
+      } catch (err) {
+        rows[i] = {
+          file: files[i],
+          status: 'UNKNOWN',
+          where: `check failed: ${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
     }
   };
   await Promise.all(

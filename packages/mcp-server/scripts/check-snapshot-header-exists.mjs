@@ -62,6 +62,7 @@ const asked = [];
 setRemoteExistsChecker(async key => {
   asked.push(key);
   if (key.endsWith('uploaded-1.heapsnapshot')) return {state: 'exists'};
+  if (key.endsWith('throws-1.heapsnapshot')) throw new Error('checker blew up');
   if (key.endsWith('broken-1.heapsnapshot')) {
     return {state: 'unknown', error: 'permission denied'};
   }
@@ -125,4 +126,16 @@ test('without file_path or file_paths the call says what to pass', async () => {
   const {text, isError} = await call({});
   assert.equal(isError, true);
   assert.match(text, /Pass `file_path` to peek one snapshot, or `file_paths`/);
+});
+
+test("a check that throws is that file's UNKNOWN row; the other rows stay", async () => {
+  const {text, isError} = await call({
+    file_paths: [present, 'throws-1.heapsnapshot', 'uploaded-1.heapsnapshot'],
+  });
+  assert.ok(!isError, text);
+  assert.match(text, /2 exist, 0 missing, 1 unknown/);
+  assert.match(
+    text,
+    /\| throws-1\.heapsnapshot +\| UNKNOWN \| check failed: checker blew up +\|/,
+  );
 });
