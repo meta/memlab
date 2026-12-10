@@ -46,6 +46,7 @@ const {
   atlasSummary,
   className,
   clusterClasses,
+  isGenericClass,
   clusterVerdict,
   registerGrowthAtlas,
   renderAtlas,
@@ -91,6 +92,45 @@ test('classes under one holder are one cluster; bytes summed, largest first', ()
   assert.equal(clusters[2].tail, '(no traceable instance) (object)');
   assert.equal(clusters[2].trace, null);
   assert.equal(className({name: '', type: 'native'}), '(native)');
+});
+
+test('a generic engine class is not placed under the holder of its newest sample', () => {
+  assert.equal(
+    isGenericClass({name: '(object elements)', type: 'array'}),
+    true,
+  );
+  assert.equal(
+    isGenericClass({name: 'system / Context', type: 'object'}),
+    true,
+  );
+  assert.equal(isGenericClass({name: '', type: 'closure'}), true);
+  assert.equal(isGenericClass({name: 'Item', type: 'object'}), false);
+  const h = 'Window (native) --store--> Store (object) --items-->';
+  const generic = {
+    ...placed('(object elements)', 500_000, null),
+    exampleIds: [nextId++],
+    generic: true,
+    sampleHolder: 'Store (object) --table--> ⋯',
+  };
+  const clusters = clusterClasses([generic, placed('Item', 300_000, h)]);
+  assert.equal(clusters.length, 2);
+  assert.equal(clusters[0].generic, true);
+  assert.equal(clusters[0].holder, null);
+  assert.equal(clusters[0].trace, null);
+  assert.equal(clusters[0].tail, '(spread over many holders)');
+  const md = renderAtlas(clusters, {
+    first: '/r/rung_00.heapsnapshot',
+    last: '/r/rung_02.heapsnapshot',
+    cycles: 10,
+    rungs: 3,
+    generated: 'now',
+  });
+  assert.match(md, /Held by: no single holder/);
+  assert.match(md, /newest sample sits under `Store \(object\) --table--> ⋯`/);
+  assert.match(
+    md,
+    /memlab_cohort_owners\(\{classes: \["\(object elements\)"\]\}\)/,
+  );
 });
 
 test('untraceable classes of one name but two types stay apart', () => {

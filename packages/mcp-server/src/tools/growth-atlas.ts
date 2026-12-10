@@ -76,6 +76,13 @@ export interface AtlasCluster {
   exampleIds: number[];
   /** Retained only through dev tooling: no production path. */
   devOnly: boolean;
+  /**
+   * A generic engine class (`(array)`, `system / …`): its growth is spread
+   * over many holders, so it is not placed under the holder of its newest
+   * sample; `sampleHolder` is that holder, shown as a sample only.
+   */
+  generic?: boolean;
+  sampleHolder?: string | null;
   module?: string | null;
   verdict?: string;
 }
@@ -89,6 +96,26 @@ export interface PlacedClass {
   trace: string | null;
   exampleIds: number[];
   devOnly: boolean;
+  generic?: boolean;
+  sampleHolder?: string | null;
+}
+
+const GENERIC_TYPES = new Set(['array', 'hidden', 'code', 'object shape']);
+
+/**
+ * An engine class whose instances back every kind of object: `(array)`,
+ * `(object elements)`, `system / Context`, an unnamed node. Its newest
+ * instances say which holder allocated last, not which one grew.
+ */
+export function isGenericClass(k: {name: string; type: string}): boolean {
+  return (
+    k.name === '' ||
+    GENERIC_TYPES.has(k.type) ||
+    k.name.startsWith('system / ') ||
+    /^\((object elements|object properties|array|internal array)\)$/.test(
+      k.name,
+    )
+  );
 }
 
 /** A class's display name: an unnamed node reads as its type. */
@@ -107,19 +134,28 @@ export function clusterClasses(placed: readonly PlacedClass[]): AtlasCluster[] {
     // Keyed by type too, as the rows are: `Foo` objects and the `Foo`
     // closure are two populations.
     const key =
-      p.key ?? `(no traceable instance) ${p.cls.type}::${className(p.cls)}`;
+      p.generic === true
+        ? `(generic) ${p.cls.type}::${className(p.cls)}`
+        : (p.key ??
+          `(no traceable instance) ${p.cls.type}::${className(p.cls)}`);
     let c = byKey.get(key);
     if (c == null) {
       c = {
         key,
-        holder: p.holder,
-        tail: p.tail ?? `(no traceable instance) ${className(p.cls)}`,
-        trace: p.trace,
+        holder: p.generic === true ? null : p.holder,
+        tail:
+          p.generic === true
+            ? '(spread over many holders)'
+            : (p.tail ?? `(no traceable instance) ${className(p.cls)}`),
+        trace: p.generic === true ? null : p.trace,
         classes: [],
         netCount: 0,
         netSize: 0,
         exampleIds: p.exampleIds.slice(0, 3),
-        devOnly: p.devOnly,
+        devOnly: p.generic === true ? false : p.devOnly,
+        ...(p.generic === true
+          ? {generic: true, sampleHolder: p.sampleHolder ?? null}
+          : {}),
       };
       byKey.set(key, c);
     }
@@ -214,7 +250,9 @@ export function renderAtlas(
     lines.push(
       `## ${i + 1}. ${sanitizeForTable(clip(className(top), 60))}${c.classes.length > 1 ? ` and ${c.classes.length - 1} more class(es)` : ''}`,
       '',
-      `- Held by: ${c.holder != null ? `\`${c.holder}\`` : 'no traceable instance in the last rung'}${c.devOnly ? ' (DEV-ONLY: no production path)' : ''}`,
+      c.generic === true
+        ? `- Held by: no single holder — a generic engine class backs many kinds of object, so its growth is not one holder's.${c.sampleHolder != null ? ` Its newest sample sits under \`${c.sampleHolder}\`; that holder's own growth is not this total.` : ''} \`memlab_cohort_owners({classes: [${JSON.stringify(className(top))}]})\` tallies the owners of its newest instances.`
+        : `- Held by: ${c.holder != null ? `\`${c.holder}\`` : 'no traceable instance in the last rung'}${c.devOnly ? ' (DEV-ONLY: no production path)' : ''}`,
       `- Growth: +${formatNumber(c.netCount)} objects, +${formatBytes(c.netSize)} self; ${perCycle(c.netSize, ctx.cycles)}/cycle`,
       `- Classes: ${c.classes.slice(0, 5).map(classText).join('; ')}${c.classes.length > 5 ? `; +${c.classes.length - 5} more` : ''}`,
       `- Module: ${c.module != null ? `\`${c.module}\`` : '—'}`,
@@ -298,6 +336,7 @@ function placeClasses(
       snapshot,
     );
     const top = clusters[0];
+    const generic = isGenericClass(cls);
     if (top == null || top.steps.length < 2) {
       return {
         cls,
@@ -307,10 +346,24 @@ function placeClasses(
         trace: null,
         exampleIds: [],
         devOnly: false,
+        ...(generic ? {generic, sampleHolder: null} : {}),
       };
     }
     const holderSteps = top.steps.slice(0, -1);
     const tailSteps = holderSteps.slice(-TAIL_HOPS);
+    if (generic) {
+      return {
+        cls,
+        key: null,
+        holder: null,
+        tail: null,
+        trace: null,
+        exampleIds: top.exampleIds,
+        devOnly: false,
+        generic,
+        sampleHolder: renderClusterChain(tailSteps),
+      };
+    }
     return {
       cls,
       key: `${top.devOnly === true ? 'dev-only|' : ''}${traceToKey(holderSteps, true)}`,
@@ -332,7 +385,7 @@ export function registerGrowthAtlas(server: McpServer): void {
   server.tool(
     'memlab_growth_atlas',
     'Every growing cluster of a ladder in ONE markdown file, for working down a list instead of tracing one candidate at a time. ' +
-      "Runs `memlab_leak_report`'s trend pass (per-class growth across the rungs; no node-id pairing, so it holds on captures that renumber objects), places each growing class at the retainer path most of its traceable last-rung instances share, and merges classes on one normalized path into a cluster. " +
+      "Runs `memlab_leak_report`'s trend pass (per-class growth across the rungs; no node-id pairing, so it holds on captures that renumber objects), places each growing class at the retainer path most of its traceable last-rung instances share, and merges classes on one normalized path into a cluster. A generic engine class (`(object elements)`, `system / …`, an unnamed node) is its own cluster with no holder: its growth is spread over many holders, so the holder of its newest sample is shown as a sample, not as the owner of the total. " +
       'Per cluster: the retainer path, objects and self bytes added, bytes per cycle (from run.json), its classes, the source module, the finding-index verdict (NEW / KNOWN / KNOWN-AND-FIXED / RETRACTED, or a likely match), example ids and a ready `memlab_retainer_trace` call. ' +
       'Writes `<run_dir>/analysis/growth_atlas.md` (or `out`) and returns the top 10 lines and the path. Runs as a background job by default (`background: false` for the foreground).',
     {
