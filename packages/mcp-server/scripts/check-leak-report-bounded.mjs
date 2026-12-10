@@ -223,3 +223,65 @@ test('rows that grow in lockstep with one request path are grouped by it', async
   assert.doesNotMatch(group, /SteadyRowFixture/);
   fs.rmSync(round, {recursive: true, force: true});
 });
+
+class DevHookEntryFixture {}
+
+test('a row held only through dev roots on a dev build is a dev-build artifact', async () => {
+  const round = fs.mkdtempSync(path.join(os.tmpdir(), 'leak-report-devbuild-'));
+  // Held only by the hook: a local here would keep the entries reachable
+  // from this test's own scope.
+  globalThis.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {entries: []};
+  const files = [0, 100, 200, 300, 300].map((count, at) => {
+    const hook = globalThis.__REACT_DEVTOOLS_GLOBAL_HOOK__;
+    while (hook.entries.length < count) {
+      hook.entries.push(new DevHookEntryFixture());
+    }
+    const name = at < 4 ? `rung_0${at}_c${at * 10}` : 'rung_99_settle';
+    return v8.writeHeapSnapshot(path.join(round, `${name}.heapsnapshot`));
+  });
+  delete globalThis.__REACT_DEVTOOLS_GLOBAL_HOOK__;
+  const writeRun = devBuild =>
+    fs.writeFileSync(
+      path.join(round, 'run.json'),
+      JSON.stringify({
+        rungs: files
+          .slice(0, 4)
+          .map((p, i) => ({index: i, path: p, cycles: i * 10})),
+        settle_rung: {path: files[4], after_rung_index: 3},
+        environment: {dev_build: devBuild},
+      }),
+    );
+  let schema;
+  let handler;
+  registerLeakReport({
+    tool: (_name, _description, shape, cb) => {
+      schema = z.object(shape);
+      handler = cb;
+    },
+  });
+  const rowOf = async () => {
+    const result = await handler(
+      schema.parse({
+        run_dir: round,
+        auto_baseline: false,
+        compact: false,
+        limit: 100,
+      }),
+      {},
+    );
+    const text = result.content.map(c => c.text ?? '').join('\n');
+    return (
+      text.split('\n').find(l => l.startsWith('| DevHookEntryFixture')) ?? text
+    );
+  };
+  writeRun(true);
+  assert.match(
+    await rowOf(),
+    /dev-build artifact \(100% held only through dev roots/,
+  );
+  writeRun(false);
+  const prod = await rowOf();
+  assert.match(prod, /dev\/automation-retained/);
+  assert.doesNotMatch(prod, /dev-build artifact/);
+  fs.rmSync(round, {recursive: true, force: true});
+});

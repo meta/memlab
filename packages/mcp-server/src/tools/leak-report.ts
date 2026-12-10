@@ -203,6 +203,8 @@ interface CohortVote {
 // the majority-not-any threshold intern_opportunities uses, for the same reason:
 // a class can legitimately mix a few console-held instances with real data.
 const DEV_ONLY_SHARE = 0.8;
+// On a dev build, a row this dev-only is a dev-build artifact.
+const DEV_ARTIFACT_SHARE = 0.95;
 
 interface Evidence {
   total: number;
@@ -1593,6 +1595,9 @@ export function registerLeakReport(server: McpServer): void {
             : null,
         );
         const knownNotes: Array<string | null> = [];
+        // A dev build's dev-only rows are filed as findings by fingerprint;
+        // the record says so, so every round of a finding can be checked.
+        const devBuild = run_dir != null ? devBuildOf(run_dir) : null;
         // `memlab_bound_evidence` on the newest instance of a row that grew
         // at every step: a cap, an LRU shape or a per-entry expiry on the
         // collection holding it. Read once per row.
@@ -1729,6 +1734,13 @@ export function registerLeakReport(server: McpServer): void {
           if (r.artifact != null) {
             verdict = artifactLabel(r.artifact);
             kind = 'artifact';
+          } else if (
+            isDevOnly &&
+            devBuild === true &&
+            devShare >= DEV_ARTIFACT_SHARE
+          ) {
+            verdict = `🛠 dev-build artifact (${(devShare * 100).toFixed(0)}% held only through dev roots on a dev build) — replicate on a production-like build before filing`;
+            kind = 'dev_artifact';
           } else if (isDevOnly) {
             verdict = '🛠 dev/automation-retained (not production)';
             kind = 'dev_only';
@@ -1840,6 +1852,10 @@ export function registerLeakReport(server: McpServer): void {
             shape: shape.shape,
             last_interval_delta: shape.lastDelta,
             verdict: kind,
+            ...(showDevOnly && ev.total > 0
+              ? {dev_share: Math.round(devShare * 1000) / 1000}
+              : {}),
+            ...(devBuild != null ? {dev_build: devBuild} : {}),
             settled:
               settle == null
                 ? null
