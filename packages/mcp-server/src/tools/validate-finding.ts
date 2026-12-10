@@ -187,13 +187,15 @@ const KINDS = [
   'detached',
   'pending',
   'listener',
+  'update',
 ] as const;
 
 /** `collection:LoggerImpl.logs` → kind + key; a bare string is a key. */
 export function parsePopulation(p: string): {kind?: VerdictKind; key: string} {
-  const m = /^(class|collection|detached|pending|listener)\s*:\s*(.+)$/s.exec(
-    p.trim(),
-  );
+  const m =
+    /^(class|collection|detached|pending|listener|update)\s*:\s*(.+)$/s.exec(
+      p.trim(),
+    );
   return m != null
     ? {kind: m[1] as VerdictKind, key: m[2].trim()}
     : {key: p.trim()};
@@ -392,7 +394,7 @@ export async function evidenceGate(p: GateParams): Promise<{
         lines: [
           `## Leak gate: ${title}`,
           '',
-          `No ${sel.kind ?? 'class, collection, detached, pending or listener'} population on this ladder is named \`${sel.key}\` (exactly or as a substring). Copy a Key from \`memlab_verdict_table\`, or pass \`node_ids\`.`,
+          `No ${sel.kind ?? 'class, collection, detached, pending, listener or update'} population on this ladder is named \`${sel.key}\` (exactly or as a substring). Copy a Key from \`memlab_verdict_table\`, or pass \`node_ids\`.`,
         ],
         rows: [],
         pass: false,
@@ -480,7 +482,7 @@ export function gateParamsShape() {
       .string()
       .optional()
       .describe(
-        'Leak gate: `<kind>:<key>` (e.g. `collection:Logger.logs`), the same as `kind` + `key`; or a saved node-id population (`save_as` on memlab_eval / memlab_eval_across) by its name or `saved:<name>`. A per-rung population (memlab_eval_across) is gated on the rungs it was saved on with no ladder; a one-snapshot one counts its ids on the ladder passed, like `node_ids`. A `<kind>:` prefix (class, collection, detached, pending, listener) always reads as a kind.',
+        'Leak gate: `<kind>:<key>` (e.g. `collection:Logger.logs`), the same as `kind` + `key`; or a saved node-id population (`save_as` on memlab_eval / memlab_eval_across) by its name or `saved:<name>`. A per-rung population (memlab_eval_across) is gated on the rungs it was saved on with no ladder; a one-snapshot one counts its ids on the ladder passed, like `node_ids`. A `<kind>:` prefix (class, collection, detached, pending, listener, update) always reads as a kind; `update:<component or setter>` gates the pending React update records memlab_react_update_queues counts for that label.',
       ),
     node_ids: z
       .array(z.number().int())

@@ -295,6 +295,26 @@ function scanUpdateQueues(
 }
 
 /**
+ * Pending React update records per component (or setter) label, as the
+ * `memlab_react_update_queues` table names them, with the queue holding the
+ * longest chain of each: the census a leak-gate `update` row counts.
+ */
+export function updateQueueCensus(snapshot: IHeapSnapshot): {
+  counts: Map<string, number>;
+  total: number;
+  examples: Map<string, number>;
+} {
+  const scan = scanUpdateQueues(snapshot, 100000, 12);
+  const counts = new Map<string, number>();
+  const examples = new Map<string, number>();
+  for (const b of scan.ranked) {
+    counts.set(b.component, b.records);
+    examples.set(b.component, b.example);
+  }
+  return {counts, total: scan.pendingRecords, examples};
+}
+
+/**
  * Classify a per-rung series as flat / shrink / step / linear / uneven.
  *
  * Endpoints alone cannot tell a leak from a first-mount cost: 0 → 900 reads the

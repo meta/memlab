@@ -62,6 +62,7 @@ import {
   clampKey,
   listenerCallbackName,
 } from './census-diff.js';
+import {updateQueueCensus} from './react-update-queues.js';
 import {
   type CollectionStat,
   collectionCensusFor,
@@ -93,13 +94,22 @@ import {
  */
 
 export type VerdictKind =
-  'class' | 'collection' | 'detached' | 'pending' | 'listener' | 'nodes';
+  | 'class'
+  | 'collection'
+  | 'detached'
+  | 'pending'
+  | 'listener'
+  | 'update'
+  | 'nodes';
 
 interface RungCensus {
   classes: Map<string, {count: number; selfSize: number}>;
   collections: Map<string, CollectionStat>;
   detached: Census;
   listeners: Census;
+  /** Pending React update records per component / setter label. */
+  updates: Census;
+  updateExamples: Map<string, number>;
   pending: Map<
     string,
     {owner: string; creator: string; promises: number; root: number}
@@ -418,6 +428,28 @@ function candidatesOf(
       exampleId: null,
     });
   }
+  const updatesOf = (r: RungCensus, k: string) => r.updates.counts.get(k) ?? 0;
+  for (const {key, driven} of topKeys(
+    union(r => r.updates.counts),
+    updatesOf,
+    rungs,
+    top,
+    keepIf('update', () => []),
+    wide(updatesOf),
+    cutOf('update'),
+  )) {
+    out.push({
+      kind: 'update',
+      key,
+      label: key,
+      driven,
+      settle: settle != null ? (settle.updates.counts.get(key) ?? 0) : null,
+      exampleId:
+        last.updateExamples.get(key) ??
+        rungs.find(r => r.updateExamples.has(key))?.updateExamples.get(key) ??
+        null,
+    });
+  }
   return out;
 }
 
@@ -671,10 +703,13 @@ function scanCensus(
       root: r.root,
     });
   }
+  const updates = updateQueueCensus(snap);
   return {
     collections: collectionCensusFor(localPath, snap),
     detached: censusDetached(snap),
     listeners: censusListeners(snap),
+    updates: {counts: updates.counts, total: updates.total},
+    updateExamples: updates.examples,
     pending,
   };
 }
@@ -1433,7 +1468,7 @@ export function verdictRowJson(r: VerdictRow): Record<string, unknown> {
 export function registerVerdictTable(server: McpServer): void {
   server.tool(
     'memlab_verdict_table',
-    'One verdict row per candidate population of a ladder: the top growing classes (V8 engine classes left out), collections, detached DOM element types, pending-promise chains and listener groups (`top` of each kind, by growth, then up to half as many more per kind whose Shape is a leak candidate — linear, last-interval Δ > 0, kept at settle — so a small steadily growing population is not crowded out; the rows cut are counted). Each row has its counts per rung and at settle, the growth Shape, the last-interval Δ, the settle residual, the owner on the production path once every dev edge is cut (or dev-only), the artifact class, the known family and its verdict, and the leak gate (`Validate`: PASS, or FAIL with the class to report the row as — one-time, transient, bounded, dev, flat, aggregate, artifact, unknown — and its first reason; the same gate as memlab_validate_finding). A candidate is a PASS. `Bound` is memlab_bound_evidence on the example node of each row that passes the rest of the gate (bounded-by-time, bounded-by-cap, no-bound-found, or numbers not captured); a bound fails the gate. Also returned as JSON (`structuredContent.rows`). Pass `run_dir` (the settle rung is read from run.json) or `paths` (oldest first; a file named `*settle*` is the settle rung; resident handles work too).',
+    'One verdict row per candidate population of a ladder: the top growing classes (V8 engine classes left out), collections, detached DOM element types, pending-promise chains, listener groups and React update queues (pending update records per component or setter, as memlab_react_update_queues names them) (`top` of each kind, by growth, then up to half as many more per kind whose Shape is a leak candidate — linear, last-interval Δ > 0, kept at settle — so a small steadily growing population is not crowded out; the rows cut are counted). Each row has its counts per rung and at settle, the growth Shape, the last-interval Δ, the settle residual, the owner on the production path once every dev edge is cut (or dev-only), the artifact class, the known family and its verdict, and the leak gate (`Validate`: PASS, or FAIL with the class to report the row as — one-time, transient, bounded, dev, flat, aggregate, artifact, unknown — and its first reason; the same gate as memlab_validate_finding). A candidate is a PASS. `Bound` is memlab_bound_evidence on the example node of each row that passes the rest of the gate (bounded-by-time, bounded-by-cap, no-bound-found, or numbers not captured); a bound fails the gate. Also returned as JSON (`structuredContent.rows`). Pass `run_dir` (the settle rung is read from run.json) or `paths` (oldest first; a file named `*settle*` is the settle rung; resident handles work too).',
     {
       run_dir: z
         .string()

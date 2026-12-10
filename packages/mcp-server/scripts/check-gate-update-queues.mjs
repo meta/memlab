@@ -1,0 +1,113 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+/**
+ * React update-queue populations in the verdict table and the leak gate:
+ * `update:<label>` counts the pending update records memlab_react_update_queues
+ * names for that component or setter, per rung.
+ *
+ *   npm run build-pkg && node scripts/check-gate-update-queues.mjs
+ *
+ * Runs against the BUILT dist/, on heap snapshots of this process.
+ */
+import './test-isolation.mjs';
+import assert from 'assert/strict';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import {after, test} from 'node:test';
+import {fileURLToPath, pathToFileURL} from 'url';
+import v8 from 'v8';
+import {z} from 'zod';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const dist = path.join(here, '..', 'dist');
+if (!fs.existsSync(path.join(dist, 'tools/validate-finding.js'))) {
+  console.error('check-gate-update-queues: dist/ is missing; build first.');
+  process.exit(1);
+}
+const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
+const {registerValidateFinding, parsePopulation} = await load(
+  'tools/validate-finding.js',
+);
+
+function handlerOf(register) {
+  let handler;
+  let shape;
+  register({
+    tool: (_name, _description, schema, cb) => {
+      shape = schema;
+      handler = cb;
+    },
+  });
+  return args => handler(z.object(shape).parse(args));
+}
+const textOf = r => r.content.map(c => c.text ?? '').join('\n');
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-update-queues-'));
+after(() => fs.rmSync(dir, {recursive: true, force: true}));
+
+/** A hook queue whose pending list holds `n` update records. */
+function queueOf(n) {
+  let head = null;
+  for (let i = 0; i < n; i++) {
+    // Not a number: a numeric field has no named edge in a Node snapshot.
+    head = {
+      action: false,
+      lane: 'DefaultLane',
+      hasEagerState: true,
+      eagerState: false,
+      next: head,
+    };
+  }
+  return {pending: head, lanes: 0};
+}
+
+const files = [10, 20, 30, 40, 40].map((n, i) => {
+  globalThis.__updateQueueFixture = queueOf(n);
+  const name = i < 4 ? `rung_0${i}_c${i * 10}` : 'rung_99_settle';
+  return v8.writeHeapSnapshot(path.join(dir, `${name}.heapsnapshot`));
+});
+delete globalThis.__updateQueueFixture;
+fs.writeFileSync(
+  path.join(dir, 'run.json'),
+  JSON.stringify({
+    rungs: files
+      .slice(0, 4)
+      .map((p, i) => ({index: i, path: p, cycles: i * 10})),
+    settle_rung: {path: files[4], after_rung_index: 3},
+  }),
+);
+
+test('`update:` is a population kind', () => {
+  assert.deepEqual(parsePopulation('update:setFailed @ LivePoll'), {
+    kind: 'update',
+    key: 'setFailed @ LivePoll',
+  });
+});
+
+test('the gate reads an update-queue population per rung', async () => {
+  const run = handlerOf(registerValidateFinding);
+  const text = textOf(
+    await run({population: 'update:(unattributed)', run_dir: dir}),
+  );
+  assert.match(text, /### `\(unattributed\)` \(update\)/, text);
+  // Ten more pending records per rung, all kept at settle.
+  assert.match(
+    text,
+    /Per rung \(→ settle\): (\d+) → \d+ → \d+ → \d+ → \d+ · Shape linear · last-interval Δ \+10/,
+    text,
+  );
+  assert.match(
+    text,
+    /survives settle\s*\| ✅ \| 100% of the growth kept/,
+    text,
+  );
+});

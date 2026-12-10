@@ -470,7 +470,7 @@ test('validate_finding says when no population has that key', async () => {
   assert.equal(out.structuredContent.verdict, 'FAIL');
   assert.match(
     t,
-    /No class, collection, detached, pending or listener population/,
+    /No class, collection, detached, pending, listener or update population/,
   );
 });
 

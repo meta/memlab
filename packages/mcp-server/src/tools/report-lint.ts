@@ -377,7 +377,7 @@ export async function lintReport(p: ReportLintParams): Promise<{
         row: null,
         verdict: 'not-found',
         why: [
-          'no class, collection, detached, pending or listener population on this ladder has this name',
+          'no class, collection, detached, pending, listener or update population on this ladder has this name',
         ],
       };
     }

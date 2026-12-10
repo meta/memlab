@@ -240,7 +240,7 @@ const GROUPS: Group[] = [
     tools: [
       [
         'memlab_verdict_table',
-        'START HERE on a ladder: one verdict row per candidate population (the top growing classes, collections, detached DOM element types, pending-promise chains and listener groups, plus the smaller rows whose Shape could pass the gate; the rows cut are counted), with counts per rung and at settle, the Shape, the last-interval Δ, the settle residual, the owner on the production path once every dev edge is cut (or dev-only), the artifact class, the known family and its verdict, and the leak gate (`Validate`: PASS, or FAIL with the class to report the row as and its first reason; aggregate engine classes fail). The same rows as JSON in `structuredContent.rows`.',
+        'START HERE on a ladder: one verdict row per candidate population (the top growing classes, collections, detached DOM element types, pending-promise chains, listener groups and React update queues, plus the smaller rows whose Shape could pass the gate; the rows cut are counted), with counts per rung and at settle, the Shape, the last-interval Δ, the settle residual, the owner on the production path once every dev edge is cut (or dev-only), the artifact class, the known family and its verdict, and the leak gate (`Validate`: PASS, or FAIL with the class to report the row as and its first reason; aggregate engine classes fail). The same rows as JSON in `structuredContent.rows`.',
       ],
       [
         'memlab_ladder_probe',
