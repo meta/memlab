@@ -1348,7 +1348,12 @@ function stableJson(value: unknown): string {
  * What `cover` can read from a round's run.json: the round name, the combos,
  * the last served revision, and a hash of the in-page gating values, so two
  * rounds that drove the same combos under different gating are told apart.
+ * A round that verified no gating at all (an empty `gating_verified`) has
+ * nothing to hash: its preset hash is `none`, the same for every such round.
  */
+/** The preset hash of a round that verified no in-page gating. */
+const NO_GATING_HASH = 'none';
+
 export function coverFromRun(runDir: string): {
   round: string;
   combos: string[];
@@ -1377,6 +1382,10 @@ export function coverFromRun(runDir: string): {
     .filter((r): r is string => r != null);
   const gating = run.gating_verified ?? {};
   const names = Object.keys(gating).sort();
+  const recordedEmpty =
+    run.gating_verified != null &&
+    typeof run.gating_verified === 'object' &&
+    names.length === 0;
   return {
     round: path.basename(path.resolve(runDir)),
     combos,
@@ -1389,7 +1398,9 @@ export function coverFromRun(runDir: string): {
             .digest('hex')
             .slice(0, 12),
         }
-      : {}),
+      : recordedEmpty
+        ? {preset_hash: NO_GATING_HASH}
+        : {}),
   };
 }
 
@@ -2534,9 +2545,11 @@ export function registerFindingIndex(server: McpServer): void {
           return result(
             `Recorded ${driven.length} combo(s) driven in ${coverRound}: ${driven.join(', ') || '(none)'}. ` +
               `Served revision: ${meta.served_revision != null ? `\`${shortRev(meta.served_revision).short}\`` : 'not recorded'}; ` +
-              `preset hash: ${meta.preset_hash != null ? `\`${meta.preset_hash}\`` : 'not recorded'}.` +
+              `preset hash: ${meta.preset_hash === NO_GATING_HASH ? 'none (the round verified no in-page gating, so there is none to hash)' : meta.preset_hash != null ? `\`${meta.preset_hash}\`` : 'not recorded'}.` +
               (meta.served_revision == null || meta.preset_hash == null
-                ? ' Without both, a later round cannot tell whether these combos were driven against the same code and gating.'
+                ? meta.preset_hash == null
+                  ? ' Without both, a later round cannot tell whether these combos were driven against the same code and gating.'
+                  : ' Without it, a later round cannot tell whether these combos were driven against the same code.'
                 : ''),
           );
         }

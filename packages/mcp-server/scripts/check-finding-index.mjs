@@ -34,7 +34,7 @@ if (!fs.existsSync(path.join(dist, 'tools', 'finding-index.js'))) {
   );
   process.exit(1);
 }
-const {registerFindingIndex, coverageLines} = await import(
+const {registerFindingIndex, coverageLines, coverFromRun} = await import(
   pathToFileURL(path.join(dist, 'tools', 'finding-index.js')).href
 );
 const {z} = await import('zod');
@@ -295,6 +295,33 @@ test('list prints a long served revision once, as a 12-character hash', async ()
     text,
     /Revisions: `6c204da695ab` = \[Codemod\]\[RemoveRedundantCleanupCalls\] \[bot\] Replace manual…; `deadbeef1234` = Another change\. A round without a rev or preset has the one above it\./,
   );
+});
+
+test('a round that verified no gating has nothing to hash, not a missing hash', async () => {
+  const round = path.join(tmpDir, 'ungated');
+  fs.mkdirSync(round, {recursive: true});
+  fs.writeFileSync(
+    path.join(round, 'run.json'),
+    JSON.stringify({
+      config: {combos: ['open']},
+      served_revisions: [{at: 'bring-up', rev: 'abc123'}],
+      gating_verified: {},
+    }),
+  );
+  assert.equal(coverFromRun(round).preset_hash, 'none');
+  const old = path.join(tmpDir, 'unrecorded');
+  fs.mkdirSync(old, {recursive: true});
+  fs.writeFileSync(
+    path.join(old, 'run.json'),
+    JSON.stringify({config: {combos: ['open']}}),
+  );
+  assert.equal(coverFromRun(old).preset_hash, undefined);
+  const {text} = await call({action: 'cover', run_dir: round});
+  assert.match(
+    text,
+    /preset hash: none \(the round verified no in-page gating/,
+  );
+  assert.doesNotMatch(text, /not recorded|cannot tell/);
 });
 
 test("an empty index offers the asked workstream's seed, not another app's", async () => {
