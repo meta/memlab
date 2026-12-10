@@ -890,7 +890,7 @@ const clipWhen = (s: string): string =>
   s.length > 140 ? `${s.slice(0, 139)}…` : s;
 
 /** The enabled tools, one line each, then one line per hidden group. */
-function compactToolsetIndex(
+export function compactToolsetIndex(
   registered: ReadonlySet<string>,
   hidden: ReadonlySet<string>,
 ): string[] {
@@ -917,6 +917,16 @@ function compactToolsetIndex(
     if (off.length === 0) continue;
     lines.push(
       `- \`${g.key}\` — ${g.question}: ${off.map(n => n.replace(/^memlab_/, '')).join(', ')}`,
+    );
+  }
+  // Hidden and in no group: the full index's drift guard does not run here.
+  const loose = [...hidden].filter(n => registered.has(n) && !whenOf.has(n));
+  if (loose.length > 0) {
+    lines.push(
+      `- not yet categorized (enable by name): ${loose
+        .sort()
+        .map(n => n.replace(/^memlab_/, ''))
+        .join(', ')}`,
     );
   }
   lines.push(

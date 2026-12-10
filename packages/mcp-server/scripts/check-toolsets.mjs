@@ -164,3 +164,16 @@ test('`all` in either variable exposes every tool; otherwise both apply', async 
     },
   );
 });
+
+test('a hidden tool in no group is still listed in the compact index', async () => {
+  const {compactToolsetIndex} = await import(
+    pathToFileURL(path.join(here, '..', 'dist', 'tools', 'tools-index.js')).href
+  );
+  const lines = compactToolsetIndex(
+    new Set(['memlab_tools', 'memlab_timers', 'memlab_brand_new']),
+    new Set(['memlab_timers', 'memlab_brand_new']),
+  ).join('\n');
+  assert.match(lines, /^## Hidden, by group \(2\)$/m);
+  assert.match(lines, /^- not yet categorized \(enable by name\): brand_new$/m);
+  assert.match(lines, /timers/);
+});
