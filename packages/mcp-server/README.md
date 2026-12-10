@@ -306,6 +306,8 @@ Every single-snapshot tool takes an optional `snapshot`: a resident handle, or a
 
 The retainer samplers pick instances the same way: `memlab_retainer_summary` `sample_strategy` and `memlab_trace_all` `sample_order` take `newest` (the highest heap-object ids, the cohort a ladder added), `stratified` / `spread` (across the id range and the retained-size deciles), and for the summary `by-size` (its default); either name is read as the other. `memlab_cohort_owners` reads `class_name` as `classes` and `limit` as `n`.
 
+In `compact` mode `memlab_retainer_summary` prints a pattern that shares its start with an earlier one as only the hops where it differs; when that leaves fewer than six hops, it adds a `Tail (last 6 hops)` line, so every pattern names what holds its instances.
+
 Every byte-size filter (`min_retained_size`, `min_self_size`, `min_bytes`, …) takes bytes or a size such as `"1MB"` or `"500KiB"` (KB = 1000 bytes, KiB = 1024). `memlab_query_objects` also takes ranges: `"1MB-"`, `"10KB-1MB"`, `"-1MB"`.
 
 Ranked lists page the same way: pass `offset` to skip rows, and every page ends with "Showing a–b of N … Next page: `offset: k`". Ties are broken by node id, so the same offset always shows the same rows. `memlab_snapshots({max_name_length: N})` clips node names in every tool for the rest of the session (including the `name` in `memlab_eval` helper results), `memlab_snapshots({table_format: "csv"})` renders every table as compact CSV, about half the size of the aligned markdown on a 50-row page.

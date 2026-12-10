@@ -17,7 +17,8 @@
  * not the constructor, prototype, code or string named after the class;
  * `sample_strategy: "newest"` in retainer_summary, the sample_order /
  * sample_strategy names read as each other, and memlab_cohort_owners taking
- * `class_name` / `limit`.
+ * `class_name` / `limit`; a compact retainer_summary pattern always printing
+ * its last hops.
  *
  *   npm run build-pkg && node scripts/check-retainer-survey.mjs
  *
@@ -81,6 +82,17 @@ fs.unlinkSync(v8.writeHeapSnapshot(path.join(dir, 'first.heapsnapshot')));
 holders.surveyNewMap = new Map(
   Array.from({length: 20}, (_, i) => [i, new SurveyItemFixture(100 + i)]),
 );
+// Four lists that share every hop but the last two, for the compact tail.
+class TailItemFixture {
+  constructor(i) {
+    this.i = i;
+  }
+}
+const tailLeaf = {};
+for (const k of ['alpha', 'beta', 'gamma', 'delta']) {
+  tailLeaf[k] = Array.from({length: 8}, (_, i) => new TailItemFixture(i));
+}
+globalThis.tailHolderFixture = {a: {b: {c: {d: {e: {f: {g: tailLeaf}}}}}}};
 const file = v8.writeHeapSnapshot(path.join(dir, 's.heapsnapshot'));
 
 const trace = handlerOf(registerTraceAll);
@@ -241,4 +253,31 @@ test('cohort_owners reads class_name as classes and limit as n', () => {
   const own = translateAliases({class_name: 'Foo', limit: 5}, summary.shape);
   assert.equal(own.args.class_name, 'Foo');
   assert.equal(own.args.classes, undefined);
+});
+
+test('compact retainer_summary prints the tail of a pattern whose line is elided', async () => {
+  await withSnapshotAt(file, async () => {
+    const text = textOf(
+      await summary.handler({
+        class_name: 'TailItemFixture',
+        sample: 32,
+        sample_strategy: 'stratified',
+        compact: true,
+        framework_filter: true,
+        exclude_dev: true,
+      }),
+    );
+    assert.match(
+      text,
+      /_Same as Pattern 1 for its first \d+ steps, then:_/,
+      text,
+    );
+    const tails = text.match(
+      /Tail \(last 6 hops\): … → Object\.e → Object\.f → Object\.g → Object\.(alpha|beta|gamma|delta) → Array\.\d+ → TailItemFixture/g,
+    );
+    assert.equal(tails?.length, 3, text);
+    // A line printed whole needs no tail.
+    const first = text.split('### Pattern 2')[0];
+    assert.doesNotMatch(first, /Tail \(last/, text);
+  });
 });

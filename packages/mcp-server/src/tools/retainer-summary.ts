@@ -390,6 +390,9 @@ export function formatTraceChain(steps: TraceStep[]): string {
 // are not.
 export const COMPACT_GAP_MARKER = '⋯';
 
+/** Hops of each pattern's end that compact mode always prints. */
+const COMPACT_TAIL_HOPS = 6;
+
 /**
  * Compact retainer chain.
  *
@@ -439,7 +442,7 @@ function formatTraceChainCompact(
 export function registerRetainerSummary(server: McpServer): void {
   server.tool(
     'memlab_retainer_summary',
-    'Trace retainer paths for multiple instances of a class (or a specific set of node IDs) and group by common patterns. Instead of tracing one node at a time, this samples N instances and shows how many share each retainer path pattern. Essential for confirming whether leaked objects share a single root cause. Use node_ids to cluster retainer patterns for specific nodes (e.g., example_node_ids from duplicated_strings). Set compact=true for abbreviated paths that use 50-70% fewer tokens.',
+    'Trace retainer paths for multiple instances of a class (or a specific set of node IDs) and group by common patterns. Instead of tracing one node at a time, this samples N instances and shows how many share each retainer path pattern. Essential for confirming whether leaked objects share a single root cause. Use node_ids to cluster retainer patterns for specific nodes (e.g., example_node_ids from duplicated_strings). Set compact=true for abbreviated paths that use 50-70% fewer tokens; a compact pattern whose line is elided down to a few hops also prints its last 6 hops, so it always names the holder.',
     {
       class_name: z
         .string()
@@ -862,6 +865,7 @@ export function registerRetainerSummary(server: McpServer): void {
           count: number;
           total_retained: number;
           example_ids: number[];
+          steps: TraceStep[];
         }> = [];
         const mergedByBody = new Map<string, (typeof merged)[number]>();
         for (let i = 0; i < sorted.length; i++) {
@@ -880,6 +884,7 @@ export function registerRetainerSummary(server: McpServer): void {
               count: sorted[i].count,
               total_retained: sorted[i].total_retained,
               example_ids: [...sorted[i].example_ids],
+              steps: getDisplaySteps(sorted[i]),
             };
             mergedByBody.set(body, entry);
             merged.push(entry);
@@ -1001,15 +1006,30 @@ export function registerRetainerSummary(server: McpServer): void {
           );
           lines.push('');
           const head = heads[i];
+          const shownSegs =
+            head != null ? segsOf(p.body).slice(head.shared) : segsOf(p.body);
           if (head != null) {
             lines.push(
-              `_Same as Pattern ${head.ref + 1} for its first ${head.shared} steps, then:_ … ${compactBody(p.body) ? '→ ' : ''}${joinSegs(p.body, segsOf(p.body).slice(head.shared))}`,
+              `_Same as Pattern ${head.ref + 1} for its first ${head.shared} steps, then:_ … ${compactBody(p.body) ? '→ ' : ''}${joinSegs(p.body, shownSegs)}`,
             );
           } else {
             lines.push(
               sharedPrefix != null && compactBody(p.body)
                 ? `… → ${joinSegs(p.body, segsOf(p.body))}`
                 : p.body,
+            );
+          }
+          // An elided compact line can be one hop (`… → Item`): the holder
+          // is in the elided part. The tail is printed whole so every
+          // pattern names what holds its instances.
+          const tailLen = Math.min(COMPACT_TAIL_HOPS, p.steps.length);
+          if (
+            compact &&
+            shownSegs.filter(seg => seg !== COMPACT_GAP_MARKER && seg !== '…')
+              .length < tailLen
+          ) {
+            lines.push(
+              `Tail (last ${tailLen} hops): ${tailLen < p.steps.length ? '… → ' : ''}${formatTraceChainCompact(p.steps.slice(-tailLen), false)}`,
             );
           }
           lines.push('');
