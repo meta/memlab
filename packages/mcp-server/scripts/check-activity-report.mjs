@@ -171,6 +171,11 @@ test('with a windows-only control, a rejection loop still outranks a quiet row',
   const idle = path.join(root, 'r1-idle');
   fs.mkdirSync(round);
   fs.mkdirSync(idle);
+  // A finished control: the idle-floor lookup skips a round without its marker.
+  fs.writeFileSync(
+    path.join(idle, 'round.done'),
+    JSON.stringify({status: 'DONE'}),
+  );
   fs.writeFileSync(
     path.join(round, 'samples.jsonl'),
     jsonl([
@@ -236,6 +241,11 @@ test('work counters: per-cycle rates against the idle control, and paired nets',
   const idle = path.join(root, 'r1-idle');
   fs.mkdirSync(round);
   fs.mkdirSync(idle);
+  // A finished control: the idle-floor lookup skips a round without its marker.
+  fs.writeFileSync(
+    path.join(idle, 'round.done'),
+    JSON.stringify({status: 'DONE'}),
+  );
   fs.writeFileSync(path.join(idle, 'run.json'), '{}');
   const w = (t, tag, cycles, work) => ({
     t_s: t,

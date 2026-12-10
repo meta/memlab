@@ -466,13 +466,30 @@ export function findIdleSibling(runDir: string): string | null {
       try {
         return (
           fs.statSync(p).isDirectory() &&
-          fs.existsSync(path.join(p, 'run.json'))
+          fs.existsSync(path.join(p, 'run.json')) &&
+          roundFinished(p)
         );
       } catch {
         return false;
       }
     });
   return hits.length === 1 ? hits[0] : null;
+}
+
+/**
+ * The round wrote its `round.done` marker and did not fail. A round still
+ * running has a run.json but no marker yet, and its floor covers only the
+ * cycles it has driven so far.
+ */
+function roundFinished(dir: string): boolean {
+  try {
+    const done = JSON.parse(
+      fs.readFileSync(path.join(dir, 'round.done'), 'utf8'),
+    ) as {status?: unknown};
+    return done?.status !== 'FAILED';
+  } catch {
+    return false;
+  }
 }
 
 /** run.json `environment.dev_build` of a round directory, when it says. */
@@ -999,7 +1016,7 @@ export function registerLeakReport(server: McpServer): void {
         .optional()
         .default(true)
         .describe(
-          'With no explicit `baseline_run_dir`, look for a sibling run directory of `run_dir` whose name contains "idle" and use it as the control. A sweep names its idle round that way by convention, so the floor is subtracted without anyone remembering to ask. Set false to disable the search.',
+          'With no explicit `baseline_run_dir`, look for a sibling run directory of `run_dir` whose name contains "idle" and whose round has finished (its `round.done` marker, not FAILED), and use it as the control. A sweep names its idle round that way by convention, so the floor is subtracted without anyone remembering to ask. Set false to disable the search.',
         ),
       compact: z
         .boolean()
