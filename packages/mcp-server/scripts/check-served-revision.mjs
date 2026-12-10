@@ -115,4 +115,16 @@ test('an entry without a client_revision does not read as a build change', () =>
     !setup.issues.some(i => /served checkout changed/.test(i)),
     setup.issues.join('\n'),
   );
+  // An entry with only a client revision does not mix into the revs either.
+  const run = JSON.parse(fs.readFileSync(path.join(round, 'run.json'), 'utf8'));
+  run.served_revisions = [
+    {at: 'bring-up', rev: 'abc123'},
+    {at: 'rung 2', client_revision: 1002},
+  ];
+  fs.writeFileSync(path.join(round, 'run.json'), JSON.stringify(run));
+  const clientOnly = readArmSetup(rungs.map(r => r.path));
+  assert.ok(
+    !clientOnly.issues.some(i => /served checkout changed/.test(i)),
+    clientOnly.issues.join('\n'),
+  );
 });
