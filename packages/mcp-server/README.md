@@ -745,11 +745,35 @@ The server keeps a few small files so that work survives a restart:
 | `MEMLAB_FIX_STATUS_CMD` | Shell command with `{diff}` in it; `memlab_finding_index` prints its output for each fix diff a finding records (whether it landed): a JSON object as `key=value` fields, anything else as its first line |
 | `MEMLAB_FIX_STATUS_TIMEOUT_MS` | Timeout for one `MEMLAB_FIX_STATUS_CMD` lookup (default 20000). A failed lookup prints why (timeout, exit code, first stderr line); `memlab_server_status` shows the last result |
 | `MEMLAB_UPLOAD_STATUS_FILE` | JSON file in which a wrapper that uploads session records writes its last attempt: `{at, exit, rounds: [{round_key, label, status, error}], error, fix, log}`, plus `skipped` when it chose not to run the upload (default `upload-status.json` in the install directory, next to `dist/`). `memlab_server_status` and `memlab-cli doctor` then show "N of M round(s) not recorded — last error: …; fix: …", "upload not attempted: <reason>; fix: …" or "all M round(s) recorded" |
-| `MEMLAB_RECORD_UPLOAD_CMD` | Shell command the server runs to upload session records (`MEMLAB_RECORD_FILE`) after a report-type record (not after per-call `tool_call` lines): debounced, one run at a time, detached from the server, retried when it exits non-zero, and attempted once more when the server exits with an upload still owed or in flight. Off when unset or with `MEMLAB_UPLOAD_RUNS=0`. `memlab_server_status` shows its runs, last exit and next retry |
+| `MEMLAB_RECORD_UPLOAD_CMD` | Shell command the server runs to upload session records (`MEMLAB_RECORD_FILE`) after a report-type record (not after per-call `tool_call` lines): debounced, one run at a time, detached from the server, retried when it exits non-zero, and attempted once more when the server exits with an upload still owed or in flight. Unset, it is the records uploader CLI's upload command when that CLI is on the PATH, else off; `true` keeps the records on disk and uploads nothing (see [Isolated Launches](#isolated-launches-for-evaluations)). `memlab_server_status` shows its runs, last exit and next retry |
 | `MEMLAB_RECORD_UPLOAD_DEBOUNCE_MS`, `MEMLAB_RECORD_UPLOAD_BACKOFF_MS` | The wait after a report before `MEMLAB_RECORD_UPLOAD_CMD` runs (default 30000), and the retry delays after a failed run, comma-separated (default `60000,300000,900000`; after the last one it waits for the next report) |
 | `MEMLAB_RECORD_UPLOAD_TIMEOUT_MS` | How long one upload run may take before it is stopped and counted as failed (default 900000) |
 | `MEMLAB_SOURCE_LOOKUP_CMD` | Shell command with `{module}` in it that prints file paths; `memlab_source_for_finding` runs it for each module name on a finding's retainer path |
 | `MEMLAB_SOURCE_ROOT` | Directory the paths it prints are read from, to find the lines that assign the path's fields (default: the working directory). A printed path outside it is not read |
+
+## Isolated Launches (for Evaluations)
+
+To compare agents (with and without memlab, or one model against another) on the same snapshots, start each trial's server, or `memlab-cli`, from the same blank state, and keep its records on disk instead of uploading them. Every file the server reads or writes between sessions has an override:
+
+```bash
+trial=$(mktemp -d)
+mkdir -p "$trial/findings" "$trial/families"
+export MEMLAB_FINDINGS_INDEX="$trial/findings"          # empty finding index: no earlier work answers KNOWN
+export MEMLAB_FAMILIES_DIR="$trial/families"            # no app families or seed findings (add one here to test it)
+export MEMLAB_RECORDS_DIR="$trial/records"              # this trial's session records, for grading
+export MEMLAB_RECORD_UPLOAD_CMD=true                    # records stay on disk; nothing is uploaded
+export MEMLAB_STATE_DIR="$trial/state"                  # saved metrics, probe sets, eval results, job entries
+export MEMLAB_ROUND_INDEX="$trial/rounds"
+export MEMLAB_JUDGE_LEDGER="$trial/judge-calibration.json"
+export MEMLAB_NOISE_LEDGER="$trial/noise-floor.json"
+export MEMLAB_UPLOAD_STATUS_FILE="$trial/upload-status.json"
+export MEMLAB_CLI_ENV_FILE=                             # memlab-cli: no launcher defaults
+```
+
+- **`MEMLAB_RECORD_UPLOAD_CMD=true`** is what keeps a trial local. Unset, the server uploads its records with the records uploader CLI whenever that CLI is on the PATH; `true` makes the upload command a no-op, and the server still writes one record file per server process into `MEMLAB_RECORDS_DIR`.
+- **`MEMLAB_FINDINGS_INDEX`** as a new, empty directory starts a fresh index, which is pre-seeded only with the generic measurement-artifact families, the same for every trial. Without `MEMLAB_FAMILIES_DIR`, a launcher's families directory (or a `memlab-cli.env` that names one) would layer its seed findings under it.
+- A new directory per trial, not a shared one, also keeps one trial's saved populations, metrics and job results out of the next.
+- The named-ladder registry (`memlab_ladder`, `~/.memlab-mcp/ladders.json`) has no override; a trial that names ladders needs its own `HOME`.
 
 ## Investigation Skill for AI Assistants
 

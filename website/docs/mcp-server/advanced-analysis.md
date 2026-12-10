@@ -374,5 +374,8 @@ a shell command. The server runs it 30 seconds after a report-type record
 (`MEMLAB_RECORD_UPLOAD_DEBOUNCE_MS`), one run at a time and detached from the
 server. A run that exits non-zero is retried after 1, 5 and 15 minutes
 (`MEMLAB_RECORD_UPLOAD_BACKOFF_MS`). An upload still owed when the server
-exits is attempted once more. `MEMLAB_UPLOAD_RUNS=0` turns it off, and
-`memlab_server_status` shows the last run and the next retry.
+exits is attempted once more, and `memlab_server_status` shows the last run
+and the next retry. Unset, the command is the records uploader CLI's when that
+CLI is on the PATH; `MEMLAB_RECORD_UPLOAD_CMD=true` keeps the records on disk
+and uploads nothing, which is what an isolated evaluation trial wants (the
+package README lists the variables that isolate a trial).

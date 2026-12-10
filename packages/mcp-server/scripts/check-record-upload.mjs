@@ -139,6 +139,22 @@ test('with no command, a meta on the PATH uploads the records directory', async 
   assert.match(recordUploadState().command, /^meta memlab\.run upload --dir=/);
 });
 
+test('MEMLAB_RECORD_UPLOAD_CMD=true keeps records local even with an uploader on the PATH', async () => {
+  const bin = path.join(tmp, 'bin-isolated');
+  fs.mkdirSync(bin, {recursive: true});
+  const fake = path.join(bin, 'meta');
+  fs.writeFileSync(fake, `#!/bin/sh\necho "$*" >> ${quote(calls)}\n`);
+  fs.chmodSync(fake, 0o755);
+  process.env.PATH = `${bin}${path.delimiter}/bin${path.delimiter}/usr/bin`;
+  process.env.MEMLAB_RECORD_UPLOAD_CMD = 'true';
+  const before = lines().length;
+  noteRecord('memlab_leak_report', 'leak_report', {});
+  assert.ok(await waitFor(() => recordUploadState()?.last != null));
+  assert.equal(recordUploadState().command, 'true');
+  assert.equal(recordUploadState().last.exit, 0);
+  assert.equal(lines().length, before);
+});
+
 test('a `meta` that is a directory or a Node script is not taken for the uploader', async () => {
   delete process.env.MEMLAB_RECORD_UPLOAD_CMD;
   const dirBin = path.join(tmp, 'dir-bin');
