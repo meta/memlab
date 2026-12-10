@@ -632,7 +632,7 @@ Reads a snapshot's header without loading it: node and edge counts, capture time
 
 A file whose earlier load crashed a memlab server, or ran out of memory, on this host is flagged at the top, with the old-space limit it had then and whether the limit is higher now (from `~/.memlab/load-history.json`).
 
-`file_paths` checks a list of snapshots for existence in one call and downloads nothing: each local path, remote URL or bare snapshot filename is reported EXISTS, MISSING (never uploaded, or a wrong name) or UNKNOWN (the remote snapshot store could not be asked), with where it was found.
+`file_paths` checks a list of snapshots for existence in one call and downloads nothing: each local path, remote URL or bare snapshot filename is reported EXISTS, MISSING (never uploaded, or a wrong name) or UNKNOWN (the remote snapshot store could not be asked), with where it was found. A local path must be a file (an empty path or a directory is MISSING), and a remote one is always asked of the store, since a fetched copy cached under the same file name may be another object.
 
 ```
 Input:  { file_path } | { file_paths: [...] }

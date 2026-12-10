@@ -60,16 +60,28 @@ interface ExistsRow {
   where: string;
 }
 
+/** A regular file, not a directory (the empty path resolves to the cwd). */
+function isFile(p: string): boolean {
+  try {
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
 async function existsRow(file: string): Promise<ExistsRow> {
+  if (file.trim() === '') {
+    return {file, status: 'MISSING', where: 'empty path'};
+  }
   const local = path.resolve(file);
   if (!file.startsWith(REMOTE_SNAPSHOT_SCHEME) && file.includes('/')) {
-    return fs.existsSync(local) || fs.existsSync(`${local}.gz`)
+    return isFile(local) || isFile(`${local}.gz`)
       ? {file, status: 'EXISTS', where: `local: ${local}`}
       : {file, status: 'MISSING', where: 'local path not found'};
   }
   const key = remoteKeyOf(file);
   if (key == null) {
-    return fs.existsSync(local)
+    return isFile(local)
       ? {file, status: 'EXISTS', where: `local: ${local}`}
       : {
           file,
@@ -77,13 +89,8 @@ async function existsRow(file: string): Promise<ExistsRow> {
           where: 'not a local file, and not a snapshot filename to look up',
         };
   }
-  if (cachedRemoteCopy(key) != null) {
-    return {
-      file,
-      status: 'EXISTS',
-      where: 'remote snapshot store (a fetched copy is cached here)',
-    };
-  }
+  // The fetch cache is keyed by file name alone, so a cached copy may be
+  // another object of that name: the store is asked either way.
   const r = await checkRemoteSnapshot(key);
   return r.state === 'exists'
     ? {file, status: 'EXISTS', where: 'remote snapshot store'}
@@ -93,7 +100,11 @@ async function existsRow(file: string): Promise<ExistsRow> {
           status: 'MISSING',
           where: 'remote snapshot store: never uploaded, or the name is wrong',
         }
-      : {file, status: 'UNKNOWN', where: `remote check failed: ${r.error}`};
+      : {
+          file,
+          status: 'UNKNOWN',
+          where: `remote check failed: ${r.error}${cachedRemoteCopy(key) != null ? ' (a fetched copy with this file name is cached here, possibly of another object)' : ''}`,
+        };
 }
 
 /** EXISTS / MISSING for each file, local or in the remote snapshot store. */

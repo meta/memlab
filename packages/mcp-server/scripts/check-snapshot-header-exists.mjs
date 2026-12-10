@@ -99,6 +99,28 @@ test('file_paths reports EXISTS / MISSING / UNKNOWN per file in one call', async
   assert.equal(asked.length, 3);
 });
 
+test('an empty path, a directory, or a cached copy of the same name is not EXISTS', async () => {
+  const name = `collide-${process.pid}-1.heapsnapshot`;
+  const cache = path.join(
+    os.tmpdir(),
+    `memlab-cache-${os.userInfo().uid}`,
+    'fetch',
+  );
+  fs.mkdirSync(cache, {recursive: true, mode: 0o700});
+  const cached = path.join(cache, `memlab-${name}`);
+  fs.writeFileSync(cached, '{}');
+  try {
+    const {text} = await call({file_paths: ['', dir, name]});
+    const rows = text
+      .split('\n')
+      .filter(l => /^\| .*\| (EXISTS|MISSING|UNKNOWN) /.test(l));
+    assert.equal(rows.length, 3, text);
+    for (const r of rows) assert.match(r, /\| MISSING +\|/, text);
+  } finally {
+    fs.rmSync(cached, {force: true});
+  }
+});
+
 test('without file_path or file_paths the call says what to pass', async () => {
   const {text, isError} = await call({});
   assert.equal(isError, true);
