@@ -259,6 +259,8 @@ A node is dev-only when nothing reaches it from a GC root or a module's top-leve
 
 Ladder tables (`memlab_eval_across` growth, `memlab_collection_diff`, `memlab_collection_trend`, `memlab_sequence_analysis`, `memlab_leak_report`, the `memlab_sweep` growth section) print one Shape per row from a shared helper: `linear`, `step→flat`, `late-step`, `drains-at-settle`, `transient`, `flat` or `unknown`, beside the last-interval Δ and, in `memlab_eval_across`, the rate per cycle of each interval. Only `linear` with a non-zero last-interval Δ that survives the settle rung is a leak candidate: a step that then stays flat also never fell, so "grew at every step" is not printed as a leak signal any more. Two rungs give `unknown`.
 
+The browser's performance-timeline buffers (`PerformanceEventTiming`, `LayoutShift`, `LayoutShiftAttribution`, `LargestContentfulPaint`) hold at most a fixed number of entries per document. A class of these at or under its cap reads `⏱ browser performance buffer under its cap (bounded)` in `memlab_leak_report`, `memlab_sequence_analysis` and the verdict table's artifact column, and is not a leak candidate; past the cap, something else holds the entries and the row is not labelled.
+
 On a minified build, variable names are mangled but record fields are not. A probe that returns -1 ("not found") at every rung, or a positive control whose edge is missing on a minified heap, is reported UNRESOLVED rather than FLAT or FAIL. A `map-size` positive control can declare `value_keys` (property names its values carry) so it is found by shape instead.
 
 ## Getting a Heap Snapshot

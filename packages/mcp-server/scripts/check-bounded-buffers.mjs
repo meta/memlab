@@ -51,3 +51,27 @@ test('past the cap, or not a buffer, is not bounded', () => {
     null,
   );
 });
+
+const {classifyArtifactAt, artifactLabel} = await import(
+  pathToFileURL(path.join(here, '..', 'dist', 'artifact-classes.js')).href
+);
+
+test('a performance-timeline buffer under its cap is a bounded browser buffer', () => {
+  assert.equal(
+    classifyArtifactAt('PerformanceEventTiming', 150),
+    'perf-buffer',
+  );
+  assert.equal(classifyArtifactAt('LayoutShift', 120), 'perf-buffer');
+  assert.equal(
+    classifyArtifactAt('LayoutShiftAttribution', 700),
+    'perf-buffer',
+  );
+  assert.match(artifactLabel('perf-buffer'), /bounded/);
+});
+
+test('past its cap a performance entry class is not called bounded', () => {
+  assert.equal(classifyArtifactAt('PerformanceEventTiming', 900), null);
+  // Still the inspector's retention, by name.
+  assert.equal(classifyArtifactAt('LayoutShift', 900), 'cdp-perf');
+  assert.equal(classifyArtifactAt('Object', 10), null);
+});

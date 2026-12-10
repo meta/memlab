@@ -19,6 +19,7 @@ import {boundEvidence, type BoundEvidence} from '../bound-evidence.js';
 import {
   artifactLabel,
   classifyArtifact,
+  classifyArtifactAt,
   isEngineClass,
 } from '../artifact-classes.js';
 import {devRouteOf, shortestPathAvoidingDevEdges} from '../dev-edges.js';
@@ -495,7 +496,7 @@ function artifactOf(c: Candidate): string | null {
   }
   const {type, name} = splitClassKey(c.key);
   if (isEngineClass(name, type)) return 'engine';
-  const k = classifyArtifact(name);
+  const k = classifyArtifactAt(name, c.driven[c.driven.length - 1] ?? 0);
   return k != null ? artifactLabel(k) : null;
 }
 
@@ -1020,7 +1021,7 @@ function idsRow(o: {
   const {seed, series, settle, annotator} = o;
   const {type, name} = splitClassKey(seed.top);
   const shape = growthShape(series, {cycles: o.cycles, settle});
-  const k = classifyArtifact(name);
+  const k = classifyArtifactAt(name, series[series.length - 1] ?? 0);
   const artifact = k != null ? artifactLabel(k) : null;
   const family = annotator?.match(name) ?? null;
   // Ids from two id spaces, or a series with a gap, say nothing about growth.

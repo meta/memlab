@@ -56,6 +56,7 @@ import {
   artifactLabel,
   artifactNote,
   classifyArtifact,
+  classifyArtifactAt,
   type ArtifactKind,
 } from '../artifact-classes.js';
 import {classifyNumericCapture, SMI_NUMBER_CLASS_KEY} from '../capture-mode.js';
@@ -424,7 +425,7 @@ export async function computeSequenceTrends(
       netCount,
       netSize,
       trend,
-      artifact: classifyArtifact(name),
+      artifact: classifyArtifactAt(name, counts[n - 1]),
     });
   }
   // Real growers first: genuine classes ahead of known artifacts, then

@@ -8,6 +8,8 @@
  * @oncall memory_lab
  */
 
+import {boundedBuffer} from './bounded-buffers.js';
+
 /**
  * Registry of heap classes whose growth is a MEASUREMENT artifact rather than an
  * application leak.
@@ -33,7 +35,8 @@ export type ArtifactKind =
   | 'cdp-network'
   | 'cdp-perf'
   | 'cdp-console'
-  | 'stack-capture';
+  | 'stack-capture'
+  | 'perf-buffer';
 
 /**
  * V8 internal structures emitted while JIT-compiling and warming up code paths.
@@ -121,6 +124,7 @@ const KIND_LABEL: Record<ArtifactKind, string> = {
   'cdp-perf': '🔌 CDP performance-timeline retention (artifact)',
   'cdp-console': '🔌 CDP console retention (artifact)',
   'stack-capture': '🧵 captured Error stacks (often React DEV _debugStack)',
+  'perf-buffer': '⏱ browser performance buffer under its cap (bounded)',
 };
 
 const KIND_NOTE: Record<ArtifactKind, string> = {
@@ -135,6 +139,8 @@ const KIND_NOTE: Record<ArtifactKind, string> = {
     '🔌 The attached inspector is retaining **console messages**. Cross-check with `memlab_dev_artifacts`, which also detects console retention by retainer edge.',
   'stack-capture':
     '🧵 **Captured Error stacks** (`StackFrameInfo` / `ErrorStackData`) are growing. The usual cause is React DEV `_debugStack` owner stacks or dev-build logging that captures a stack per record — both dev-build-only. `memlab_dev_artifacts` reports the `React DEV owner stack` category when that is the source.',
+  'perf-buffer':
+    "⏱ The browser's **performance-timeline buffers** (`PerformanceEventTiming`, `LayoutShift` with its `LayoutShiftAttribution` → `DOMRectReadOnly` sources, `LargestContentfulPaint`) are filling. Each document keeps at most a fixed number of entries (150 event timings, 150 layout shifts), so growth that stops at the cap is the buffer filling, not a leak. A count past the cap means something else holds the entries, and the row is then not labelled.",
 };
 
 export function artifactLabel(kind: ArtifactKind): string {
@@ -330,6 +336,32 @@ export function isEngineClass(name: string, type?: string): boolean {
     FLUSHED_CLASS_NAMES.has(bare) ||
     /^SharedFunctionInfo( \/ |$)/.test(bare)
   );
+}
+
+// Performance-timeline entries the document buffers up to a fixed count.
+const PERF_TIMELINE_BUFFERS = new Set([
+  'PerformanceEventTiming',
+  'LayoutShift',
+  'LayoutShiftAttribution',
+  'LargestContentfulPaint',
+]);
+
+/**
+ * `classifyArtifact` for a population whose instance count is known: a
+ * performance-timeline entry class at or under its buffer cap is
+ * `perf-buffer`; past the cap, something else holds it and only the
+ * name-based class applies.
+ */
+export function classifyArtifactAt(
+  name: string,
+  count: number,
+): ArtifactKind | null {
+  const bare = name.trim();
+  if (PERF_TIMELINE_BUFFERS.has(bare)) {
+    const buf = boundedBuffer(bare);
+    if (buf != null && count <= buf.cap * 1.1) return 'perf-buffer';
+  }
+  return classifyArtifact(name);
 }
 
 export function classifyArtifact(name: string): ArtifactKind | null {
