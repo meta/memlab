@@ -293,6 +293,46 @@ export interface TraceTarget {
   snapshot: string;
 }
 
+/**
+ * `HTMLDocument → InternalNode → [10] → … → <node>` when a native node's
+ * shortest path reaches it from the document only through native nodes and
+ * unnamed (slot) edges: Blink-internal state such as a loader's stream, with
+ * no JS object a fix could change. Null for any path with a JS owner on it.
+ */
+export function documentSlotChain(node: IHeapNode): string | null {
+  if (node.type !== 'native') return null;
+  const hops: string[] = [];
+  const seen = new Set<number>([node.id]);
+  let cur: IHeapNode = node;
+  for (let i = 0; i < 64 && cur.hasPathEdge; i++) {
+    const edge = cur.pathEdge;
+    if (edge == null) return null;
+    const from: IHeapNode = edge.fromNode;
+    if (seen.has(from.id)) return null;
+    seen.add(from.id);
+    const name = String(edge.name_or_index);
+    const slot = /^\d+$/.test(name) || edge.type === 'element';
+    if (!slot && edge.type !== 'internal' && edge.type !== 'hidden') {
+      return null;
+    }
+    const via = slot ? `[${name}]` : `.${name}`;
+    hops.unshift(
+      cur === node
+        ? `${via} ${clampLabel(node.name, 40)}`
+        : `${clampLabel(cur.name, 24)}${via}`,
+    );
+    if (from.type === 'native' && /^HTMLDocument\b/.test(from.name)) {
+      if (hops.length < 2) return null;
+      const shown =
+        hops.length > 4 ? [...hops.slice(0, 2), '…', ...hops.slice(-1)] : hops;
+      return `HTMLDocument → ${shown.join(' → ')}`;
+    }
+    if (from.type !== 'native') return null;
+    cur = from;
+  }
+  return null;
+}
+
 function proseName(row: {name: string; type: string}): string {
   const flat = displayName(row).replace(/\s+/g, ' ').trim();
   return flat.length > PROSE_NAME_MAX
@@ -1526,6 +1566,9 @@ export function registerLeakReport(server: McpServer): void {
         // The column above names that path's retainer; this names production's.
         const productionPaths: string[] = [];
         const MAX_PRODUCTION_PATHS = 10;
+        // Growing native rows the document holds only through its internal
+        // slots: no JS owner, so nothing in the heap names the request.
+        const documentSlotRows: string[] = [];
         const recordRows: Array<Record<string, unknown>> = [];
         const annotator = familyAnnotator(
           familiesFile != null && knownFamilies.length > 0
@@ -1807,6 +1850,17 @@ export function registerLeakReport(server: McpServer): void {
 
           const label = displayName(r);
           const probe = ev.newest[0] ?? ev.example;
+          if (
+            probe != null &&
+            r.type === 'native' &&
+            r.netCount > 0 &&
+            documentSlotRows.length < MAX_PRODUCTION_PATHS
+          ) {
+            const chain = documentSlotChain(probe);
+            if (chain != null) {
+              documentSlotRows.push(`\`${label}\` (@${probe.id}): ${chain}`);
+            }
+          }
           if (
             probe != null &&
             productionPaths.length < MAX_PRODUCTION_PATHS &&
@@ -2180,6 +2234,13 @@ export function registerLeakReport(server: McpServer): void {
             `⚠ **${productionPaths.length} growing class(es) whose shortest path is a DEV path** (React DEV / Fast Refresh / devtools). ` +
               'The retainer column names that path; a production build retains them through the path below instead — fix THAT holder, or replicate on a prod-like build:',
             ...productionPaths.map(s => `- ${s}`),
+          );
+        }
+        if (documentSlotRows.length > 0) {
+          lines.push(
+            '',
+            `⚠ **${documentSlotRows.length} growing native population(s) held only through the document's internal slots** (no JS object on the path): Blink loader or stream state that a request left behind. The heap has no URL for it, so a retainer trace stops here; tie it to requests with a network trace of the round.`,
+            ...documentSlotRows.map(s => `- ${s}`),
           );
         }
 

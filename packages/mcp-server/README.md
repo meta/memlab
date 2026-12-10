@@ -263,6 +263,8 @@ The browser's performance-timeline buffers (`PerformanceEventTiming`, `LayoutShi
 
 In `memlab_leak_report`, a row that grew at every step and survived settle is checked with `memlab_bound_evidence` on its newest instance before it is called a LEAK candidate: when the collection holding it has a cap at or above its size, an LRU shape (a Map beside a linked list) or a per-entry expiry timer, the row reads `📏 bounded by design` with what bounds it, and is a leak only once it grows past that.
 
+A growing native population whose newest instance the document holds only through its internal slots (`HTMLDocument → InternalNode[26] → … → ReadableByteStreamController`, no JS object on the path) is listed under its own note: Blink loader or stream state with no URL in the heap, to be tied to requests with a network trace.
+
 The Shape's per-interval rate is per cycle by default. `memlab_validate_finding` and `memlab_counterevidence` take `axis: "time"` (run.json `elapsed_s` per rung) or `axis: "requests"` (run.json request windows, cumulative; `axis_path` keeps the paths containing it) for a population that grows per event rather than per cycle, such as an adaptive poller that slows down once idle: one record per poll reads `unknown` per cycle and `linear` per request.
 
 The verdict table and the leak gate also read React update queues: an `update` row counts the pending update records `memlab_react_update_queues` names for one component or setter, per rung, so `memlab_validate_finding({population: "update:<label>"})` gates the records a no-op `setState` leaves behind instead of a closure or string class that happens to share the setter's name.

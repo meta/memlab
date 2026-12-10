@@ -96,3 +96,46 @@ test('a class an LRU holds is bounded by design, not a leak candidate', async ()
   assert.match(row('UnboundedEntryFixture'), /LEAK candidate/, text);
   assert.match(text, /1 BOUNDED BY DESIGN/);
 });
+
+const {documentSlotChain} = await import(
+  pathToFileURL(path.join(dist, 'tools/leak-report.js')).href
+);
+
+/** A target-first chain of fake nodes: [[name, type, edge, edgeType], …]. */
+function chainOf(target, hops) {
+  let cur = {id: 1, name: target[0], type: target[1], hasPathEdge: false};
+  const first = cur;
+  hops.forEach(([name, type, edge, edgeType], i) => {
+    const from = {id: i + 2, name, type, hasPathEdge: false};
+    cur.hasPathEdge = true;
+    cur.pathEdge = {fromNode: from, name_or_index: edge, type: edgeType};
+    cur = from;
+  });
+  return first;
+}
+
+test("a native node held only through the document's internal slots is named so", () => {
+  const held = chainOf(
+    ['ReadableByteStreamController', 'native'],
+    [
+      ['InternalNode', 'native', '3', 'element'],
+      ['InternalNode', 'native', '10', 'element'],
+      ['InternalNode', 'native', '7', 'element'],
+      ['HTMLDocument', 'native', '26', 'element'],
+    ],
+  );
+  assert.equal(
+    documentSlotChain(held),
+    'HTMLDocument → InternalNode[26] → InternalNode[7] → InternalNode[10] → [3] ReadableByteStreamController',
+  );
+  // A JS object on the path is an owner a fix can change.
+  const owned = chainOf(
+    ['ReadableByteStreamController', 'native'],
+    [
+      ['Object', 'object', 'stream', 'property'],
+      ['HTMLDocument', 'native', '26', 'element'],
+    ],
+  );
+  assert.equal(documentSlotChain(owned), null);
+  assert.equal(documentSlotChain(chainOf(['Object', 'object'], [])), null);
+});
