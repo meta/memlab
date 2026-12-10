@@ -94,3 +94,38 @@ test('anonymous closures grouped by source module, with growth over the baseline
   const refused = await callTool(registerGrowthCohort, {class_name: ''});
   assert.match(refused, /`class_name: ""` with `node_type`/);
 });
+
+test('two scripts with one file name are two source_module rows', async () => {
+  const made = [];
+  for (const [sub, count] of [
+    ['app', 120],
+    ['vendor', 60],
+  ]) {
+    fs.mkdirSync(path.join(dir, sub));
+    const file = path.join(dir, sub, 'index.mjs');
+    fs.writeFileSync(file, 'export const make = n => () => n;\n');
+    const {make} = await import(pathToFileURL(file).href);
+    for (let i = 0; i < count; i++) made.push(make(i));
+  }
+  globalThis.__cohortTwoScripts = made;
+  const rung = v8.writeHeapSnapshot(path.join(dir, 'two-scripts.heapsnapshot'));
+  delete globalThis.__cohortTwoScripts;
+  await callTool(registerLoadSnapshot, {file_path: rung, quiet: true});
+  const text = await callTool(registerGrowthCohort, {
+    class_name: '',
+    node_type: 'closure',
+    group_by: 'source_module',
+    cohort: 1000,
+    top: 20,
+  });
+  const newest = sub => {
+    const row = text
+      .split('\n')
+      .find(l => l.includes(`/${sub}/index.mjs`) && l.startsWith('|'));
+    assert.ok(row != null, text);
+    return Number(row.split('|')[2].trim().replace(/,/g, ''));
+  };
+  // Each file's own `make` arrow is one more anonymous closure of it.
+  assert.equal(newest('app'), 121);
+  assert.equal(newest('vendor'), 61);
+});

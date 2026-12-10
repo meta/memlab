@@ -145,14 +145,39 @@ export function readSelector(
   };
 }
 
-/** The module a node's code belongs to, else its script, for grouping. */
-function sourceModuleLabel(snapshot: IHeapSnapshot, node: IHeapNode): string {
+/**
+ * The module a node's code belongs to, else its whole script URL after a NUL
+ * (two scripts can share a file name), for grouping.
+ */
+function sourceModuleKey(snapshot: IHeapSnapshot, node: IHeapNode): string {
   const src = sourceOfNode(snapshot, node);
   if (src.module != null) return src.module;
-  if (src.script != null && src.script !== '') {
-    return `script ${clampLabel(src.script.replace(/^.*\//, ''), 60)}`;
-  }
+  if (src.script != null && src.script !== '') return `\u0000${src.script}`;
   return '(no module)';
+}
+
+/**
+ * Row labels for `sourceModuleKey` keys: a script by its file name, or by the
+ * end of its URL when another row's script has the same file name.
+ */
+function sourceModuleLabels(keys: readonly string[]): Map<string, string> {
+  const fileOf = (k: string) => k.slice(1).replace(/^.*\//, '');
+  const files = new Map<string, number>();
+  for (const k of keys) {
+    if (k.startsWith('\u0000')) {
+      files.set(fileOf(k), (files.get(fileOf(k)) ?? 0) + 1);
+    }
+  }
+  return new Map(
+    keys.map(k => {
+      if (!k.startsWith('\u0000')) return [k, k];
+      const url = k.slice(1);
+      if ((files.get(fileOf(k)) ?? 0) < 2) {
+        return [k, `script ${clampLabel(fileOf(k), 60)}`];
+      }
+      return [k, `script ${url.length > 80 ? `…${url.slice(-79)}` : url}`];
+    }),
+  );
 }
 
 function selectNodes(snapshot: IHeapSnapshot, sel: Selector): IHeapNode[] {
@@ -362,7 +387,7 @@ async function moduleTable(opts: {
 }): Promise<string[]> {
   const groups = new Map<string, IHeapNode[]>();
   for (const n of opts.newest) {
-    const k = sourceModuleLabel(opts.snapshot, n);
+    const k = sourceModuleKey(opts.snapshot, n);
     const g = groups.get(k);
     if (g) g.push(n);
     else groups.set(k, [n]);
@@ -377,7 +402,7 @@ async function moduleTable(opts: {
   ): Map<string, number> => {
     const m = new Map<string, number>();
     for (const n of nodes) {
-      const k = sourceModuleLabel(snap, n);
+      const k = sourceModuleKey(snap, n);
       if (wanted.has(k)) m.set(k, (m.get(k) ?? 0) + 1);
     }
     return m;
@@ -400,11 +425,12 @@ async function moduleTable(opts: {
       baselineError = `\`baseline_path\` could not be read (${err instanceof Error ? err.message : String(err)}), so the table has no baseline columns.`;
     }
   }
+  const labels = sourceModuleLabels(ranked.map(([key]) => key));
   const rows = ranked.map(([key, nodes]) => {
     const total = now.get(key) ?? 0;
     const base = baseline?.get(key) ?? 0;
     return [
-      key,
+      labels.get(key) ?? key,
       formatNumber(nodes.length),
       share(nodes.length, opts.newest.length),
       formatNumber(total),
