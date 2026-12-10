@@ -11,7 +11,9 @@
 /**
  * Unit tests for memlab_intern_opportunities (tools/intern-opportunities.ts):
  * the indexes of a list held by a property are one group, while the columns
- * of rows held as arrays stay one group each.
+ * of rows held as arrays stay one group each; a ~2× cross-load group is
+ * called a double buffer only when its copies sit in two datasets, not in
+ * sibling records of one collection, and the verdict names where they sit.
  *
  *   npm run build-pkg && node scripts/check-intern-opportunities.mjs
  *
@@ -76,6 +78,14 @@ const siblings = snapshotWith('siblings', () => {
   return runs;
 });
 
+// Two generations of one dataset held at once: every title is in `stale`
+// and in `fresh`.
+const doubleBuffer = snapshotWith('buffer', () => {
+  const gen = () =>
+    Array.from({length: 1500}, (_, i) => ({title: mk('title', i), n: i}));
+  return {stale: gen(), fresh: gen()};
+});
+
 // Rows as arrays (a query result in rowsAsArray form): each index is a column.
 const columnar = snapshotWith('columnar', () =>
   Array.from({length: 600}, (_, i) => [
@@ -112,4 +122,23 @@ test('the columns of rows held as arrays stay one group each', async () => {
   assert.match(text, /\| \[0\] ▦[^|]*\| \(object elements\)\[\] /, text);
   assert.match(text, /\| \[1\] ▦[^|]*\| \(object elements\)\[\] /, text);
   assert.doesNotMatch(text, /\| \[0\.\.1\] ▦/, text);
+});
+
+test('copies in sibling records of one collection are not a double buffer', async () => {
+  const text = await run(siblings);
+  assert.match(
+    text,
+    /- `\[0\.\.8\]` on `Object\.job_ids\[\]` \(2\.0×\): the copies of a sample value sit in sibling records \(`\["run-\d+"\]` and `\["run-\d+"\]`\) of one collection, global:__internFixture_siblings /,
+    text,
+  );
+  assert.doesNotMatch(text, /retention\/concurrency bug/, text);
+});
+
+test('copies in two datasets are a double buffer, and the verdict says where', async () => {
+  const text = await run(doubleBuffer, {min_savings: 10000});
+  assert.match(
+    text,
+    /^Verdict: ⚠ likely \*\*retention\/concurrency bug\*\* .*: the copies of a sample value sit in two datasets \(`\.(stale|fresh)` and `\.(stale|fresh)`\) under global:__internFixture_buffer /m,
+    text,
+  );
 });

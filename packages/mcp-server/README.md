@@ -308,7 +308,7 @@ The retainer samplers pick instances the same way: `memlab_retainer_summary` `sa
 
 In `compact` mode `memlab_retainer_summary` prints a pattern that shares its start with an earlier one as only the hops where it differs; when that leaves fewer than six hops, it adds a `Tail (last 6 hops)` line, so every pattern names what holds its instances.
 
-`memlab_intern_opportunities` groups strings held as array elements by column for rows held as arrays (`[3]`), and as one group for a list held by a property (`Run.job_ids[]` is one `[0..8]` row, not nine).
+`memlab_intern_opportunities` groups strings held as array elements by column for rows held as arrays (`[3]`), and as one group for a list held by a property (`Run.job_ids[]` is one `[0..8]` row, not nine). For a cross-load group it reads where two copies of the top value sit: under two holders that each retain a large share of the group (two datasets, a double buffer, which the verdict calls a retention bug) or in sibling records of one collection (each record holds its own copy, which the verdict calls structural duplication, to fix where the records are built). The verdict and a "Where the cross-load copies sit" list name the owning root (`global:…`, `module:…`) and how each side hangs off it (`.stale`, `["run-5"]`).
 
 Every byte-size filter (`min_retained_size`, `min_self_size`, `min_bytes`, …) takes bytes or a size such as `"1MB"` or `"500KiB"` (KB = 1000 bytes, KiB = 1024). `memlab_query_objects` also takes ranges: `"1MB-"`, `"10KB-1MB"`, `"-1MB"`.
 

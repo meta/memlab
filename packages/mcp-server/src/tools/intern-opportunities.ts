@@ -9,7 +9,7 @@
  */
 
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
-import type {IHeapEdge, IHeapNode} from '@memlab/core';
+import type {IHeapEdge, IHeapNode, IHeapSnapshot} from '@memlab/core';
 import {z} from 'zod';
 import {
   getSnapshot,
@@ -25,6 +25,8 @@ import {
   toolResult,
 } from '../utils.js';
 import {cachedDevReach} from './dev-artifacts.js';
+import {dominatorMeet, incomingLabel} from '../holder-label.js';
+import {pathLabelWithSource} from '../path-source-label.js';
 import {buildStringIndex} from '../string-index.js';
 import {
   SNAPSHOT_STRING_LIMIT,
@@ -61,6 +63,9 @@ function isOwnStorageReferrer(ref: IHeapEdge): boolean {
     fromName.startsWith('(sliced string)')
   );
 }
+
+/** Cross-load groups whose copy layout is read (two dominator walks each). */
+const LAYOUT_GROUPS = 5;
 
 // The canonical parse-boundary intern fix caps at 128 chars (the skill's
 // recommended cap: interning very long, low-cardinality strings costs a large
@@ -314,10 +319,67 @@ function isFrameworkOwned(
   return headerish >= 2;
 }
 
+/**
+ * Where the copies of one duplicated value sit, read from two of them:
+ * `datasets` when their dominator chains meet above two holders that each
+ * retain a large share of the group (two generations of one dataset, a
+ * double buffer); `records` when they meet above two small holders (the same
+ * value copied into sibling records of one collection, a structural
+ * duplication that a retention fix does not touch).
+ */
+export interface CopyLayout {
+  kind: 'datasets' | 'records';
+  /** The owning root: where the two copies' dominator chains meet. */
+  root: string;
+  /** How each side hangs off it (`.stale`, `["run-5"]`), when named. */
+  sides: [string | null, string | null];
+}
+
+/** A side retaining this share of the group's bytes is a whole dataset. */
+const DATASET_SHARE = 0.25;
+
+export function copyLayout(
+  snapshot: IHeapSnapshot,
+  copyIds: readonly number[],
+  groupBytes: number,
+): CopyLayout | null {
+  const copies: IHeapNode[] = [];
+  for (const id of copyIds) {
+    const n = snapshot.getNodeById(id);
+    if (n != null) copies.push(n);
+    if (copies.length === 2) break;
+  }
+  if (copies.length < 2) return null;
+  const met = dominatorMeet(copies[0], copies[1]);
+  if (met == null) return null;
+  const [a, b] = met.sides;
+  const floor = groupBytes * DATASET_SHARE;
+  const kind =
+    a.retainedSize >= floor && b.retainedSize >= floor ? 'datasets' : 'records';
+  return {
+    kind,
+    root: `${pathLabelWithSource(snapshot, met.meet)} (@${met.meet.id} ${met.meet.name || met.meet.type})`,
+    sides: [incomingLabel(a), incomingLabel(b)],
+  };
+}
+
+function sidesText(l: CopyLayout): string {
+  const named = l.sides.filter((x): x is string => x != null);
+  return named.length === 2 ? ` (\`${named[0]}\` and \`${named[1]}\`)` : '';
+}
+
+/** One clause for a verdict line: where a group's copies sit. */
+export function layoutClause(l: CopyLayout): string {
+  return l.kind === 'datasets'
+    ? `the copies of a sample value sit in two datasets${sidesText(l)} under ${l.root}`
+    : `the copies of a sample value sit in sibling records${sidesText(l)} of one collection, ${l.root}: each record holds its own copy, which is structural duplication, not two generations`;
+}
+
 export function registerInternOpportunities(server: McpServer): void {
   server.tool(
     'memlab_intern_opportunities',
     'Identify string interning opportunities by grouping duplicated strings by the property name and parent object shape that holds them. Shows total savings per (property × shape) combination — the key metric for deciding where to add a string interning pool. Also surfaces ARRAY-ELEMENT / columnar duplication (strings held as elements of a rowsAsArray / string[][] result buffer — a common Nest mysql2/Drizzle shape) as first-class groups keyed by column index and array-owner shape (a list held by a property, such as `Run.job_ids[]`, is one group over all its indexes, shown as `[0..8]`), folded into the within-load headline; these are marked with a filled square and fixed by interning at the array-construction/parse site. The within-load figure is split at the canonical 128-char intern cap into cappable (<=128 chars, what the recommended fix reclaims) vs over-cap (longer strings the cap skips), so the headline matches what a compliant fix actually reclaims. Replaces the manual workflow of: duplicated_strings → retainer_summary → codebase grep. ' +
+      'For each cross-load group it reads where two copies of the top value sit, two datasets (a double buffer) or sibling records of one collection (structural duplication), and names the owning root, so the ~2× retention-bug verdict is given only for the former. ' +
       'Retention-aware: flags groups whose duplicated instances are ALSO held by another structure (e.g. a raw array/matrix) as "co-retained" — interning the property there reclaims ~0, so the savings are reported separately and you must dedupe the shared source instead. ' +
       'The headline "within-load capturable" figure also excludes framework/infra-owned strings (HTTP headers, cookies, auth tokens, Next.js URL/cache context), measurement-harness content (the CDP/devtools bridge injected to drive the session — an injected bundle can be the single largest "opportunity" in a driven snapshot while reclaiming nothing in production), and low-ROI groups (high-cardinality + long strings, where the intern pool costs more than it saves), reporting each in its own bucket; and it flags concatenated-string (rope) buildup, which is accumulation rather than duplication and cannot be interned. ' +
       '⚠ Full-heap scan (builds string-duplication groups) — slow and memory-heavy on very large heaps (millions of nodes); raise min_copies / min_savings to bound it.',
@@ -999,8 +1061,39 @@ export function registerInternOpportunities(server: McpServer): void {
         const crossLoadDupSavings = shown
           .filter(g => g.crossLoad && !g.coRetained)
           .reduce((sum, g) => sum + g.savingsIfInterned, 0);
+        // Where two copies of each cross-load group's top value sit: a ~2×
+        // group whose copies are sibling records of one collection is one
+        // structural duplication, not a stale+fresh double buffer, and must
+        // not be called a retention bug. Two dominator walks per group.
+        const layouts = new Map<InternGroup, CopyLayout>();
+        for (const g of shown
+          .filter(x => x.crossLoad && !x.coRetained)
+          .slice(0, LAYOUT_GROUPS)) {
+          const top = g.topStrings[0];
+          const ids = top != null ? stringMap.get(top.value)?.exampleIds : null;
+          const l = ids != null ? copyLayout(snapshot, ids, g.totalSize) : null;
+          if (l != null) layouts.set(g, l);
+        }
         const twoXCrossLoadSavings = shown
-          .filter(g => g.crossLoad && !g.coRetained && isExactlyTwoX(g))
+          .filter(
+            g =>
+              g.crossLoad &&
+              !g.coRetained &&
+              isExactlyTwoX(g) &&
+              layouts.get(g)?.kind !== 'records',
+          )
+          .reduce((sum, g) => sum + g.savingsIfInterned, 0);
+        const topCrossLoad = shown.find(g => layouts.has(g));
+        const topLayout =
+          topCrossLoad != null ? layouts.get(topCrossLoad) : undefined;
+        const structuralTwoX = shown
+          .filter(
+            g =>
+              g.crossLoad &&
+              !g.coRetained &&
+              isExactlyTwoX(g) &&
+              layouts.get(g)?.kind === 'records',
+          )
           .reduce((sum, g) => sum + g.savingsIfInterned, 0);
         const retentionBugSuspected =
           crossLoadDupSavings > 0 &&
@@ -1024,7 +1117,18 @@ export function registerInternOpportunities(server: McpServer): void {
         // "biggest bucket" claim, so it leads regardless of magnitude.
         let verdict: string;
         if (retentionBugSuspected) {
-          verdict = `Verdict: ⚠ likely **retention/concurrency bug** (NOT interning) — ${formatBytes(twoXCrossLoadSavings)} of cross-load duplication at ~2.0× (copies ÷ unique), i.e. two copies of the same dataset held at once (stale+fresh double-buffer / setInterval). A per-request intern pool will NOT help; fix the double retention at the source.`;
+          const twoXLayout = shown
+            .filter(g => g.crossLoad && !g.coRetained && isExactlyTwoX(g))
+            .map(g => layouts.get(g))
+            .find(l => l?.kind === 'datasets');
+          verdict = `Verdict: ⚠ likely **retention/concurrency bug** (NOT interning) — ${formatBytes(twoXCrossLoadSavings)} of cross-load duplication at ~2.0× (copies ÷ unique), i.e. two copies of the same dataset held at once (stale+fresh double-buffer / setInterval)${twoXLayout != null ? `: ${layoutClause(twoXLayout)}` : ''}. A per-request intern pool will NOT help; fix the double retention at the source.`;
+        } else if (
+          structuralTwoX > 0 &&
+          topLayout?.kind === 'records' &&
+          crossLoadSavings >= withinLoadSavings &&
+          crossLoadSavings >= coRetainedSavings
+        ) {
+          verdict = `Verdict: mostly **cross-load** (${formatBytes(crossLoadSavings)}), ${formatBytes(structuralTwoX)} of it at ~2.0× but NOT a double buffer — ${layoutClause(topLayout)}. Fix it where the records are built: intern the values at construction, or share one list between the records.`;
         } else if (
           coRetainedSavings >= withinLoadSavings &&
           coRetainedSavings >= crossLoadSavings &&
@@ -1041,7 +1145,7 @@ export function registerInternOpportunities(server: McpServer): void {
           crossLoadSavings >= harnessSavings &&
           crossLoadSavings > 0
         ) {
-          verdict = `Verdict: mostly **cross-load** (${formatBytes(crossLoadSavings)}) — a per-request pool won't collapse it; needs a shared/module-scope pool or a retention fix.`;
+          verdict = `Verdict: mostly **cross-load** (${formatBytes(crossLoadSavings)}) — a per-request pool won't collapse it; needs a shared/module-scope pool or a retention fix.${topLayout != null && topCrossLoad != null ? ` Top group \`${groupLabel(topCrossLoad)}\`: ${layoutClause(topLayout)}.` : ''}`;
         } else if (
           withinLoadSavings > 0 &&
           withinLoadSavings >= frameworkSavings &&
@@ -1174,6 +1278,19 @@ export function registerInternOpportunities(server: McpServer): void {
             "▦ = array element (columnar / rowsAsArray — intern at the parse site; `[i..j]` = every index of one list held by a property, one group); ⚠ = co-retained (interning won't reclaim); ⤫ = cross-load (high Dup ×, needs shared pool); ▤ = framework/infra-owned (not app data); 🛠 = dev/automation-retained (inspector console — reclaims nothing in production); 🧪 = measurement-harness content (injected automation/devtools bridge — not app memory); ▽ = low-ROI (high-cardinality + long; usually skip).",
             '',
           );
+        }
+
+        if (layouts.size > 0) {
+          lines.push(
+            "**Where the cross-load copies sit** (two copies of each group's top value):",
+            '',
+          );
+          for (const [g, l] of layouts) {
+            lines.push(
+              `- \`${groupLabel(g)}\` on \`${g.parentShape.length > 50 ? g.parentShape.slice(0, 47) + '…}' : g.parentShape}\` (${fmtDup(g.totalCopies, g.uniqueStrings)}): ${layoutClause(l)}.`,
+            );
+          }
+          lines.push('');
         }
 
         // Triage mode: stop after the headline split + ranked table. Drops the
