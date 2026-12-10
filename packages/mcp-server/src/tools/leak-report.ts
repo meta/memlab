@@ -449,9 +449,10 @@ function proseName(row: {name: string; type: string}): string {
  * the rounds someone remembered — measured, that was none of twenty.
  *
  * Deliberately conservative: only a SIBLING directory, only one whose name
- * contains "idle", and only one that has a run.json. More than one match is
- * refused rather than guessed, since picking the wrong control silently
- * changes every rate in the table.
+ * contains "idle" and that has a run.json, and only once its round has
+ * finished. More than one such directory, finished or not, is refused rather
+ * than guessed, since picking the wrong control silently changes every rate
+ * in the table.
  */
 export function findIdleSibling(runDir: string): string | null {
   const self = path.resolve(runDir.replace(/\/$/, ''));
@@ -475,14 +476,13 @@ export function findIdleSibling(runDir: string): string | null {
       try {
         return (
           fs.statSync(p).isDirectory() &&
-          fs.existsSync(path.join(p, 'run.json')) &&
-          roundFinished(p)
+          fs.existsSync(path.join(p, 'run.json'))
         );
       } catch {
         return false;
       }
     });
-  return hits.length === 1 ? hits[0] : null;
+  return hits.length === 1 && roundFinished(hits[0]) ? hits[0] : null;
 }
 
 /**

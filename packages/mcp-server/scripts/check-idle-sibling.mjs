@@ -73,3 +73,27 @@ test('a failed idle round is not the floor', () => {
     fs.rmSync(other, {recursive: true, force: true});
   }
 });
+
+test('a finished idle round next to one still running is ambiguous', () => {
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-sibling-two-'));
+  try {
+    fs.mkdirSync(path.join(other, 'r2-editor'));
+    for (const [name, done] of [
+      ['r1-editor-idle', true],
+      ['r3-editor-idle', false],
+    ]) {
+      const idle = path.join(other, name);
+      fs.mkdirSync(idle);
+      fs.writeFileSync(path.join(idle, 'run.json'), '{}');
+      if (done) {
+        fs.writeFileSync(
+          path.join(idle, 'round.done'),
+          JSON.stringify({rc: 0, status: 'DONE'}),
+        );
+      }
+    }
+    assert.equal(findIdleSibling(path.join(other, 'r2-editor')), null);
+  } finally {
+    fs.rmSync(other, {recursive: true, force: true});
+  }
+});
