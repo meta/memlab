@@ -80,23 +80,27 @@ function isOwnStorageReferrer(ref: IHeapEdge): boolean {
 const OVER_CAP_POOL_DUP = 8;
 
 function isPoolableOverCap(g: {
-  totalCopies: number;
-  uniqueStrings: number;
+  overCap: {unique: number; copies: number};
 }): boolean {
   return (
-    g.uniqueStrings > 0 && g.totalCopies / g.uniqueStrings >= OVER_CAP_POOL_DUP
+    g.overCap.unique > 0 &&
+    g.overCap.copies / g.overCap.unique >= OVER_CAP_POOL_DUP
   );
 }
 
-/** One line per over-cap group: its copies per value and the fix that fits. */
+/**
+ * One line per over-cap group: its over-cap values' copies per value and the
+ * fix that fits.
+ */
 function overCapHint(g: InternGroup): string {
-  const dup = g.uniqueStrings > 0 ? g.totalCopies / g.uniqueStrings : 0;
-  const avg = g.totalCopies > 0 ? g.totalSize / g.totalCopies : 0;
+  const {unique, copies, size} = g.overCap;
+  const dup = unique > 0 ? copies / unique : 0;
+  const avg = copies > 0 ? size / copies : 0;
   const shape =
     g.parentShape.length > 50
       ? g.parentShape.slice(0, 47) + '…}'
       : g.parentShape;
-  const head = `\`${groupLabel(g)}\` on \`${shape}\`: ${formatNumber(g.uniqueStrings)} value(s) × ~${dup >= 10 ? Math.round(dup) : dup.toFixed(1)} copies each, ~${formatBytes(Math.round(avg))} per copy, ${formatBytes(g.savingsOverCap)} over the cap`;
+  const head = `\`${groupLabel(g)}\` on \`${shape}\`: ${formatNumber(unique)} over-cap value(s) × ~${dup >= 10 ? Math.round(dup) : dup.toFixed(1)} copies each, ~${formatBytes(Math.round(avg))} per copy, ${formatBytes(g.savingsOverCap)} over the cap`;
   return isPoolableOverCap(g)
     ? `${head} — an uncapped intern pool for this one field (no length cap) collapses it.`
     : `${head} — not an intern-pool target: keep one copy and store a reference or a hash of it, or dedupe where the value is produced.`;
@@ -228,6 +232,10 @@ interface InternGroup {
   // `savingsOverCap` is held in longer strings the cap skips (sweep feedback §3).
   savingsCappable: number;
   savingsOverCap: number;
+  // The over-cap (>128-char) values alone: how many, their copies and bytes.
+  // Their copies per value decide the over-cap fix, not the group's, whose
+  // short values can be copied far more often.
+  overCap: {unique: number; copies: number; size: number};
   topStrings: Array<{value: string; count: number; size: number}>;
   // Sampled copies of the top value held through this group (property ×
   // shape); the same value held by other groups is not among them.
@@ -953,8 +961,14 @@ export function registerInternOpportunities(server: McpServer): void {
             size: number;
           }> = [];
           let pair: {size: number; copyIds: number[]} | null = null;
+          const overCap = {unique: 0, copies: 0, size: 0};
 
           for (const [value, strStats] of g.strings) {
+            if (value.length > CANONICAL_CAP_CHARS) {
+              overCap.unique++;
+              overCap.copies += strStats.count;
+              overCap.size += strStats.size;
+            }
             if (
               strStats.count === 2 &&
               strStats.copyIds.length === 2 &&
@@ -1020,6 +1034,7 @@ export function registerInternOpportunities(server: McpServer): void {
             savingsIfInterned,
             savingsCappable,
             savingsOverCap,
+            overCap,
             topStrings: topStrings.slice(0, 3),
             topCopyIds:
               topStrings.length > 0

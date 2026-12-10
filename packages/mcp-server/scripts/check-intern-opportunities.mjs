@@ -178,6 +178,19 @@ const overCap = snapshotWith('overcap', () => {
   return {traces, manifests};
 });
 
+// One short value copied 300 times beside five 5,000-char values copied
+// twice each, in one field.
+const overCapMixed = snapshotWith('overcap-mixed', () => {
+  const notes = [];
+  for (let i = 0; i < 300; i++) notes.push({note: mk('ok', 0)});
+  for (let c = 0; c < 2; c++) {
+    for (let i = 0; i < 5; i++) {
+      notes.push({note: [mk('blob', i), 'z'.repeat(5000)].join('')});
+    }
+  }
+  return notes;
+});
+
 // The same values in kept records, allocated first, and in a working set
 // held only by a suspended async function: two groups, one top value.
 const inFlightSharedValue = snapshotWith('inflight-shared', () => {
@@ -285,12 +298,12 @@ test('over-cap duplication is split by copies per value, with a fix per group', 
   );
   assert.match(
     text,
-    /^- `\.trace` on `\{[^`]*trace[^`]*\}`: 20 value\(s\) × ~26 copies each, ~[\d.]+ B per copy, [\d.]+ KB over the cap — an uncapped intern pool for this one field/m,
+    /^- `\.trace` on `\{[^`]*trace[^`]*\}`: 20 over-cap value\(s\) × ~26 copies each, ~[\d.]+ B per copy, [\d.]+ KB over the cap — an uncapped intern pool for this one field/m,
     text,
   );
   assert.match(
     text,
-    /^- `\.manifest` on `\{[^`]*manifest[^`]*\}`: 5 value\(s\) × ~4\.0 copies each, ~[\d.]+ KB per copy, [\d.]+ KB over the cap — not an intern-pool target: keep one copy and store a reference or a hash/m,
+    /^- `\.manifest` on `\{[^`]*manifest[^`]*\}`: 5 over-cap value\(s\) × ~4\.0 copies each, ~[\d.]+ KB per copy, [\d.]+ KB over the cap — not an intern-pool target: keep one copy and store a reference or a hash/m,
     text,
   );
 });
@@ -380,6 +393,15 @@ test('a top value repeated within each generation still reads as two datasets', 
   assert.match(
     text,
     /^Verdict: ⚠ likely \*\*retention\/concurrency bug\*\*/m,
+    text,
+  );
+});
+
+test("an over-cap group's fix reads its long values' own copies per value", async () => {
+  const text = await run(overCapMixed, {min_copies: 10});
+  assert.match(
+    text,
+    /^- `\.note` on `\{[^`]*note[^`]*\}`: 5 over-cap value\(s\) × ~2\.0 copies each, ~[\d.]+ KB per copy, [\d.]+ KB over the cap — not an intern-pool target/m,
     text,
   );
 });
