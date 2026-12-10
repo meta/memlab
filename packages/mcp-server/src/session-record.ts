@@ -265,24 +265,43 @@ export function recordEdge(name: string | number): string {
 }
 
 /**
- * A dotted key path fit for a record (`kept`, `store.byId`). Its head stays
- * when `recordEdge` keeps it and the rest is one more key; a head that is
- * data hashes the whole path, so no piece of a dotted URL or id survives.
+ * A module name kept in a record: a code identifier, or one with a numeric
+ * id after a colon.
  */
-function recordKeyPath(keys: string): string {
+const MODULE_NAME = /^([A-Za-z_$][\w$]{0,63})(:\d{1,9})?$/;
+
+const isKeptKey = (head: string): boolean => recordEdge(head) === head;
+const isKeptModuleName = (head: string): boolean => {
+  const m = MODULE_NAME.exec(head);
+  return m != null && !DATA_SHAPED.test(m[1]);
+};
+
+/**
+ * A dotted path fit for a record (`kept`, `store.byId`): its head, when
+ * `keepHead` keeps it, and the rest as one key through `recordEdge`. A head
+ * that is data, or a rest with a `.`, `/` or `:` of its own (the rest of a
+ * dotted host, URL or id), hashes the whole path, so no piece of it survives.
+ */
+function recordKeyPath(
+  keys: string,
+  keepHead: (head: string) => boolean,
+): string {
   const dot = keys.indexOf('.');
   const head = dot < 0 ? keys : keys.slice(0, dot);
-  if (recordEdge(head) !== head) return recordEdge(keys);
-  return dot < 0 ? head : `${head}.${recordEdge(keys.slice(dot + 1))}`;
+  const tail = dot < 0 ? null : keys.slice(dot + 1);
+  if (!keepHead(head) || (tail != null && /[./:]/.test(tail))) {
+    return `(key ${shortHash(keys)})`;
+  }
+  return tail == null ? head : `${head}.${recordEdge(tail)}`;
 }
 
 /**
  * A shortest-path owner label (`module:<Name>.<export>`, `global:<key>`,
  * `harness:<key>`, `script:<file>:<line>:<col>`, `dom`, `root`) fit for a
  * record. A global's key and a module's export can be a dictionary key (an
- * id, a URL), so they go through `recordEdge`; a module's name is code and
- * stays unless it holds a URL; a script's file is hashed and its position
- * kept. Anything else is hashed whole.
+ * id, a URL), so they go through `recordEdge`; a module's name stays when it
+ * is a code identifier (`Name`, `ns:1234`); a script's file is hashed and its
+ * position kept. Anything else is hashed whole.
  */
 export function recordOwnerLabel(label: string): string {
   if (label === 'root' || label === 'dom') return label;
@@ -293,18 +312,15 @@ export function recordOwnerLabel(label: string): string {
       : `(file ${shortHash(script[1])})`;
     return `script:${file}${script[2]}`;
   }
-  const module = /^module:([^.]*)(?:\.(.*))?$/s.exec(label);
+  const module = /^module:(.*)$/s.exec(label);
   if (module != null) {
-    const name = recordLabel(module[1], 'object');
-    return module[2] == null
-      ? `module:${name}`
-      : `module:${name}.${recordEdge(module[2])}`;
+    return `module:${recordKeyPath(module[1], isKeptModuleName)}`;
   }
   const keyed = /^(global|harness):(.*)$/s.exec(label);
   if (keyed != null) {
     return keyed[2].startsWith('module:')
       ? `${keyed[1]}:${recordOwnerLabel(keyed[2])}`
-      : `${keyed[1]}:${recordKeyPath(keyed[2])}`;
+      : `${keyed[1]}:${recordKeyPath(keyed[2], isKeptKey)}`;
   }
   return `(owner ${shortHash(label)})`;
 }

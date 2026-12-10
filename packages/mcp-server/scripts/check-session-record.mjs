@@ -946,6 +946,8 @@ test('recordOwnerLabel keeps code names and hashes keys, URLs and script files',
     'script:script 42:10:5',
   );
   const secrets = [
+    'intern',
+    'corp-host',
     '15551234567',
     '100004561237890',
     'web.example.com',
@@ -964,6 +966,9 @@ test('recordOwnerLabel keeps code names and hashes keys, URLs and script files',
     'script:chat-token.js:12:3',
     'script:a9f3c2e17b4d8e0f.js:1:1',
     'something else 15551234567',
+    'module:intern.corp-host.net/bundle.js',
+    'module:100004561237890.default',
+    'global:web.example.com',
   ]) {
     const out = recordOwnerLabel(label);
     assert.equal(recordOwnerLabel(label), out);
@@ -974,6 +979,15 @@ test('recordOwnerLabel keeps code names and hashes keys, URLs and script files',
   assert.equal(
     recordOwnerLabel('global:store.15551234567'),
     `global:store.${recordEdge('15551234567')}`,
+  );
+  // The rest of a dotted host or URL takes its head with it.
+  assert.match(
+    recordOwnerLabel('module:intern.corp-host.net/bundle.js'),
+    /^module:\(key [0-9a-f]{12}\)$/,
+  );
+  assert.match(
+    recordOwnerLabel('module:100004561237890.default'),
+    /^module:\(key [0-9a-f]{12}\)$/,
   );
   assert.match(
     recordOwnerLabel('script:chat-token.js:12:3'),
