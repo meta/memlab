@@ -625,10 +625,13 @@ Output: status, file path, node/edge counts, total size, handle, quick diagnosis
 
 Reads a snapshot's header without loading it: node and edge counts, capture time and file size. There is no dominator pass, so it can't wedge or OOM the server. It reports whether the capture fits under the current load ceiling. If it doesn't fit, it estimates the largest capture of the same app that would.
 
+`file_paths` checks a list of snapshots for existence in one call and downloads nothing: each local path, remote URL or bare snapshot filename is reported EXISTS, MISSING (never uploaded, or a wrong name) or UNKNOWN (the remote snapshot store could not be asked), with where it was found.
+
 ```
-Input:  { file_path }
+Input:  { file_path } | { file_paths: [...] }
 Output: file size, node/edge counts, capture date, current ceiling,
-        loadable ✓ / over-ceiling ✗ verdict with a max-loadable-MB hint
+        loadable ✓ / over-ceiling ✗ verdict with a max-loadable-MB hint;
+        with file_paths, one EXISTS / MISSING / UNKNOWN row per file
 ```
 
 ### `memlab_snapshots`

@@ -16,7 +16,7 @@ import path from 'path';
 import v8 from 'v8';
 import zlib from 'zlib';
 import crypto from 'crypto';
-import {execFileSync} from 'child_process';
+import {execFile, execFileSync} from 'child_process';
 import {isCheckpointRef, resolveCheckpointRef} from '../checkpoints.js';
 import {
   SNAPSHOT_STRING_LIMIT,
@@ -92,6 +92,7 @@ import {missingSnapshotMessage} from '../rung-select.js';
 
 // The bucket the Nest auto-capture + the Manifold links in diffs use, so a
 // bare snapshot filename resolves predictably (Feedback §7).
+export const REMOTE_SNAPSHOT_SCHEME = 'manifold://'; // genericity-ok: the existing remote snapshot source
 export const DEFAULT_MANIFOLD_BUCKET = 'nest_server_nodejs_heap_snapshots';
 
 // Size caps for the OOM guard. Server heap snapshots (Nest auto-capture, the
@@ -742,6 +743,78 @@ function gzSpellingOf(asLocal: string): string | null {
   return SNAPSHOT_SUFFIX.test(plain) && fs.existsSync(asLocal) ? plain : null;
 }
 
+/**
+ * The remote snapshot store key a remote URL or a bare snapshot filename
+ * names (`bucket/key`), or null for anything else.
+ */
+export function remoteKeyOf(filePath: string): string | null {
+  let key: string | null = null;
+  if (filePath.startsWith(REMOTE_SNAPSHOT_SCHEME)) {
+    key = filePath.slice(REMOTE_SNAPSHOT_SCHEME.length);
+  } else if (!filePath.includes('/') && SNAPSHOT_SUFFIX.test(filePath)) {
+    // Bare snapshot filename → resolve against the default bucket's flat/ tree.
+    key = `${DEFAULT_MANIFOLD_BUCKET}/flat/${filePath}`;
+  }
+  if (!key) return null;
+  // A key must be bucket/key; if only a key was given, prefix the bucket.
+  return key.includes('/') ? key : `${DEFAULT_MANIFOLD_BUCKET}/${key}`;
+}
+
+/** Where a fetch of `key` from the remote snapshot store is kept. */
+function fetchedCopyPath(key: string): string {
+  return path.join(
+    fetchCacheDir(),
+    `memlab-${path.basename(key).replace(/[^A-Za-z0-9._-]/g, '_')}`,
+  );
+}
+
+/** A fetched copy of `key` already on this host, or null. */
+export function cachedRemoteCopy(key: string): string | null {
+  const dest = fetchedCopyPath(key);
+  try {
+    return fs.statSync(dest).size > 0 ? dest : null;
+  } catch {
+    return null;
+  }
+}
+
+export type RemoteExists =
+  {state: 'exists'} | {state: 'missing'} | {state: 'unknown'; error: string};
+
+type RemoteExistsChecker = (key: string) => Promise<RemoteExists>;
+
+/** Ask the remote snapshot store whether `key` exists, without fetching it. */
+const storeExists: RemoteExistsChecker = key =>
+  new Promise(resolve => {
+    execFile(
+      'manifold', // genericity-ok: existing manifold:// snapshot source, moved
+      ['exists', key],
+      {encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024},
+      (err, stdout, stderr) => {
+        const out = `${String(stdout ?? '')}\n${String(stderr ?? '')}`;
+        if (/DOES NOT EXIST/.test(out)) return resolve({state: 'missing'});
+        if (err == null) return resolve({state: 'exists'});
+        const line =
+          String(stderr ?? err.message)
+            .split('\n')
+            .filter(l => l.trim() !== '')
+            .pop() ?? err.message;
+        resolve({state: 'unknown', error: line.slice(0, 160)});
+      },
+    );
+  });
+
+let remoteExists: RemoteExistsChecker = storeExists;
+
+/** Replace the remote existence check (tests); null restores it. */
+export function setRemoteExistsChecker(fn: RemoteExistsChecker | null): void {
+  remoteExists = fn ?? storeExists;
+}
+
+export function checkRemoteSnapshot(key: string): Promise<RemoteExists> {
+  return remoteExists(key);
+}
+
 /** Where an async load finds the reporter of the job it runs in. */
 const LOAD_JOB = Symbol('memlab_load_snapshot job');
 
@@ -890,30 +963,15 @@ export function resolveSnapshotPath(filePath: string): {
     return {localPath: dest, fetchedFrom: null, sidecarBase: asLocal};
   }
 
-  let manifoldKey: string | null = null;
-  if (filePath.startsWith('manifold://')) {
-    manifoldKey = filePath.slice('manifold://'.length);
-  } else if (!filePath.includes('/') && SNAPSHOT_SUFFIX.test(filePath)) {
-    // Bare snapshot filename → resolve against the default bucket's flat/ tree.
-    manifoldKey = `${DEFAULT_MANIFOLD_BUCKET}/flat/${filePath}`;
-  }
-
+  const manifoldKey = remoteKeyOf(filePath); // genericity-ok: existing manifold:// snapshot source, moved
   if (!manifoldKey) {
     // Nothing we can fetch; let the caller report "file not found".
     return {localPath: asLocal, fetchedFrom: null, sidecarBase: asLocal};
   }
 
-  // A Manifold key must be bucket/key; if only a key was given, prefix bucket.
-  if (!manifoldKey.includes('/')) {
-    manifoldKey = `${DEFAULT_MANIFOLD_BUCKET}/${manifoldKey}`;
-  }
-
   // The FETCH directory: same owner-only root, different retention, because
   // re-downloading is expensive where re-decompressing is not.
-  const dest = path.join(
-    fetchCacheDir(),
-    `memlab-${path.basename(manifoldKey).replace(/[^A-Za-z0-9._-]/g, '_')}`,
-  );
+  const dest = fetchedCopyPath(manifoldKey); // genericity-ok: existing manifold:// snapshot source, moved
 
   // Reuse an already-downloaded copy. The temp name is derived from the unique
   // Manifold key, so a non-empty file here IS this object. This makes a RETRY

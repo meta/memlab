@@ -19,8 +19,18 @@ import {
   estimateMaxLoadableMB,
   extractCaptureTime,
   DEFAULT_MANIFOLD_BUCKET,
+  cachedRemoteCopy,
+  checkRemoteSnapshot,
+  remoteKeyOf,
+  REMOTE_SNAPSHOT_SCHEME,
 } from './load-snapshot.js';
-import {formatBytes, formatNumber, errorResult, textResult} from '../utils.js';
+import {
+  formatBytes,
+  formatNumber,
+  errorResult,
+  markdownTable,
+  textResult,
+} from '../utils.js';
 import {missingSnapshotMessage} from '../rung-select.js';
 
 /**
@@ -39,19 +49,114 @@ import {missingSnapshotMessage} from '../rung-select.js';
  * exact counts + this-app density + the estimated max-loadable file size, then
  * pick the right capture in one step.
  */
+/** Remote existence checks run at once. */
+const EXISTS_CONCURRENCY = 8;
+
+interface ExistsRow {
+  file: string;
+  status: 'EXISTS' | 'MISSING' | 'UNKNOWN';
+  where: string;
+}
+
+async function existsRow(file: string): Promise<ExistsRow> {
+  const local = path.resolve(file);
+  if (!file.startsWith(REMOTE_SNAPSHOT_SCHEME) && file.includes('/')) {
+    return fs.existsSync(local) || fs.existsSync(`${local}.gz`)
+      ? {file, status: 'EXISTS', where: `local: ${local}`}
+      : {file, status: 'MISSING', where: 'local path not found'};
+  }
+  const key = remoteKeyOf(file);
+  if (key == null) {
+    return fs.existsSync(local)
+      ? {file, status: 'EXISTS', where: `local: ${local}`}
+      : {
+          file,
+          status: 'MISSING',
+          where: 'not a local file, and not a snapshot filename to look up',
+        };
+  }
+  if (cachedRemoteCopy(key) != null) {
+    return {
+      file,
+      status: 'EXISTS',
+      where: 'remote snapshot store (a fetched copy is cached here)',
+    };
+  }
+  const r = await checkRemoteSnapshot(key);
+  return r.state === 'exists'
+    ? {file, status: 'EXISTS', where: 'remote snapshot store'}
+    : r.state === 'missing'
+      ? {
+          file,
+          status: 'MISSING',
+          where: 'remote snapshot store: never uploaded, or the name is wrong',
+        }
+      : {file, status: 'UNKNOWN', where: `remote check failed: ${r.error}`};
+}
+
+/** EXISTS / MISSING for each file, local or in the remote snapshot store. */
+export async function snapshotExistence(files: string[]): Promise<string> {
+  const rows: ExistsRow[] = new Array(files.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < files.length) {
+      const i = next++;
+      rows[i] = await existsRow(files[i]);
+    }
+  };
+  await Promise.all(
+    Array.from({length: Math.min(EXISTS_CONCURRENCY, files.length)}, worker),
+  );
+  const count = (st: ExistsRow['status']) =>
+    rows.filter(r => r.status === st).length;
+  return [
+    `Snapshot existence (${formatNumber(files.length)} file(s)): ${formatNumber(count('EXISTS'))} exist, ${formatNumber(count('MISSING'))} missing${count('UNKNOWN') > 0 ? `, ${formatNumber(count('UNKNOWN'))} unknown` : ''}. Nothing was downloaded.`,
+    '',
+    markdownTable(
+      ['File', 'Status', 'Where'],
+      rows.map(r => [r.file, r.status, r.where]),
+    ),
+    '',
+    '_Peek one with `memlab_snapshot_header({file_path: "<file>"})`, which fetches it and reports whether it fits the load ceiling._',
+  ].join('\n');
+}
+
 export function registerSnapshotHeader(server: McpServer): void {
   server.tool(
     'memlab_snapshot_header',
-    "Peek a .heapsnapshot's header (node/edge counts, capture time, file size) WITHOUT loading it — no dominator pass, so it can never wedge or OOM the server the way a full memlab_load_snapshot can. Reports whether the capture fits under the current auto-scaled load ceiling, this app's node/edge density, and — when it doesn't fit — the estimated largest same-app capture that WOULD fit, so you can select a loadable snapshot in one step instead of attempting an oversized load. Accepts a local absolute path, a manifold:// URL, or a bare snapshot filename (resolved against the nest_server_nodejs_heap_snapshots bucket and fetched automatically; the download is reused by a subsequent memlab_load_snapshot). Use this to triage which capture in a size band to load before committing to the expensive load.",
+    "Peek a .heapsnapshot's header (node/edge counts, capture time, file size) WITHOUT loading it — no dominator pass, so it can never wedge or OOM the server the way a full memlab_load_snapshot can. Reports whether the capture fits under the current auto-scaled load ceiling, this app's node/edge density, and — when it doesn't fit — the estimated largest same-app capture that WOULD fit, so you can select a loadable snapshot in one step instead of attempting an oversized load. Accepts a local absolute path, a manifold:// URL, or a bare snapshot filename (resolved against the nest_server_nodejs_heap_snapshots bucket and fetched automatically; the download is reused by a subsequent memlab_load_snapshot). Use this to triage which capture in a size band to load before committing to the expensive load. `file_paths` instead checks a list of files for existence (local, or in the remote snapshot store) in one call, downloading nothing.", // genericity-ok: documents the existing manifold:// input
     {
       file_path: z
         .string()
+        .optional()
         .describe(
           'A local absolute path to a .heapsnapshot file, a manifold:// URL (manifold://bucket/key), or a bare snapshot filename to fetch from the nest_server_nodejs_heap_snapshots bucket.',
         ),
+      file_paths: z
+        .array(z.string())
+        .min(1)
+        .max(200)
+        .optional()
+        .describe(
+          'Check several snapshots for EXISTENCE in one call, without downloading or peeking any: local paths, remote URLs or bare snapshot filenames, each reported EXISTS / MISSING (UNKNOWN when the remote snapshot store could not be asked). Use it before loading from a list of candidates, since many listed captures were never uploaded.',
+        ),
     },
-    async ({file_path}) => {
+    async ({file_path, file_paths}) => {
       try {
+        if (file_paths != null) {
+          const all = [
+            ...(file_path != null ? [file_path] : []),
+            ...file_paths,
+          ];
+          return textResult(await snapshotExistence([...new Set(all)]));
+        }
+        if (file_path == null || file_path === '') {
+          return errorResult(
+            new Error(
+              'Pass `file_path` to peek one snapshot, or `file_paths` to check several for existence.',
+            ),
+          );
+        }
         let resolved: string;
         let fetchedFrom: string | null = null;
         try {
