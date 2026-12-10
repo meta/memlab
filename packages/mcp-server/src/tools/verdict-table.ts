@@ -921,7 +921,9 @@ export function alternateAxis(
     if (exact >= 0) return exact;
     const base = path.basename(p).replace(/\.gz$/, '');
     return rungs.findIndex(
-      r => typeof r.path === 'string' && path.basename(r.path) === base,
+      r =>
+        typeof r.path === 'string' &&
+        path.basename(r.path).replace(/\.gz$/, '') === base,
     );
   };
   const at = driven.map(indexOf);
@@ -978,6 +980,12 @@ export function alternateAxis(
   for (let i = 0; i <= last; i++) {
     sum += windowCount(rungs[i]);
     cumulative.push(sum);
+  }
+  // A path no window lists is a flat axis: every interval zero wide.
+  if (axisPath != null && axisPath !== '' && sum === 0) {
+    throw new Error(
+      `\`axis_path: "${axisPath}"\` matches no request path in the windows of ${file}; check the path against its \`requests.top\` rows.`,
+    );
   }
   return {
     axis: at.map(i => cumulative[i]),

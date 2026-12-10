@@ -104,6 +104,31 @@ test('the requests axis is cumulative and can keep one path', () => {
   );
 });
 
+test('an axis_path that matches no request is refused, not a flat axis', () => {
+  assert.throws(
+    () => alternateAxis(dir, files.slice(0, 5), 'requests', '/api/pol1'),
+    /`axis_path: "\/api\/pol1"` matches no request path/,
+  );
+  // A moved round whose run.json and rung list both name the archives.
+  const moved = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-axis-moved-'));
+  try {
+    const rungs = JSON.parse(
+      fs.readFileSync(path.join(dir, 'run.json'), 'utf8'),
+    ).rungs.map(r => ({...r, path: `/orig/${path.basename(r.path)}.gz`}));
+    fs.writeFileSync(path.join(moved, 'run.json'), JSON.stringify({rungs}));
+    assert.deepEqual(
+      alternateAxis(
+        moved,
+        files.slice(0, 5).map(f => path.join(moved, `${path.basename(f)}.gz`)),
+        'time',
+      ).axis,
+      [0, 60, 120, 180, 240],
+    );
+  } finally {
+    fs.rmSync(moved, {recursive: true, force: true});
+  }
+});
+
 test('an adaptive poller is linear per request, not per cycle', async () => {
   const run = handlerOf(registerValidateFinding);
   const shapeRow = text =>
