@@ -43,6 +43,7 @@ import {
 import {missingRungsNote, resolveLadderInputs} from '../run-manifest.js';
 import {
   armScanBudgetFor,
+  noteRungCached,
   resolveRungs,
   scaledTimeoutMs,
   withSnapshotAt,
@@ -870,10 +871,13 @@ async function rungCensus(
   if (hit != null) {
     censusCache.delete(key as string);
     censusCache.set(key as string, hit);
+    // Read without a parse: the call's `rungs: k cached` counts it.
+    noteRungCached(localPath);
     return copyCensus(hit);
   }
   const saved = readCensusFile(localPath);
   if (saved != null) {
+    noteRungCached(localPath);
     if (key != null) {
       censusCache.set(key, saved);
       while (censusCache.size > censusCacheMax) {

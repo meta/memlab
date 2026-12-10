@@ -155,3 +155,19 @@ test('a census is not stamped with a rung that changed during its scan', async (
   );
   fs.rmSync(target, {recursive: true, force: true});
 });
+
+test('a census read from its file counts as a cached rung, not a parse', async () => {
+  const {computeVerdictTable} = await load('tools/verdict-table.js');
+  const {runWithRungStats} = await load('snapshot-borrow.js');
+  const run = () =>
+    runWithRungStats(() =>
+      computeVerdictTable({run_dir: dir, top: 10, include_settle: true}),
+    );
+  // The first call rescans the rung a test above rewrote; the second reads
+  // every census and parses none.
+  const first = (await run()).stats;
+  assert.equal(first.parsed + first.cached, files.length);
+  const {stats} = await run();
+  assert.equal(stats.parsed, 0);
+  assert.equal(stats.cached, files.length);
+});

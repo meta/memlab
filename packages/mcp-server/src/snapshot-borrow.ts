@@ -183,10 +183,20 @@ const reparsesOf = new WeakMap<RungCallStats, RungReparses>();
  */
 const countedRungs = new WeakMap<RungCallStats, Set<string>>();
 
-/** Count a rung read from memory by a path outside `withSnapshotAt`. */
-export function noteRungCached(): void {
+/**
+ * Count a rung read from memory by a path outside `withSnapshotAt`. With
+ * `localPath`, a rung the call already counted is not counted again.
+ */
+export function noteRungCached(localPath?: string): void {
   const stats = rungStatsStore.getStore();
-  if (stats != null) stats.cached++;
+  if (stats == null) return;
+  if (localPath != null) {
+    const counted = countedRungs.get(stats) ?? new Set<string>();
+    countedRungs.set(stats, counted);
+    if (counted.has(localPath)) return;
+    counted.add(localPath);
+  }
+  stats.cached++;
 }
 
 /**
