@@ -97,6 +97,48 @@ test('a class an LRU holds is bounded by design, not a leak candidate', async ()
   assert.match(text, /1 BOUNDED BY DESIGN/);
 });
 
+test('a settle rung on a new document is not comparable, in the table and the settle line', async () => {
+  const round = fs.mkdtempSync(path.join(os.tmpdir(), 'leak-report-newdoc-'));
+  const run = JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8'));
+  run.settle_rung.new_document = {
+    time_origin_last_rung: 1765400000000.5,
+    time_origin_settle: 1765400099999,
+  };
+  fs.writeFileSync(path.join(round, 'run.json'), JSON.stringify(run));
+  let schema;
+  let handler;
+  registerLeakReport({
+    tool: (_name, _description, shape, cb) => {
+      schema = z.object(shape);
+      handler = cb;
+    },
+  });
+  try {
+    const result = await handler(
+      schema.parse({
+        run_dir: round,
+        auto_baseline: false,
+        compact: false,
+        limit: 100,
+      }),
+      {},
+    );
+    const text = result.content.map(c => c.text ?? '').join('\n');
+    const row = text
+      .split('\n')
+      .find(l => l.startsWith('| UnboundedEntryFixture'));
+    assert.match(row ?? '', /\| not comparable +\|/, text);
+    assert.match(row ?? '', /UNSETTLED, the settle rung is a new document/);
+    assert.match(
+      text,
+      /^\*\*Settle: not comparable\*\* — the settle rung is a new document .*; reclaim not measured\./m,
+    );
+    assert.doesNotMatch(text, /HELD \/ \d+ DRAINED|LEAK candidate/);
+  } finally {
+    fs.rmSync(round, {recursive: true, force: true});
+  }
+});
+
 const {documentSlotChain, documentSlotNote} = await import(
   pathToFileURL(path.join(dist, 'tools/leak-report.js')).href
 );

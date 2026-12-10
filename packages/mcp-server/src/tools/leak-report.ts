@@ -43,6 +43,7 @@ import {
   resolveLadderInputs,
   describeSegmentSelection,
   segmentEachArg,
+  settleNewDocumentNote,
   settleRungForSegment,
   retentionWindowCaveat,
 } from '../run-manifest.js';
@@ -1482,9 +1483,17 @@ export function registerLeakReport(server: McpServer): void {
             ? namedSettlePath
             : null;
         const settleMissing = namedSettlePath != null && settlePath == null;
+        // A settle rung taken on a new document is another heap: nothing
+        // about reclaim can be read from it, so it is not loaded.
+        const settleNewDoc =
+          settlePath != null &&
+          inputs.manifest?.settleNewDocument != null &&
+          namedSettlePath === inputs.manifest.settleRungPath
+            ? inputs.manifest.settleNewDocument
+            : null;
         let settledCounts: Map<string, number> | null = null;
         let settleError: string | null = null;
-        if (settlePath != null) {
+        if (settlePath != null && settleNewDoc == null) {
           try {
             // Through `resolveRungs`, not straight to `withSnapshotAt`: a
             // settle rung compressed by `memlab_prune_run` only resolves via
@@ -1624,7 +1633,7 @@ export function registerLeakReport(server: McpServer): void {
         // column onto every row of every report, which is the all-`—`
         // column this condition exists to avoid.
         const showDevModule = [...evidence.values()].some(isDevModuleOnly);
-        const showSettled = settledCounts != null;
+        const showSettled = settledCounts != null || settleNewDoc != null;
         const showIdleFloor = idleRate != null && perCycle;
         /** This class's per-cycle rate minus the idle control's. */
         const excessOverIdle = (r: SequenceRow): number | null => {
@@ -1940,11 +1949,13 @@ export function registerLeakReport(server: McpServer): void {
             // separate a leak from backlog was never read. The round-level
             // UNSETTLED banner below is not enough: nobody quotes the banner.
             verdict =
-              settleError != null || settleMissing
-                ? '↑ every step — UNSETTLED, the settle rung could not be read'
-                : settledCounts == null
-                  ? `↑ every step${postStepNote(r.counts, ladderAxis)} — UNSETTLED, no settle rung was read`
-                  : `↑ every step${postStepNote(r.counts, ladderAxis)} AND survived settle — LEAK candidate`;
+              settleNewDoc != null
+                ? '↑ every step — UNSETTLED, the settle rung is a new document (not comparable)'
+                : settleError != null || settleMissing
+                  ? '↑ every step — UNSETTLED, the settle rung could not be read'
+                  : settledCounts == null
+                    ? `↑ every step${postStepNote(r.counts, ladderAxis)} — UNSETTLED, no settle rung was read`
+                    : `↑ every step${postStepNote(r.counts, ladderAxis)} AND survived settle — LEAK candidate`;
             kind = settledCounts == null ? 'unsettled' : 'leak_candidate';
             if (settledCounts != null) {
               leakCandidates++;
@@ -2074,7 +2085,7 @@ export function registerLeakReport(server: McpServer): void {
                   })`,
                 ]
               : showSettled
-                ? ['—']
+                ? [settleNewDoc != null ? 'not comparable' : '—']
                 : []),
             ...(showDevModule
               ? [
@@ -2133,7 +2144,7 @@ export function registerLeakReport(server: McpServer): void {
           rungs: steps.length,
           cycles: perCycle ? cycles : null,
           min_growth_count,
-          settle: showSettled,
+          settle: settledCounts != null,
           idle_floor: showIdleFloor,
           leak_candidates: leakCandidates,
           rows: recordRows,
@@ -2240,7 +2251,12 @@ export function registerLeakReport(server: McpServer): void {
 
         // The settle line goes IMMEDIATELY under the table, in the fixed
         // "N HELD / M DRAINED" shape the digest lifts.
-        if (showSettled) {
+        if (settleNewDoc != null) {
+          lines.push(
+            '',
+            `**Settle: not comparable** — the ${settleNewDocumentNote(settleNewDoc)}. No class is HELD or DRAINED, and no row is a leak candidate on settle evidence; re-drive the round so its settle rung is taken on the page the ladder drove.`,
+          );
+        } else if (showSettled) {
           lines.push(
             '',
             `**Settle: ${formatNumber(heldClasses)} class(es) HELD / ${formatNumber(drainedClasses)} DRAINED** ` +
