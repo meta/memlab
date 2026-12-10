@@ -408,3 +408,38 @@ test('an app that declares no gates has nothing to verify', () => {
   );
   assert.equal(audit.verdict, 'TRUSTWORTHY');
 });
+
+test('the gating memory stamp is an INFO row that does not move the verdict', () => {
+  const memory = {
+    app: 'web-app',
+    rev: 412,
+    digest: 'a298e755',
+    gates_digest: '9f1c0d2e',
+    gates: 13,
+    pulled_at: '2026-12-07T20:01:00Z',
+  };
+  const audit = auditManifest({...base(), memory});
+  const row = audit.checks.find(c => c.name === 'gating memory');
+  assert.equal(row.status, 'info');
+  assert.match(row.detail, /web-app memory, rev 412, digest a298e755/);
+  assert.match(row.detail, /gates_digest 9f1c0d2e \(13 gate\(s\)\)/);
+  assert.equal(audit.verdict, auditManifest(base()).verdict);
+  const stale = auditManifest({
+    ...base(),
+    memory: {...memory, stale: 'memory pull failed (down)'},
+  }).checks.find(c => c.name === 'gating memory');
+  assert.match(
+    stale.detail,
+    /Fallback snapshot: memory pull failed \(down\)\./,
+  );
+  assert.equal(
+    auditManifest(base()).checks.find(c => c.name === 'gating memory'),
+    undefined,
+  );
+  assert.equal(
+    auditManifest({...base(), memory: {}}).checks.find(
+      c => c.name === 'gating memory',
+    ),
+    undefined,
+  );
+});

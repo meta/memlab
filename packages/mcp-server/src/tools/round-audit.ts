@@ -91,6 +91,21 @@ interface RunManifest {
     absent?: number;
     absent_props?: string[];
   };
+  /**
+   * The app-memory snapshot the round took its gates from, when the app keeps
+   * them there: `rev` orders two snapshots, `gates_digest` is equal for two
+   * rounds that applied the same gates, `stale` says it was a fallback.
+   */
+  memory?: {
+    app?: string;
+    rev?: number;
+    digest?: string;
+    gates_digest?: string;
+    gates?: number;
+    items?: number;
+    pulled_at?: string;
+    stale?: string;
+  } | null;
   /** hunt_runner's served-source gate check: props no served code reads. */
   served_gates?: {dead?: string[]; not_served?: string[]};
   caveats?: string[];
@@ -474,6 +489,9 @@ export function auditManifest(
           },
     );
   }
+
+  const memoryCheck = gatingMemoryCheck(m.memory);
+  if (memoryCheck != null) checks.push(memoryCheck);
 
   const totals = m.totals ?? {};
   const cycles = totals.cycles ?? 0;
@@ -935,6 +953,37 @@ function abArmCheck(m: RunManifest): AuditCheck | null {
         status: 'ok',
         detail: `${arms.size === 3 ? 'All three' : 'Both'} arms driven: ${parts.join('; ')}.`,
       };
+}
+
+/**
+ * Which app-memory snapshot the gates came from, as an INFO row: the stamp is
+ * how two rounds are shown to have run with the same gates, and it was only
+ * in run.json. Never a caveat of its own; a fallback snapshot is already a
+ * round caveat.
+ */
+export function gatingMemoryCheck(
+  memory: RunManifest['memory'],
+): AuditCheck | null {
+  if (memory == null || typeof memory !== 'object') return null;
+  const {rev, digest, gates_digest, gates, pulled_at, stale} = memory;
+  if (digest == null && gates_digest == null) return null;
+  const parts = [
+    `${memory.app ?? 'app'} memory`,
+    ...(rev != null ? [`rev ${rev}`] : []),
+    ...(digest != null ? [`digest ${digest}`] : []),
+  ];
+  return {
+    name: 'gating memory',
+    status: 'info',
+    detail:
+      `Gates applied from ${parts.join(', ')}` +
+      (gates_digest != null
+        ? `; gates_digest ${gates_digest}${gates != null ? ` (${gates} gate(s))` : ''}`
+        : '') +
+      (pulled_at != null ? `, pulled ${pulled_at}` : '') +
+      '. Rounds with equal gates_digest ran with the same gates.' +
+      (stale != null ? ` Fallback snapshot: ${stale}.` : ''),
+  };
 }
 
 /**
