@@ -428,10 +428,10 @@ test('check names the authoritative seed row that decided an entry the index hol
     });
     assert.match(text, /^## RETRACTED/m, text);
     // The index's own note stays, and the deciding row is named beside it.
-    assert.match(text, /^Note: seen on the chat list$/m);
+    assert.match(text, /^- Note: seen on the chat list$/m);
     assert.match(
       text,
-      /^Decided by the authoritative seed `findings\.ws-decided\.json` \(team record\): record item-0042: retracted$/m,
+      /^- Decided by the authoritative seed `findings\.ws-decided\.json` \(team record\): record item-0042: retracted$/m,
     );
     // An entry no authoritative row decided has no such line.
     fs.rmSync(path.join(memory, 'findings.ws-decided.json'));
@@ -446,4 +446,21 @@ test('check names the authoritative seed row that decided an entry the index hol
     else process.env.MEMLAB_FAMILIES_DIR = previousDirs;
     fs.rmSync(path.join(tmpDir, 'findings.ws-decided.json'), {force: true});
   }
+});
+
+test('a terse session keeps the Note and Decided by lines of check at any length', async () => {
+  const {terseText} = await import(
+    pathToFileURL(path.join(dist, 'terse-output.js')).href
+  );
+  const note = `merged into the chat list family; ${'history '.repeat(30)}end`;
+  await call({
+    action: 'record',
+    retainer_path: PATH_A,
+    round: 'r11',
+    status: 'known',
+    note,
+  });
+  const {text} = await call({action: 'check', retainer_path: PATH_A});
+  const terse = terseText(text);
+  assert.ok(terse.includes(`- Note: ${note}`), terse);
 });

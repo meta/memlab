@@ -373,7 +373,7 @@ function decidedByLine(
     decided.note != null && decided.note !== entryNote
       ? `: ${decided.note}`
       : '';
-  return `Decided by the authoritative seed ${decided.from}${note}`;
+  return `- Decided by the authoritative seed ${decided.from}${note}`;
 }
 
 /**
@@ -2960,7 +2960,9 @@ export function registerFindingIndex(server: McpServer): void {
                 : []),
               `First seen: ${existing.first_seen_round}; last seen: ${existing.last_seen_round}; seen ${existing.seen_count}×.`,
               indexPathLine,
-              existing.note ? `Note: ${existing.note}` : '',
+              // List items, which a terse session keeps at any length: they
+              // are the finding's recorded history, not an explanation.
+              existing.note ? `- Note: ${existing.note}` : '',
               decidedByLine(
                 decidedBySeed.get(index)?.get(fingerprint),
                 existing.note,
