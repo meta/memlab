@@ -751,6 +751,100 @@ export interface VerdictTableInput {
   families?: string;
   include_settle: boolean;
   timeout_ms?: number;
+  /**
+   * What the Shape's per-interval rate is per: `cycles` (default), `time`
+   * (run.json `elapsed_s` per rung) or `requests` (run.json request windows,
+   * cumulative; `axis_path` keeps the paths containing it).
+   */
+  axis?: LadderAxis;
+  axis_path?: string;
+}
+
+export type LadderAxis = 'cycles' | 'time' | 'requests';
+
+/**
+ * The rate axis a ladder's rungs are read against when it is not the cycle
+ * count: an adaptive poller slows down once idle, so its records per cycle
+ * fall while its records per request (or per second) stay one rate.
+ */
+export function alternateAxis(
+  runDir: string,
+  driven: readonly string[],
+  axis: LadderAxis,
+  axisPath?: string,
+): {axis: number[]; note: string} {
+  const file = path.join(runDir, 'run.json');
+  const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as {
+    rungs?: Array<Record<string, unknown>>;
+  };
+  const rungs = raw.rungs ?? [];
+  const indexOf = (p: string): number => {
+    const exact = rungs.findIndex(r => r.path === p);
+    if (exact >= 0) return exact;
+    const base = path.basename(p).replace(/\.gz$/, '');
+    return rungs.findIndex(
+      r => typeof r.path === 'string' && path.basename(r.path) === base,
+    );
+  };
+  const at = driven.map(indexOf);
+  if (at.some(i => i < 0)) {
+    throw new Error(
+      `\`axis: "${axis}"\` needs every driven rung in ${file}; a rung path was not found there.`,
+    );
+  }
+  if (axis === 'time') {
+    const secs = at.map(i => rungs[i].elapsed_s);
+    if (secs.some(v => typeof v !== 'number')) {
+      throw new Error(
+        `\`axis: "time"\` needs \`elapsed_s\` on every rung of ${file}.`,
+      );
+    }
+    return {
+      axis: secs as number[],
+      note: '_Rate axis: seconds since the round started (run.json `elapsed_s`), not cycles; the Shape reads each interval per second._',
+    };
+  }
+  // A window counts the requests since the previous rung: the axis at a rung
+  // is the sum of every window up to it.
+  const windowCount = (r: Record<string, unknown>): number => {
+    const req = r.requests as
+      | {
+          total?: unknown;
+          top?: Array<{path?: unknown; count?: unknown}>;
+          error?: unknown;
+        }
+      | undefined;
+    if (req == null || req.error != null) {
+      throw new Error(
+        `\`axis: "requests"\` needs a readable \`requests\` window on every rung of ${file}.`,
+      );
+    }
+    if (axisPath == null || axisPath === '') {
+      if (typeof req.total === 'number') return req.total;
+    }
+    return (req.top ?? [])
+      .filter(
+        row =>
+          axisPath == null ||
+          axisPath === '' ||
+          String(row.path ?? '').includes(axisPath),
+      )
+      .reduce(
+        (n, row) => n + (typeof row.count === 'number' ? row.count : 0),
+        0,
+      );
+  };
+  const last = Math.max(...at);
+  const cumulative: number[] = [];
+  let sum = 0;
+  for (let i = 0; i <= last; i++) {
+    sum += windowCount(rungs[i]);
+    cumulative.push(sum);
+  }
+  return {
+    axis: at.map(i => cumulative[i]),
+    note: `_Rate axis: requests${axisPath != null && axisPath !== '' ? ` whose path contains \`${axisPath}\`` : ''} since the round started (run.json request windows, cumulative), not cycles; the Shape reads each interval per request._`,
+  };
 }
 
 export interface VerdictTableResult {
@@ -780,6 +874,8 @@ export interface VerdictTableResult {
   cut?: CutCounts;
   /** Rungs run.json lists that are gone from disk, or null. */
   missingNote?: string | null;
+  /** The rate axis, when it is not cycles. */
+  axisNote?: string;
 }
 
 /** The ladder's driven rungs, settle rung and cycle axis. */
@@ -791,6 +887,8 @@ export function ladderOf(input: VerdictTableInput): {
   cycles: Array<number | null> | null;
   /** Rungs run.json lists that are gone from disk (a prune), or null. */
   missingNote?: string | null;
+  /** The rate axis, when it is not cycles. */
+  axisNote?: string;
 } {
   const given = [...(input.paths ?? []), ...(input.handles ?? [])];
   if (input.run_dir != null && input.run_dir !== '') {
@@ -799,14 +897,28 @@ export function ladderOf(input: VerdictTableInput): {
       segment: input.segment,
     });
     const driven = inputs.paths;
-    const cycles =
-      inputs.cyclesPerRung != null &&
-      inputs.cyclesPerRung.length === driven.length
-        ? inputs.cyclesPerRung
+    const alt =
+      input.axis != null && input.axis !== 'cycles'
+        ? alternateAxis(input.run_dir, driven, input.axis, input.axis_path)
         : null;
+    const cycles =
+      alt != null
+        ? alt.axis
+        : inputs.cyclesPerRung != null &&
+            inputs.cyclesPerRung.length === driven.length
+          ? inputs.cyclesPerRung
+          : null;
+    const axisNote = alt?.note;
     const missingNote = missingRungsNote(input.run_dir, inputs.missingRungs);
     if (!input.include_settle || inputs.manifest == null) {
-      return {driven, settlePath: null, settleNote: null, cycles, missingNote};
+      return {
+        driven,
+        settlePath: null,
+        settleNote: null,
+        cycles,
+        missingNote,
+        axisNote,
+      };
     }
     const st = settleFor(inputs.manifest, inputs.segment, inputs.segmentCount);
     return {
@@ -815,7 +927,13 @@ export function ladderOf(input: VerdictTableInput): {
       settleNote: st.note,
       cycles,
       missingNote,
+      axisNote,
     };
+  }
+  if (input.axis != null && input.axis !== 'cycles') {
+    throw new Error(
+      `\`axis: "${input.axis}"\` reads run.json: pass \`run_dir\`.`,
+    );
   }
   const {driven, settle, skipped} = splitSettle(given, p =>
     isSettleLabel(path.basename(p)),
@@ -838,8 +956,15 @@ export async function computeVerdictTable(
   input: VerdictTableInput,
   select: VerdictSelect | null = null,
 ): Promise<VerdictTableResult> {
-  const {driven, settlePath, settleNote, settleSkipped, cycles, missingNote} =
-    ladderOf(input);
+  const {
+    driven,
+    settlePath,
+    settleNote,
+    settleSkipped,
+    cycles,
+    missingNote,
+    axisNote,
+  } = ladderOf(input);
   if (driven.length < 2) {
     throw new Error(
       'needs at least two driven rungs (`run_dir`, or `paths` oldest first).',
@@ -959,6 +1084,7 @@ export async function computeVerdictTable(
     cycles,
     cut,
     missingNote: missingNote ?? null,
+    ...(axisNote != null ? {axisNote} : {}),
   };
 }
 
@@ -1080,7 +1206,7 @@ export async function computeIdsVerdict(
   ids: readonly number[],
   snapshotRef: string | null,
 ): Promise<{row: VerdictRow; renumbered: number; t: VerdictTableResult}> {
-  const {driven, settlePath, settleNote, settleSkipped, cycles} =
+  const {driven, settlePath, settleNote, settleSkipped, cycles, axisNote} =
     ladderOf(input);
   if (driven.length < 2) {
     throw new Error(
@@ -1152,6 +1278,7 @@ export async function computeIdsVerdict(
       rungPaths: rungs.map(r => r.localPath),
       settlePath: settleRung?.localPath ?? null,
       cycles,
+      ...(axisNote != null ? {axisNote} : {}),
     },
   };
 }

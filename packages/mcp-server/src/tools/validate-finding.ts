@@ -53,6 +53,7 @@ import {
   computeVerdictTable,
   drivenGaps,
   settleSkippedNote,
+  type LadderAxis,
   type VerdictKind,
   type VerdictRow,
   verdictRowJson,
@@ -245,6 +246,8 @@ export interface GateParams {
   families?: string;
   include_settle: boolean;
   timeout_ms?: number;
+  axis?: LadderAxis;
+  axis_path?: string;
 }
 
 /**
@@ -349,6 +352,8 @@ export async function evidenceGate(p: GateParams): Promise<{
     families: p.families,
     include_settle: p.include_settle,
     timeout_ms: p.timeout_ms,
+    axis: p.axis,
+    axis_path: p.axis_path,
     top: 20,
   };
   let t: VerdictTableResult;
@@ -401,6 +406,7 @@ export async function evidenceGate(p: GateParams): Promise<{
     '',
     `Ladder: ${t.labels.length} rungs (${t.labels[0]} → ${t.labels[t.labels.length - 1]})${hasSettle ? `, settle \`${t.settleLabel}\`` : `, no settle rung${t.settleNote != null ? ` (${t.settleNote})` : ''}`}.`,
     `_${GATE_RULE}_`,
+    ...(t.axisNote != null ? [t.axisNote] : []),
     ...(settleSkippedNote(t) != null ? [settleSkippedNote(t) as string] : []),
     ...(t.missingNote != null ? [t.missingNote] : []),
     ...notes,
@@ -525,6 +531,18 @@ export function gateParamsShape() {
       .optional()
       .describe(
         'Leak gate: scan budget per rung (default scaled from its size).',
+      ),
+    axis: z
+      .enum(['cycles', 'time', 'requests'])
+      .optional()
+      .describe(
+        'Leak gate, with `run_dir`: what the Shape\'s rate is per. "cycles" (default); "time" = seconds (run.json `elapsed_s` per rung); "requests" = requests since the round started (run.json request windows, cumulative; `axis_path` keeps the paths containing it). An adaptive poller that slows down once idle (one record per poll) reads `unknown` per cycle and `linear` per request.',
+      ),
+    axis_path: z
+      .string()
+      .optional()
+      .describe(
+        'With `axis: "requests"`: count only requests whose path contains this (e.g. "/api/poll").',
       ),
   };
 }
