@@ -76,8 +76,12 @@ export function dominatorMeet(
   return null;
 }
 
-/** Property names that are V8 storage, not a name the program gave. */
-const STORAGE_EDGE = /^(table|elements|properties|map|__proto__|prototype)$/;
+/**
+ * Property edges V8 adds, not a name the program gave. Its storage links
+ * (`table`, `elements`, `properties`, `map`) are internal edges, so a
+ * property of one of those names is the program's own.
+ */
+const STORAGE_EDGE = /^(__proto__|prototype)$/;
 
 /**
  * The named hops nearest `node` on its shortest path, root-first: the key of

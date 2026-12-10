@@ -59,14 +59,27 @@ class TtlRegistryFixture {
     ]);
   }
 }
+// A cache whose own field is named `map`, as V8 names a storage link.
+class c2 {
+  constructor() {
+    this.d = new Array(1000).fill(2.5);
+  }
+}
+class MapFieldFixture {
+  constructor() {
+    this.map = new Map([['parsed_tar', new c2()]]);
+  }
+}
 const registry = new TtlRegistryFixture();
 globalThis.__loadHolderFixture = registry;
+globalThis.__mapFieldFixture = new MapFieldFixture();
 // A timer's closure reaches the registry too, so the global object does not
 // dominate it and the warning names an object below the global.
 const second = setInterval(() => registry.entries.get('parsed_zip'), 1e9);
 const file = v8.writeHeapSnapshot(path.join(dir, 'holder.heapsnapshot'));
 clearInterval(second);
 delete globalThis.__loadHolderFixture;
+delete globalThis.__mapFieldFixture;
 
 test('namedHolderPath names the Map key and the property holding the Map', async () => {
   await withSnapshotAt(file, async snap => {
@@ -78,6 +91,20 @@ test('namedHolderPath names the Map key and the property holding the Map', async
     assert.match(
       namedHolderPath(value) ?? '',
       /TtlRegistryFixture\.entries → \["parsed_zip"\]$/,
+    );
+  });
+});
+
+test('a field the program named `map` is a named hop', async () => {
+  await withSnapshotAt(file, async snap => {
+    let value = null;
+    snap.nodes.forEach(n => {
+      if (value == null && n.name === 'c2' && n.type === 'object') value = n;
+    });
+    assert.ok(value != null);
+    assert.match(
+      namedHolderPath(value) ?? '',
+      /MapFieldFixture\.map → \["parsed_tar"\]$/,
     );
   });
 });
