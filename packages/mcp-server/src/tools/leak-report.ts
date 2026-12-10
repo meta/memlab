@@ -106,6 +106,7 @@ import {makeProgressReporter} from '../progress.js';
 import {
   noteRecord,
   recordLabel,
+  recordOwnerLabel,
   recordPath,
   shortestPathItems,
 } from '../session-record.js';
@@ -201,8 +202,8 @@ interface CohortVote {
 
 /**
  * Fields of a leak report record row that only exist with their data: the
- * owner vote over the newest instances (`cohort_owner`) and the per-rung
- * instance counts (`counts`).
+ * owner vote over the newest instances (`cohort_owner`, its label through
+ * `recordOwnerLabel`) and the per-rung instance counts (`counts`).
  */
 export function recordRowExtras(
   vote: CohortVote | null,
@@ -220,7 +221,7 @@ export function recordRowExtras(
     ...(vote != null
       ? {
           cohort_owner: {
-            label: vote.label,
+            label: recordOwnerLabel(vote.label),
             votes: vote.votes,
             of: vote.of,
             kind: vote.kind,

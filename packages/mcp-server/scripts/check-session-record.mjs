@@ -58,7 +58,8 @@ const {registerDuplicatedStrings} = await load('tools/duplicated-strings.js');
 const {registerLargestObjects} = await load('tools/largest-objects.js');
 const {getSnapshot, resetEmittedNotes} = await load('heap-state.js');
 const {registerRetainerTrace} = await load('tools/retainer-trace.js');
-const {recordEdge, recordPath} = await load('session-record.js');
+const {recordEdge, recordOwnerLabel, recordPath} =
+  await load('session-record.js');
 const {resetSuggestionBudget} = await load('utils.js');
 const {evalCodeFields, normalizeEvalCode} = await load('code-hash.js');
 const normalizedHashOf = code => evalCodeFields(code).code_hash;
@@ -823,15 +824,16 @@ test('recordLabel hashes regexp sources, URLs and data-shaped attribute values',
 });
 
 /** Three snapshots of a node process in which `LeakyThing` grows by `perRung` per rung. */
-function growingLadder(perRung = 300) {
+function growingLadder(perRung = 300, holder = 'kept') {
   const dir = tmp();
+  const key = JSON.stringify(holder);
   const script = `
     const v8 = require('v8');
     class LeakyThing { constructor(i) { this.i = i; } }
-    globalThis.kept = [];
-    for (let i = 0; i < 300; i++) globalThis.kept.push(new LeakyThing(i));
+    globalThis[${key}] = [];
+    for (let i = 0; i < 300; i++) globalThis[${key}].push(new LeakyThing(i));
     for (let rung = 0; rung < 3; rung++) {
-      for (let i = 0; i < ${perRung}; i++) globalThis.kept.push(new LeakyThing(i));
+      for (let i = 0; i < ${perRung}; i++) globalThis[${key}].push(new LeakyThing(i));
       v8.writeHeapSnapshot(process.argv[1] + '/rung_' + rung + '.heapsnapshot');
     }`;
   execFileSync(process.execPath, ['-e', script, dir]);
@@ -912,6 +914,82 @@ test('a leak report record row has no owner or counts field without the data', a
     ),
     {cohort_owner: {label: 'global:x', votes: 3, of: 4, kind: null}},
   );
+  const {cohort_owner} = recordRowExtras(
+    {
+      label: 'global:thread_15551234567',
+      votes: 3,
+      of: 4,
+      kind: null,
+      populationLabel: null,
+    },
+    [],
+  );
+  assert.match(cohort_owner.label, /^global:\(key [0-9a-f]{12}\)$/);
+});
+
+test('recordOwnerLabel keeps code names and hashes keys, URLs and script files', () => {
+  assert.equal(recordOwnerLabel('root'), 'root');
+  assert.equal(recordOwnerLabel('dom'), 'dom');
+  assert.equal(recordOwnerLabel('global:kept'), 'global:kept');
+  assert.equal(recordOwnerLabel('global:store.byId'), 'global:store.byId');
+  assert.equal(
+    recordOwnerLabel('module:WAWebChatCollection.default'),
+    'module:WAWebChatCollection.default',
+  );
+  assert.equal(recordOwnerLabel('module:cr:7383.post'), 'module:cr:7383.post');
+  assert.equal(
+    recordOwnerLabel('harness:clearInterval'),
+    'harness:clearInterval',
+  );
+  assert.equal(
+    recordOwnerLabel('script:script 42:10:5'),
+    'script:script 42:10:5',
+  );
+  const secrets = [
+    '15551234567',
+    '100004561237890',
+    'web.example.com',
+    'chat-token',
+    'a9f3c2e17b4d8e0f',
+  ];
+  for (const label of [
+    'global:thread_15551234567',
+    'global:__cache.15551234567@c.us',
+    'global:https://web.example.com/x',
+    'global:store.https://web.example.com/x',
+    'module:Store.100004561237890',
+    'module:https://web.example.com/app.js.default',
+    'harness:thread_15551234567',
+    'harness:module:Store.100004561237890',
+    'script:chat-token.js:12:3',
+    'script:a9f3c2e17b4d8e0f.js:1:1',
+    'something else 15551234567',
+  ]) {
+    const out = recordOwnerLabel(label);
+    assert.equal(recordOwnerLabel(label), out);
+    for (const secret of secrets) {
+      assert.ok(!out.includes(secret), `${label} -> ${out}`);
+    }
+  }
+  assert.equal(
+    recordOwnerLabel('global:store.15551234567'),
+    `global:store.${recordEdge('15551234567')}`,
+  );
+  assert.match(
+    recordOwnerLabel('script:chat-token.js:12:3'),
+    /^script:\(file [0-9a-f]{12}\):12:3$/,
+  );
+});
+
+test('a leak report record hashes a cohort owner keyed by data', async () => {
+  const paths = growingLadder(300, 'thread_15551234567');
+  const file = path.join(tmp(), 'records.jsonl');
+  await withRecordFile(file, () => leakReport(paths));
+  const [{data}] = readRecords(file);
+  const row = data.rows.find(r => r.class === 'LeakyThing');
+  assert.ok(row?.cohort_owner, JSON.stringify(data.rows));
+  assert.match(row.cohort_owner.label, /^global:\(key [0-9a-f]{12}\)$/);
+  assert.ok(!JSON.stringify(data).includes('15551234567'));
 });
 
 test('recordEdge keeps indices and identifiers and hashes dictionary keys', () => {

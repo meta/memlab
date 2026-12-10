@@ -264,6 +264,51 @@ export function recordEdge(name: string | number): string {
   return `(key ${shortHash(text)})`;
 }
 
+/**
+ * A dotted key path fit for a record (`kept`, `store.byId`). Its head stays
+ * when `recordEdge` keeps it and the rest is one more key; a head that is
+ * data hashes the whole path, so no piece of a dotted URL or id survives.
+ */
+function recordKeyPath(keys: string): string {
+  const dot = keys.indexOf('.');
+  const head = dot < 0 ? keys : keys.slice(0, dot);
+  if (recordEdge(head) !== head) return recordEdge(keys);
+  return dot < 0 ? head : `${head}.${recordEdge(keys.slice(dot + 1))}`;
+}
+
+/**
+ * A shortest-path owner label (`module:<Name>.<export>`, `global:<key>`,
+ * `harness:<key>`, `script:<file>:<line>:<col>`, `dom`, `root`) fit for a
+ * record. A global's key and a module's export can be a dictionary key (an
+ * id, a URL), so they go through `recordEdge`; a module's name is code and
+ * stays unless it holds a URL; a script's file is hashed and its position
+ * kept. Anything else is hashed whole.
+ */
+export function recordOwnerLabel(label: string): string {
+  if (label === 'root' || label === 'dom') return label;
+  const script = /^script:(.*?)((?::\d+){0,2})$/s.exec(label);
+  if (script != null) {
+    const file = /^script \d+$/.test(script[1])
+      ? script[1]
+      : `(file ${shortHash(script[1])})`;
+    return `script:${file}${script[2]}`;
+  }
+  const module = /^module:([^.]*)(?:\.(.*))?$/s.exec(label);
+  if (module != null) {
+    const name = recordLabel(module[1], 'object');
+    return module[2] == null
+      ? `module:${name}`
+      : `module:${name}.${recordEdge(module[2])}`;
+  }
+  const keyed = /^(global|harness):(.*)$/s.exec(label);
+  if (keyed != null) {
+    return keyed[2].startsWith('module:')
+      ? `${keyed[1]}:${recordOwnerLabel(keyed[2])}`
+      : `${keyed[1]}:${recordKeyPath(keyed[2])}`;
+  }
+  return `(owner ${shortHash(label)})`;
+}
+
 /** One hop of a recorded retainer path; `edge` is the edge into the next hop. */
 export interface RecordHop {
   name: string;
