@@ -393,3 +393,57 @@ test('an authoritative row clears the fix it leaves out, and an empty title keep
     fs.rmSync(path.join(tmpDir, 'findings.ws-reopen.json'), {force: true});
   }
 });
+
+test('check names the authoritative seed row that decided an entry the index holds', async () => {
+  const previousDirs = process.env.MEMLAB_FAMILIES_DIR;
+  const memory = fs.mkdtempSync(path.join(tmpDir, 'memory-'));
+  process.env.MEMLAB_FAMILIES_DIR = memory;
+  try {
+    await call({
+      action: 'record',
+      retainer_path: PATH_A,
+      round: 'r9',
+      status: 'known',
+      note: 'seen on the chat list',
+      workstream: 'ws-decided',
+    });
+    fs.writeFileSync(
+      path.join(memory, 'findings.ws-decided.json'),
+      JSON.stringify({
+        source: 'team record',
+        authoritative: true,
+        findings: [
+          {
+            retainer_path: PATH_A,
+            status: 'retracted',
+            note: 'record item-0042: retracted',
+          },
+        ],
+      }),
+    );
+    const {text} = await call({
+      action: 'check',
+      retainer_path: PATH_A,
+      workstream: 'ws-decided',
+    });
+    assert.match(text, /^## RETRACTED/m, text);
+    // The index's own note stays, and the deciding row is named beside it.
+    assert.match(text, /^Note: seen on the chat list$/m);
+    assert.match(
+      text,
+      /^Decided by the authoritative seed `findings\.ws-decided\.json` \(team record\): record item-0042: retracted$/m,
+    );
+    // An entry no authoritative row decided has no such line.
+    fs.rmSync(path.join(memory, 'findings.ws-decided.json'));
+    const plain = await call({
+      action: 'check',
+      retainer_path: PATH_A,
+      workstream: 'ws-decided',
+    });
+    assert.doesNotMatch(plain.text, /Decided by/);
+  } finally {
+    if (previousDirs == null) delete process.env.MEMLAB_FAMILIES_DIR;
+    else process.env.MEMLAB_FAMILIES_DIR = previousDirs;
+    fs.rmSync(path.join(tmpDir, 'findings.ws-decided.json'), {force: true});
+  }
+});

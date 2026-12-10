@@ -353,6 +353,30 @@ function seedFindingFiles(workstream?: string): string[] {
 const layeredSeeds = new WeakMap<FindingIndex, Map<string, string>>();
 
 /**
+ * Per loaded index: the authoritative seed row that decided each entry, as
+ * `check` names it: its file, and its own note, which names the record the
+ * row was written from (the index's own note is kept as the entry's).
+ */
+const decidedBySeed = new WeakMap<
+  FindingIndex,
+  Map<string, {from: string; note: string | null}>
+>();
+
+/** The `Decided by` line of `check` for an entry an authoritative row set. */
+function decidedByLine(
+  decided: {from: string; note: string | null} | undefined,
+  entryNote: string | undefined,
+): string {
+  if (decided == null) return '';
+  // A row's note already shown as the entry's own is not repeated.
+  const note =
+    decided.note != null && decided.note !== entryNote
+      ? `: ${decided.note}`
+      : '';
+  return `Decided by the authoritative seed ${decided.from}${note}`;
+}
+
+/**
  * Lay the seed findings UNDER the index that was read: a seed answers `check`
  * and `list` where the index has no entry of that fingerprint, an index entry
  * otherwise wins, and `saveIndex` writes a seed entry back only once a call has
@@ -376,6 +400,7 @@ function layerSeedFindings(
   const seeds: FindingIndex = {version: 1, findings: {}, combos_driven: {}};
   // The last authoritative row of each fingerprint, as written.
   const authoritative = new Map<string, ImportedFinding>();
+  const labels = new Map<string, {from: string; note: string | null}>();
   for (const file of files) {
     try {
       const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -392,10 +417,13 @@ function layerSeedFindings(
         for (const row of valid) {
           const id = identityOf(row);
           if ('problem' in id) continue;
-          authoritative.set(
-            fingerprintOf(id.signature, row.growing_classes ?? []),
-            row,
-          );
+          const fp = fingerprintOf(id.signature, row.growing_classes ?? []);
+          authoritative.set(fp, row);
+          const source = (parsed as {source?: unknown})?.source;
+          labels.set(fp, {
+            from: `\`${path.basename(file)}\`${typeof source === 'string' && source !== '' ? ` (${source})` : ''}`,
+            note: row.note ?? row.notes ?? null,
+          });
         }
       }
     } catch {
@@ -429,6 +457,7 @@ function layerSeedFindings(
     if (row != null) index.findings[fp] = decided(existing);
   }
   if (added.size > 0) layeredSeeds.set(index, added);
+  if (labels.size > 0) decidedBySeed.set(index, labels);
   return index;
 }
 
@@ -2932,6 +2961,10 @@ export function registerFindingIndex(server: McpServer): void {
               `First seen: ${existing.first_seen_round}; last seen: ${existing.last_seen_round}; seen ${existing.seen_count}×.`,
               indexPathLine,
               existing.note ? `Note: ${existing.note}` : '',
+              decidedByLine(
+                decidedBySeed.get(index)?.get(fingerprint),
+                existing.note,
+              ),
               existing.dev_only === true
                 ? 'Dev-only: a production build does not have this population.'
                 : '',
