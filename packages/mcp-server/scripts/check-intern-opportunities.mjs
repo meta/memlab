@@ -13,7 +13,8 @@
  * the indexes of a list held by a property are one group, while the columns
  * of rows held as arrays stay one group each; a ~2× cross-load group is
  * called a double buffer only when its copies sit in two datasets, not in
- * sibling records of one collection, and the verdict names where they sit.
+ * sibling records of one collection, and the verdict names where they sit; a
+ * group held only by pending async work is in flight, out of the headline.
  *
  *   npm run build-pkg && node scripts/check-intern-opportunities.mjs
  *
@@ -86,6 +87,23 @@ const doubleBuffer = snapshotWith('buffer', () => {
   return {stale: gen(), fresh: gen()};
 });
 
+// An extraction working set held only by a suspended async function: the
+// promise it awaits is settled through a resolver nobody calls yet.
+const inFlight = snapshotWith('inflight', () => {
+  let release = null;
+  (async () => {
+    const working = Array.from({length: 3000}, (_, i) => ({
+      content: mk('content', i % 300),
+      state: i,
+    }));
+    await new Promise(resolve => {
+      release = resolve;
+    });
+    return working.length;
+  })();
+  return {release};
+});
+
 // Rows as arrays (a query result in rowsAsArray form): each index is a column.
 const columnar = snapshotWith('columnar', () =>
   Array.from({length: 600}, (_, i) => [
@@ -141,4 +159,19 @@ test('copies in two datasets are a double buffer, and the verdict says where', a
     /^Verdict: ⚠ likely \*\*retention\/concurrency bug\*\* .*: the copies of a sample value sit in two datasets \(`\.(stale|fresh)` and `\.(stale|fresh)`\) under global:__internFixture_buffer /m,
     text,
   );
+});
+
+test('a group held only by a suspended async function is in flight', async () => {
+  const text = await run(inFlight);
+  assert.match(
+    text,
+    /\| \.content[^|]*⏳[^|]*\| \{[^}|]*content[^}|]*\} /,
+    text,
+  );
+  assert.match(
+    text,
+    /^- \*\*⏳ In-flight \(held only by pending async work — [^)]*@\d+[^)]*\): [\d.]+ KB/m,
+    text,
+  );
+  assert.doesNotMatch(text, /retention\/concurrency bug/, text);
 });

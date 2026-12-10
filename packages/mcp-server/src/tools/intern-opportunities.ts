@@ -27,6 +27,7 @@ import {
 import {cachedDevReach} from './dev-artifacts.js';
 import {dominatorMeet, incomingLabel} from '../holder-label.js';
 import {pathLabelWithSource} from '../path-source-label.js';
+import {isPendingPromise} from '../promise-chains.js';
 import {buildStringIndex} from '../string-index.js';
 import {
   SNAPSHOT_STRING_LIMIT,
@@ -237,6 +238,12 @@ interface InternGroup {
   // "opportunity" here at 14.7 MB.
   harness?: boolean;
   harnessWhat?: string;
+  // True when the copies' holders are dominated by pending async work (a
+  // suspended async function or generator, a pending promise or its
+  // reaction): a transient working set, gone when the work ends. Named by
+  // the async frame in `inFlightVia`.
+  inFlight?: boolean;
+  inFlightVia?: string;
 }
 
 // --- Headline-accuracy heuristics (Feedback round 7) ----------------------
@@ -319,6 +326,34 @@ function isFrameworkOwned(
   return headerish >= 2;
 }
 
+/** Async frames whose dominance makes what they hold in-flight work. */
+const ASYNC_FRAME =
+  /^(Generator|AsyncGenerator|AsyncGeneratorRequest|AsyncFunctionAwaitClosure|system \/ PromiseReaction)$/;
+
+/**
+ * The pending async frame that dominates `node`, if one does: then `node`
+ * is reachable only through that work (a suspended async function or
+ * generator, a pending promise), and is freed when it ends.
+ */
+export function inFlightFrame(node: IHeapNode, maxHops = 80): IHeapNode | null {
+  let cur: IHeapNode | null = node;
+  for (let i = 0; cur != null && cur.id > 3 && i < maxHops; i++) {
+    if (
+      (cur.type === 'object' || cur.type === 'hidden') &&
+      (ASYNC_FRAME.test(cur.name) || isPendingPromise(cur))
+    ) {
+      return cur;
+    }
+    const next: IHeapNode | null = cur.dominatorNode ?? null;
+    if (next == null || next.id === cur.id) break;
+    cur = next;
+  }
+  return null;
+}
+
+/** Copies of a group sampled for the in-flight check. */
+const IN_FLIGHT_SAMPLES = 3;
+
 /**
  * Where the copies of one duplicated value sit, read from two of them:
  * `datasets` when their dominator chains meet above two holders that each
@@ -381,7 +416,7 @@ export function registerInternOpportunities(server: McpServer): void {
     'Identify string interning opportunities by grouping duplicated strings by the property name and parent object shape that holds them. Shows total savings per (property × shape) combination — the key metric for deciding where to add a string interning pool. Also surfaces ARRAY-ELEMENT / columnar duplication (strings held as elements of a rowsAsArray / string[][] result buffer — a common Nest mysql2/Drizzle shape) as first-class groups keyed by column index and array-owner shape (a list held by a property, such as `Run.job_ids[]`, is one group over all its indexes, shown as `[0..8]`), folded into the within-load headline; these are marked with a filled square and fixed by interning at the array-construction/parse site. The within-load figure is split at the canonical 128-char intern cap into cappable (<=128 chars, what the recommended fix reclaims) vs over-cap (longer strings the cap skips), so the headline matches what a compliant fix actually reclaims. Replaces the manual workflow of: duplicated_strings → retainer_summary → codebase grep. ' +
       'For each cross-load group it reads where two copies of the top value sit, two datasets (a double buffer) or sibling records of one collection (structural duplication), and names the owning root, so the ~2× retention-bug verdict is given only for the former. ' +
       'Retention-aware: flags groups whose duplicated instances are ALSO held by another structure (e.g. a raw array/matrix) as "co-retained" — interning the property there reclaims ~0, so the savings are reported separately and you must dedupe the shared source instead. ' +
-      'The headline "within-load capturable" figure also excludes framework/infra-owned strings (HTTP headers, cookies, auth tokens, Next.js URL/cache context), measurement-harness content (the CDP/devtools bridge injected to drive the session — an injected bundle can be the single largest "opportunity" in a driven snapshot while reclaiming nothing in production), and low-ROI groups (high-cardinality + long strings, where the intern pool costs more than it saves), reporting each in its own bucket; and it flags concatenated-string (rope) buildup, which is accumulation rather than duplication and cannot be interned. ' +
+      'The headline "within-load capturable" figure also excludes framework/infra-owned strings (HTTP headers, cookies, auth tokens, Next.js URL/cache context), in-flight groups held only through pending async work (a suspended async function or generator, a pending promise: a transient working set), measurement-harness content (the CDP/devtools bridge injected to drive the session — an injected bundle can be the single largest "opportunity" in a driven snapshot while reclaiming nothing in production), and low-ROI groups (high-cardinality + long strings, where the intern pool costs more than it saves), reporting each in its own bucket; and it flags concatenated-string (rope) buildup, which is accumulation rather than duplication and cannot be interned. ' +
       '⚠ Full-heap scan (builds string-duplication groups) — slow and memory-heavy on very large heaps (millions of nodes); raise min_copies / min_savings to bound it.',
     {
       limit: z
@@ -817,6 +852,29 @@ export function registerInternOpportunities(server: McpServer): void {
         groups.sort((a, b) => b.savingsIfInterned - a.savingsIfInterned);
         const shown = groups.slice(0, limit);
 
+        // In flight: most sampled copies of the group's top value are held
+        // only through pending async work. A dominator walk per copy.
+        for (const g of shown) {
+          const top = g.topStrings[0];
+          const ids = (
+            top != null ? (stringMap.get(top.value)?.exampleIds ?? []) : []
+          ).slice(0, IN_FLIGHT_SAMPLES);
+          let hits = 0;
+          let via: IHeapNode | null = null;
+          for (const id of ids) {
+            const n = snapshot.getNodeById(id);
+            const f = n != null ? inFlightFrame(n) : null;
+            if (f != null) {
+              hits++;
+              via ??= f;
+            }
+          }
+          if (ids.length > 0 && hits * 2 > ids.length && via != null) {
+            g.inFlight = true;
+            g.inFlightVia = `${via.name} @${via.id}`;
+          }
+        }
+
         if (shown.length === 0) {
           // The property×shape grouping above only sees strings held as named
           // OBJECT PROPERTIES. Strings held as ARRAY ELEMENTS (columnar /
@@ -920,6 +978,7 @@ export function registerInternOpportunities(server: McpServer): void {
         ):
           | 'harness'
           | 'devOnly'
+          | 'inFlight'
           | 'framework'
           | 'coRetained'
           | 'crossLoad'
@@ -932,6 +991,8 @@ export function registerInternOpportunities(server: McpServer): void {
           // Retention through a dev root means interning reclaims nothing in
           // production, whatever the property is named.
           if (g.devOnly) return 'devOnly';
+          // Held only by pending async work: gone when it ends.
+          if (g.inFlight) return 'inFlight';
           if (g.frameworkOwned) return 'framework';
           if (g.coRetained) return 'coRetained';
           if (g.crossLoad) return 'crossLoad';
@@ -948,6 +1009,7 @@ export function registerInternOpportunities(server: McpServer): void {
         const devOnlySavings = sumBucket('devOnly');
         const lowRoiSavings = sumBucket('lowRoi');
         const harnessSavings = sumBucket('harness');
+        const inFlightSavings = sumBucket('inFlight');
         const withinLoadSavings = sumBucket('within');
 
         // Within the capturable bucket, split by the canonical 128-char cap so the
@@ -978,7 +1040,8 @@ export function registerInternOpportunities(server: McpServer): void {
           frameworkSavings +
           devOnlySavings +
           lowRoiSavings +
-          harnessSavings;
+          harnessSavings +
+          inFlightSavings;
         const pctOf = (n: number): string =>
           totalSize > 0
             ? ` (${((n / totalSize) * 100).toFixed(1)}% of heap)`
@@ -1025,7 +1088,7 @@ export function registerInternOpportunities(server: McpServer): void {
           // produce a malformed label, so only prefix `.` for named properties.
           const label = groupLabel(g);
           return [
-            `${label}${g.arrayElement ? ' ▦' : ''}${g.coRetained ? ' ⚠' : ''}${g.crossLoad ? ' ⤫' : ''}${g.devOnly ? ' 🛠' : ''}${g.harness ? ' 🧪' : ''}${g.frameworkOwned ? ' ▤' : ''}${g.lowRoi ? ' ▽' : ''}`,
+            `${label}${g.arrayElement ? ' ▦' : ''}${g.coRetained ? ' ⚠' : ''}${g.crossLoad ? ' ⤫' : ''}${g.devOnly ? ' 🛠' : ''}${g.inFlight ? ' ⏳' : ''}${g.harness ? ' 🧪' : ''}${g.frameworkOwned ? ' ▤' : ''}${g.lowRoi ? ' ▽' : ''}`,
             shape,
             formatNumber(g.uniqueStrings),
             formatNumber(g.totalCopies),
@@ -1059,7 +1122,7 @@ export function registerInternOpportunities(server: McpServer): void {
         // the bucket sum would let the detector silently stop firing once 2×
         // framework groups leave the `crossLoad` bucket.
         const crossLoadDupSavings = shown
-          .filter(g => g.crossLoad && !g.coRetained)
+          .filter(g => g.crossLoad && !g.coRetained && !g.inFlight)
           .reduce((sum, g) => sum + g.savingsIfInterned, 0);
         // Where two copies of each cross-load group's top value sit: a ~2×
         // group whose copies are sibling records of one collection is one
@@ -1067,7 +1130,7 @@ export function registerInternOpportunities(server: McpServer): void {
         // not be called a retention bug. Two dominator walks per group.
         const layouts = new Map<InternGroup, CopyLayout>();
         for (const g of shown
-          .filter(x => x.crossLoad && !x.coRetained)
+          .filter(x => x.crossLoad && !x.coRetained && !x.inFlight)
           .slice(0, LAYOUT_GROUPS)) {
           const top = g.topStrings[0];
           const ids = top != null ? stringMap.get(top.value)?.exampleIds : null;
@@ -1079,6 +1142,7 @@ export function registerInternOpportunities(server: McpServer): void {
             g =>
               g.crossLoad &&
               !g.coRetained &&
+              !g.inFlight &&
               isExactlyTwoX(g) &&
               layouts.get(g)?.kind !== 'records',
           )
@@ -1135,6 +1199,7 @@ export function registerInternOpportunities(server: McpServer): void {
           coRetainedSavings >= frameworkSavings &&
           coRetainedSavings >= lowRoiSavings &&
           coRetainedSavings >= harnessSavings &&
+          coRetainedSavings >= inFlightSavings &&
           coRetainedSavings > 0
         ) {
           verdict = `Verdict: mostly **co-retained** (${formatBytes(coRetainedSavings)}) — interning the property won't help; dedupe at the shared source.`;
@@ -1143,6 +1208,7 @@ export function registerInternOpportunities(server: McpServer): void {
           crossLoadSavings >= frameworkSavings &&
           crossLoadSavings >= lowRoiSavings &&
           crossLoadSavings >= harnessSavings &&
+          crossLoadSavings >= inFlightSavings &&
           crossLoadSavings > 0
         ) {
           verdict = `Verdict: mostly **cross-load** (${formatBytes(crossLoadSavings)}) — a per-request pool won't collapse it; needs a shared/module-scope pool or a retention fix.${topLayout != null && topCrossLoad != null ? ` Top group \`${groupLabel(topCrossLoad)}\`: ${layoutClause(topLayout)}.` : ''}`;
@@ -1150,7 +1216,8 @@ export function registerInternOpportunities(server: McpServer): void {
           withinLoadSavings > 0 &&
           withinLoadSavings >= frameworkSavings &&
           withinLoadSavings >= lowRoiSavings &&
-          withinLoadSavings >= harnessSavings
+          withinLoadSavings >= harnessSavings &&
+          withinLoadSavings >= inFlightSavings
         ) {
           // Lead with the ≤128-char cappable figure — the amount the canonical
           // intern fix actually reclaims — not the raw within-load total that also
@@ -1164,7 +1231,10 @@ export function registerInternOpportunities(server: McpServer): void {
               ? ` Includes ${formatBytes(withinArrayElementCappable)} of columnar / array-element (rowsAsArray) duplication — intern at the array-construction/parse site.`
               : '';
           verdict = `Verdict: **${formatBytes(withinCappable)} cappable** by the canonical ≤${CANONICAL_CAP_CHARS}-char per-load/per-request intern pool at the parse boundary${capNote}.${columnarNote}`;
-        } else if (frameworkSavings + lowRoiSavings + harnessSavings > 0) {
+        } else if (
+          frameworkSavings + lowRoiSavings + harnessSavings + inFlightSavings >
+          0
+        ) {
           // Framework/low-ROI/harness dominate (each ≥ the within-load figure).
           // Lead with them so a small capturable remainder isn't mistaken for the
           // headline, but still name that remainder when nonzero so it isn't
@@ -1173,6 +1243,11 @@ export function registerInternOpportunities(server: McpServer): void {
           if (harnessSavings > 0) {
             parts.push(
               'measurement-harness content (the injected automation/devtools bridge — not application memory)',
+            );
+          }
+          if (inFlightSavings > 0) {
+            parts.push(
+              'in-flight (held only by pending async work — transient, gone when it ends)',
             );
           }
           if (frameworkSavings > 0) {
@@ -1234,6 +1309,18 @@ export function registerInternOpportunities(server: McpServer): void {
             `- **🛠 Dev/automation-retained (held only via the attached inspector's console or another dev root — reclaims NOTHING in production; do not chase): ${formatBytes(devOnlySavings)}${pctOf(devOnlySavings)}**`,
           );
         }
+        if (inFlightSavings > 0) {
+          const vias = [
+            ...new Set(
+              shown
+                .filter(g => bucketOf(g) === 'inFlight' && g.inFlightVia)
+                .map(g => g.inFlightVia as string),
+            ),
+          ].slice(0, 3);
+          headerLines.push(
+            `- **⏳ In-flight (held only by pending async work — ${vias.join(', ')}; a transient working set, freed when that work ends; skip it): ${formatBytes(inFlightSavings)}${pctOf(inFlightSavings)}**`,
+          );
+        }
         if (harnessSavings > 0) {
           const whats = [
             ...new Set(
@@ -1270,12 +1357,13 @@ export function registerInternOpportunities(server: McpServer): void {
           crossLoadSavings > 0 ||
           frameworkSavings > 0 ||
           devOnlySavings > 0 ||
+          inFlightSavings > 0 ||
           harnessSavings > 0 ||
           lowRoiSavings > 0 ||
           hasArrayElement
         ) {
           lines.push(
-            "▦ = array element (columnar / rowsAsArray — intern at the parse site; `[i..j]` = every index of one list held by a property, one group); ⚠ = co-retained (interning won't reclaim); ⤫ = cross-load (high Dup ×, needs shared pool); ▤ = framework/infra-owned (not app data); 🛠 = dev/automation-retained (inspector console — reclaims nothing in production); 🧪 = measurement-harness content (injected automation/devtools bridge — not app memory); ▽ = low-ROI (high-cardinality + long; usually skip).",
+            "▦ = array element (columnar / rowsAsArray — intern at the parse site; `[i..j]` = every index of one list held by a property, one group); ⚠ = co-retained (interning won't reclaim); ⤫ = cross-load (high Dup ×, needs shared pool); ▤ = framework/infra-owned (not app data); 🛠 = dev/automation-retained (inspector console — reclaims nothing in production); ⏳ = in-flight (held only by pending async work — transient); 🧪 = measurement-harness content (injected automation/devtools bridge — not app memory); ▽ = low-ROI (high-cardinality + long; usually skip).",
             '',
           );
         }
