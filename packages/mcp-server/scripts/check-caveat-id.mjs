@@ -85,6 +85,7 @@ test('a caveat about the whole round is environment-level', () => {
     'the socket was down throughout the later rungs',
     'requests stalled throughout the final steps',
     'requests stalled throughout the first three rungs',
+    'requests stalled throughout the final measured rungs',
   ]) {
     assert.equal(isEnvironmentCaveat(c), false, c);
   }
