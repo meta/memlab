@@ -391,12 +391,14 @@ const keptInCompact = (l: string): boolean =>
 
 /**
  * The compact report's lines: headings, tables, verdicts and finding bullets.
- * A heading whose first block lost every line goes too, and a line that
- * introduces a list it lost says where the list is, instead of ending in a
- * colon.
+ * A heading goes when nothing but headings is left in its section, up to the
+ * next heading at its level or above, and a line that introduces a list it
+ * lost says where the list is, instead of ending in a colon.
  */
 export function compactReportLines(src: readonly string[]): string[] {
   const keep = src.map(keptInCompact);
+  const level = (l: string): number =>
+    /^(#{1,6}) /.exec(l.trim())?.[1].length ?? 0;
   const blockAfter = (from: number): number[] => {
     const out: number[] = [];
     for (let k = from; k < src.length && src[k].trim() !== ''; k++) {
@@ -404,15 +406,21 @@ export function compactReportLines(src: readonly string[]): string[] {
     }
     return out;
   };
+  const sectionKeepsContent = (i: number): boolean => {
+    const own = level(src[i]);
+    for (let k = i + 1; k < src.length; k++) {
+      const h = level(src[k]);
+      if (h > 0 && h <= own) return false;
+      if (h === 0 && keep[k] && src[k].trim() !== '') return true;
+    }
+    return false;
+  };
   const out: string[] = [];
   for (let i = 0; i < src.length; i++) {
     if (!keep[i]) continue;
     const line = src[i];
-    if (/^#{1,6} /.test(line.trim())) {
-      let j = i + 1;
-      while (j < src.length && src[j].trim() === '') j++;
-      const block = blockAfter(j);
-      if (block.length > 0 && !block.some(k => keep[k])) continue;
+    if (level(line) > 0) {
+      if (!sectionKeepsContent(i)) continue;
     } else if (/:\s*$/.test(line)) {
       const block = blockAfter(i + 1);
       if (block.length > 0 && !block.some(k => keep[k])) {
@@ -1475,6 +1483,10 @@ export function registerLeakReport(server: McpServer): void {
             : {path: null, note: null};
         const namedSettlePath =
           include_settle !== false ? segmentSettle.path : null;
+        // The table below is not part of a section printed above it.
+        if (lines.some(l => l.startsWith('### '))) {
+          lines.push('### Growing classes', '');
+        }
         if (include_settle !== false && segmentSettle.note != null) {
           lines.push(`> ⚠️ **Settle:** ${segmentSettle.note}`, '');
         }

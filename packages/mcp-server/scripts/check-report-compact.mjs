@@ -228,6 +228,8 @@ test('leak_report compact drops a heading it emptied and closes an intro it empt
     '- 40 samples over 300s: heap 200 MB → max 210 MB',
     '- 17 XHR/fetch, 0 unhandled rejection(s)',
     '',
+    '### Growing classes',
+    '',
     '| Class | Δ |',
     '|---|--:|',
     '| Object | +4,555 |',
@@ -246,4 +248,81 @@ test('leak_report compact drops a heading it emptied and closes an intro it empt
   assert.match(out, /the one that grew \(`compact: false` lists them\)\.$/m);
   assert.doesNotMatch(out, /grew:$/m);
   assert.match(out, /### Inside `Object`/);
+  assert.match(out, /^### Growing classes$/m);
+});
+
+test('leak_report compact keeps a heading whose table follows its prose', async () => {
+  const {compactReportLines} = await load('tools/leak-report.js');
+  const out = compactReportLines([
+    '## Leak report (3 snapshots)',
+    '',
+    '### Retained growth',
+    '',
+    'Explanatory prose the compact form drops.',
+    '',
+    '| Class | Δ |',
+    '|---|--:|',
+    '| Object | +4,555 |',
+  ]).join('\n');
+  assert.match(out, /### Retained growth\n+\| Class/);
+});
+
+test('leak_report compact drops a heading left with only an emptied sub-heading', async () => {
+  const {compactReportLines} = await load('tools/leak-report.js');
+  const out = compactReportLines([
+    '## Section',
+    '',
+    '### Sub',
+    '',
+    'Explanatory prose the compact form drops.',
+    '',
+    '## Next',
+    '',
+    '| Class | Δ |',
+    '|---|--:|',
+  ]).join('\n');
+  assert.doesNotMatch(out, /## Section|### Sub/);
+  assert.match(out, /## Next/);
+});
+
+test('leak_report puts the growth table under its own heading after a samples section', async () => {
+  const report = await toolFrom(
+    'tools/leak-report.js',
+    'registerLeakReport',
+    'memlab_leak_report',
+  );
+  const dir = path.join(tmp, 'with-samples');
+  fs.mkdirSync(dir, {recursive: true});
+  globalThis.__reportSectionGrowth = [];
+  const rungs = [0, 1].map(i => {
+    for (let k = 0; k < 2000; k++) {
+      globalThis.__reportSectionGrowth.push({k});
+    }
+    return {
+      index: i,
+      path: v8.writeHeapSnapshot(path.join(dir, `rung_0${i}.heapsnapshot`)),
+      cycles: i * 50,
+    };
+  });
+  fs.writeFileSync(
+    path.join(dir, 'run.json'),
+    JSON.stringify({run_id: 'with-samples', rungs, totals: {cycles: 50}}),
+  );
+  fs.writeFileSync(
+    path.join(dir, 'samples.jsonl'),
+    Array.from({length: 10}, (_, i) =>
+      JSON.stringify({t_s: i * 2, heap_mb: 50, xhr: i}),
+    ).join('\n'),
+  );
+  const full = await report({run_dir: dir});
+  const compact = await report({run_dir: dir});
+  assert.match(compact, /^_Compact: this run was already described/m);
+  for (const text of [full, compact]) {
+    const lines = text.split('\n');
+    const samples = lines.indexOf('### Between rungs (samples.jsonl)');
+    const growing = lines.indexOf('### Growing classes');
+    assert.ok(samples >= 0 && growing > samples, text);
+    const table = lines.findIndex((l, i) => i > samples && l.startsWith('|'));
+    assert.ok(table > growing, text);
+  }
 });
