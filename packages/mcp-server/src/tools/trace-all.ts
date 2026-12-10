@@ -33,6 +33,7 @@ import {
   formatBytes,
   formatNumber,
   markdownTable,
+  newestNodes,
   stratifyNodes,
   toolResult,
 } from '../utils.js';
@@ -119,18 +120,7 @@ export function selectPopulation(
     : out;
 }
 
-/**
- * The `n` newest of a population: highest heap-object ids first. V8 hands out
- * odd ids in allocation order, so they rank by age; even (native/synthetic)
- * ids have no age and only fill a sample the odd ones cannot.
- */
-export function newestNodes(all: IHeapNode[], n: number): IHeapNode[] {
-  if (all.length <= n) return all;
-  const odd = all.filter(x => x.id % 2 === 1).sort((a, b) => b.id - a.id);
-  if (odd.length >= n) return odd.slice(0, n);
-  const even = all.filter(x => x.id % 2 === 0).sort((a, b) => b.id - a.id);
-  return [...odd, ...even].slice(0, n);
-}
+export {newestNodes};
 
 /**
  * The id range a `newestNodes` cohort spans: its odd (aged) ids, plus how
@@ -291,11 +281,11 @@ export function registerTraceAll(server: McpServer): void {
           'Trace a STRATIFIED sample of this many objects instead of the first `max_trace`, spread across the id range and retained-size deciles. Hitting `max_trace` truncates off the TOP of the population, which is id order — the oldest instances, which is the cohort least likely to contain the leak, and the report then says "partial sweep" without saying partial in which direction. This tool exists to find minority paths a 10-instance sample misses, and on a population too big to trace whole it was simply avoided instead. A stratified 5,000 still finds a 3% cluster; the first 5,000 by id may not contain one.',
         ),
       sample_order: z
-        .enum(['spread', 'newest'])
+        .enum(['spread', 'newest', 'stratified'])
         .optional()
         .default('spread')
         .describe(
-          'With `sample_target`: `spread` (default) is the stratified sample; `newest` takes the `sample_target` instances with the highest heap-object ids — allocated last, so on a growing population the cohort that grew. Compare the two when the newest instances may be retained differently from the old ones.',
+          'With `sample_target`: `spread` (default; `stratified` is the same) is the stratified sample; `newest` takes the `sample_target` instances with the highest heap-object ids — allocated last, so on a growing population the cohort that grew. Compare the two when the newest instances may be retained differently from the old ones. `sample_strategy` is read as this, as memlab_retainer_summary names it.',
         ),
       exclude_dev: z
         .boolean()

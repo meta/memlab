@@ -39,6 +39,9 @@ const PARAM_ALIASES: Record<string, string[]> = {
   compact: ['summary_only'],
   n: ['sample_target'],
   sample: ['sample_target'],
+  limit: ['n'],
+  sample_order: ['sample_strategy'],
+  sample_strategy: ['sample_order'],
 };
 
 /**
@@ -55,6 +58,7 @@ const SHAPE_ALIASES: Array<{from: string[]; to: string; list: boolean}> = [
     list: true,
   },
   {from: ['node_ids'], to: 'node_id', list: false},
+  {from: ['class_name', 'className', 'class_names'], to: 'classes', list: true},
   {
     from: [
       'snapshot',

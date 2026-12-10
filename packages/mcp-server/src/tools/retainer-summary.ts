@@ -18,6 +18,7 @@ import {
   collapseRepeatedLabels,
   errorResult,
   filterLargestObjectsCounted,
+  newestOfPopulation,
   sampleAcrossPopulation,
   formatBytes,
   toolResult,
@@ -475,18 +476,18 @@ export function registerRetainerSummary(server: McpServer): void {
           'Specific node IDs to analyze instead of searching by class name. Use this with example_node_ids from duplicated_strings or other tools.',
         ),
       sample_strategy: z
-        .enum(['by-size', 'stratified'])
+        .enum(['by-size', 'stratified', 'newest', 'spread'])
         .optional()
         .default('by-size')
         .describe(
-          'How to choose the sampled instances. `by-size` (default) takes the N largest by retained size — right for "what is big", biased for "is this one root cause?", because it draws from whichever subtree is largest and so returns a uniform answer routinely. `stratified` spreads the sample across the id range (oldest → newest, which separates the growth cohort from the static population) and across retained-size deciles. Use it whenever you are about to conclude that a population has a single root cause.',
+          'How to choose the sampled instances. `by-size` (default) takes the N largest by retained size — right for "what is big", biased for "is this one root cause?", because it draws from whichever subtree is largest and so returns a uniform answer routinely. `stratified` (or `spread`) spreads the sample across the id range (oldest → newest, which separates the growth cohort from the static population) and across retained-size deciles. Use it whenever you are about to conclude that a population has a single root cause. `newest` takes the N highest heap-object ids: allocated last, so on a growing population the cohort that grew. The same values as memlab_trace_all\'s `sample_order`, which is read as this.',
         ),
       sample: z
         .number()
         .optional()
         .default(10)
         .describe(
-          'Number of instances to sample, picked from the largest by retained size (default 10). Only applies when using class_name.',
+          'Number of instances to sample (default 10), picked by `sample_strategy` (the largest by retained size unless set). Applies to class_name, name_prefix and shape.',
         ),
       max_depth: z
         .number()
@@ -549,9 +550,11 @@ export function registerRetainerSummary(server: McpServer): void {
         filter: (n: IHeapNode) => boolean,
         limit: number,
       ) =>
-        sample_strategy === 'stratified'
+        sample_strategy === 'stratified' || sample_strategy === 'spread'
           ? sampleAcrossPopulation(snap, filter, limit)
-          : filterLargestObjectsCounted(snap, filter, limit);
+          : sample_strategy === 'newest'
+            ? newestOfPopulation(snap, filter, limit)
+            : filterLargestObjectsCounted(snap, filter, limit);
 
       try {
         const snapshot = getSnapshot();

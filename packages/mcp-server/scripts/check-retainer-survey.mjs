@@ -14,7 +14,10 @@
  * `sample_target` (param-aliases.ts), and `memlab_retainer_summary` on one
  * listed id pointing at the survey instead of claiming a single root cause;
  * `class_name` in trace_all and `memlab_what_if` selecting instances only,
- * not the constructor, prototype, code or string named after the class.
+ * not the constructor, prototype, code or string named after the class;
+ * `sample_strategy: "newest"` in retainer_summary, the sample_order /
+ * sample_strategy names read as each other, and memlab_cohort_owners taking
+ * `class_name` / `limit`.
  *
  *   npm run build-pkg && node scripts/check-retainer-survey.mjs
  *
@@ -40,6 +43,7 @@ const {registerTraceAll, newestNodes, cohortIdRange} =
   await load('tools/trace-all.js');
 const {registerRetainerSummary} = await load('tools/retainer-summary.js');
 const {registerWhatIf} = await load('tools/what-if.js');
+const {registerCohortOwners} = await load('tools/cohort-owners.js');
 const {translateAliases} = await load('param-aliases.js');
 const {withSnapshotAt} = await load('snapshot-borrow.js');
 const core = (await import('@memlab/core')).default;
@@ -82,6 +86,7 @@ const file = v8.writeHeapSnapshot(path.join(dir, 's.heapsnapshot'));
 const trace = handlerOf(registerTraceAll);
 const whatIf = handlerOf(registerWhatIf);
 const summary = handlerOf(registerRetainerSummary);
+const cohort = handlerOf(registerCohortOwners);
 const defaults = {
   framework_filter: true,
   limit: 8,
@@ -192,4 +197,48 @@ test('class_name selects the instances, not what V8 names after the class', asyn
     );
     assert.match(freed, /- Population: 80 object\(s\)/, freed);
   });
+});
+
+test('retainer_summary sample_strategy newest samples the newest cohort', async () => {
+  await withSnapshotAt(file, async () => {
+    const text = textOf(
+      await summary.handler({
+        class_name: 'SurveyItemFixture',
+        sample: 10,
+        sample_strategy: 'newest',
+        framework_filter: false,
+        exclude_dev: true,
+      }),
+    );
+    assert.match(text, /surveyNewMap/, text);
+    assert.doesNotMatch(text, /surveyOldList/, text);
+  });
+});
+
+test('sample_order and sample_strategy are read as each other, with the same values', () => {
+  const onSummary = translateAliases(
+    {class_name: 'X', sample_order: 'newest'},
+    summary.shape,
+  );
+  assert.equal(onSummary.args.sample_strategy, 'newest');
+  assert.equal(onSummary.args.sample_order, undefined);
+  assert.equal(summary.shape.sample_strategy.safeParse('spread').success, true);
+  const onTrace = translateAliases(
+    {class_name: 'X', sample_strategy: 'newest'},
+    trace.shape,
+  );
+  assert.equal(onTrace.args.sample_order, 'newest');
+  assert.equal(trace.shape.sample_order.safeParse('stratified').success, true);
+});
+
+test('cohort_owners reads class_name as classes and limit as n', () => {
+  const r = translateAliases({class_name: 'Foo', limit: 50}, cohort.shape);
+  assert.deepEqual(r.args.classes, ['Foo']);
+  assert.equal(r.args.n, 50);
+  assert.equal(r.args.class_name, undefined);
+  assert.equal(r.args.limit, undefined);
+  // A tool that declares class_name keeps it.
+  const own = translateAliases({class_name: 'Foo', limit: 5}, summary.shape);
+  assert.equal(own.args.class_name, 'Foo');
+  assert.equal(own.args.classes, undefined);
 });

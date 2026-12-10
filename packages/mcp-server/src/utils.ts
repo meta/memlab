@@ -558,6 +558,32 @@ export function stratifyNodes(all: IHeapNode[], limit: number): IHeapNode[] {
 }
 
 /**
+ * The `n` newest of a population: highest heap-object ids first. V8 hands out
+ * odd ids in allocation order, so they rank by age; even (native/synthetic)
+ * ids have no age and only fill a sample the odd ones cannot.
+ */
+export function newestNodes(all: IHeapNode[], n: number): IHeapNode[] {
+  if (all.length <= n) return all;
+  const odd = all.filter(x => x.id % 2 === 1).sort((a, b) => b.id - a.id);
+  if (odd.length >= n) return odd.slice(0, n);
+  const even = all.filter(x => x.id % 2 === 0).sort((a, b) => b.id - a.id);
+  return [...odd, ...even].slice(0, n);
+}
+
+/** `sampleAcrossPopulation`, taking the newest `limit` instead. */
+export function newestOfPopulation(
+  snapshot: IHeapSnapshot,
+  filter: (node: IHeapNode) => boolean,
+  limit: number,
+): {nodes: IHeapNode[]; matched: number} {
+  const all: IHeapNode[] = [];
+  snapshot.nodes.forEach(node => {
+    if (filter(node)) all.push(node);
+  });
+  return {nodes: newestNodes(all, limit), matched: all.length};
+}
+
+/**
  * The best `k` of a stream, kept in a bounded min-heap: O(log k) per item
  * instead of an O(k) insertion and copy, so asking for a deep page (a large
  * `k`) does not multiply the cost of a full-heap scan by `k`. `cmp(a, b) < 0`
