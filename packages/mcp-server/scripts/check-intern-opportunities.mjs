@@ -15,7 +15,8 @@
  * called a double buffer only when its copies sit in two datasets, not in
  * sibling records of one collection, read from the group's own copies, and
  * the verdict names where a ~2× group sits and yields to a larger bucket; a
- * group held only by pending async work is in flight, out of the headline;
+ * group held only by pending async work is in flight, out of the headline,
+ * read from its own copies when another group holds the same value;
  * over-cap duplication is split by copies per value, with a fix per group;
  * `daily_sweep` screens several files, one row each.
  *
@@ -164,6 +165,27 @@ const overCap = snapshotWith('overcap', () => {
     }
   }
   return {traces, manifests};
+});
+
+// The same values in kept records, allocated first, and in a working set
+// held only by a suspended async function: two groups, one top value.
+const inFlightSharedValue = snapshotWith('inflight-shared', () => {
+  const kept = Array.from({length: 3000}, (_, i) => ({
+    content: mk('content', i % 500),
+    kept: 'kept',
+  }));
+  let release = null;
+  (async () => {
+    const working = Array.from({length: 3000}, (_, i) => ({
+      content: mk('content', i % 500),
+      state: 'working',
+    }));
+    await new Promise(resolve => {
+      release = resolve;
+    });
+    return working.length;
+  })();
+  return {kept, release};
 });
 
 // Rows as arrays (a query result in rowsAsArray form): each index is a column.
@@ -323,6 +345,16 @@ test('the structural verdict cites a ~2x group, not the top group', async () => 
   assert.match(
     text,
     /^Verdict: mostly \*\*cross-load\*\* .* NOT a double buffer — the copies of a sample value sit in sibling records \(`\["run-\d+"\]` and `\["run-\d+"\]`\)/m,
+    text,
+  );
+});
+
+test("in flight is read from the group's own copies of a shared value", async () => {
+  const text = await run(inFlightSharedValue);
+  assert.match(text, /\| \.content[^|]*⏳[^|]*\| \{[^}|]*state[^}|]*\} /, text);
+  assert.match(
+    text,
+    /\| \.content(?:(?!⏳)[^|])*\| \{[^}|]*kept[^}|]*\} /,
     text,
   );
 });

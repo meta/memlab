@@ -105,7 +105,10 @@ function overCapHint(g: InternGroup): string {
 /** Cross-load groups whose copy layout is read (two dominator walks each). */
 const LAYOUT_GROUPS = 5;
 
-/** Copies of each value kept per group, for reading where they sit. */
+/**
+ * Copies of each value kept per group, for reading where they sit and
+ * whether they are in flight (at least IN_FLIGHT_SAMPLES).
+ */
 const GROUP_COPY_SAMPLES = 3;
 
 // The canonical parse-boundary intern fix caps at 128 chars (the skill's
@@ -1036,13 +1039,11 @@ export function registerInternOpportunities(server: McpServer): void {
         groups.sort((a, b) => b.savingsIfInterned - a.savingsIfInterned);
         const shown = groups.slice(0, limit);
 
-        // In flight: most sampled copies of the group's top value are held
-        // only through pending async work. A dominator walk per copy.
+        // In flight: most sampled copies of the group's top value, held
+        // through this group, are held only through pending async work. A
+        // dominator walk per copy.
         for (const g of shown) {
-          const top = g.topStrings[0];
-          const ids = (
-            top != null ? (stringMap.get(top.value)?.exampleIds ?? []) : []
-          ).slice(0, IN_FLIGHT_SAMPLES);
+          const ids = g.topCopyIds.slice(0, IN_FLIGHT_SAMPLES);
           let hits = 0;
           let via: IHeapNode | null = null;
           for (const id of ids) {
