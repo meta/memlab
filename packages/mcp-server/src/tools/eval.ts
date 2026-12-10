@@ -2217,6 +2217,7 @@ const HELPER_NAMES = [
   'moduleExportProp',
   'moduleSource',
   'newest',
+  'node',
   'nodeBrief',
   'nodesByClass',
   'numbersCaptured',
@@ -2373,7 +2374,9 @@ export function helperHelp(name?: string): string {
     .map(([, h]) => {
       const sig =
         h.signature.length > 56 ? `${h.signature.slice(0, 55)}…` : h.signature;
-      const what = firstSentence(h.purpose, 40);
+      // Clipped to fit every helper under the result budget; `help(name)`
+      // prints one in full.
+      const what = firstSentence(h.purpose, 36);
       return what !== '' ? `${sig} — ${what}` : sig;
     });
   const aliases = Object.entries(HELPER_ALIASES)
@@ -6940,6 +6943,19 @@ export async function runEval({
       Object.defineProperty(out, 'missing', {value: missing});
       return out;
     };
+    // One node by id (`123`, `"@123"`) or by anything with an `id`: the
+    // node itself, a brief, a mapEntryNodes row's `keyNode`.
+    const nodeHelper = (x: unknown): unknown => {
+      if (x == null) return null;
+      const id =
+        typeof x === 'number'
+          ? x
+          : typeof x === 'string' && /^@?\d+$/.test(x.trim())
+            ? Number(x.trim().replace(/^@/, ''))
+            : toNodeId(x as NodeRef);
+      const n = typeof id === 'number' ? nodeByIdOrStray(snapshot, id) : null;
+      return n != null ? wrapNode(n) : null;
+    };
     // Cross-SESSION persistence. `save`/`load` above are scoped to the current
     // snapshot and dropped when it is unloaded, which is right for an id list
     // (ids are per-capture) and wrong for a derived fact — a decoded cap, a
@@ -7357,6 +7373,7 @@ export async function runEval({
       load,
       listSaved,
       byIds,
+      node: nodeHelper,
       remember,
       recall,
       defineFn,
@@ -8500,6 +8517,7 @@ function describeEnv(section?: string): string {
  */
 export const HELPER_RETURNS: Readonly<Record<string, string>> = {
   byIds: 'nodes[]',
+  node: 'node | null',
   byClass: 'ids[]',
   byTypename: 'ids[]',
   byShape: 'ids[]',
@@ -8665,7 +8683,7 @@ function describeEnvLines(): string[] {
     '- `helpers.numbersCaptured() -> boolean` — whether this capture recorded numeric values.',
     '- `helpers.stringValue(nodeOrId, {maxLen=10000, slices="parent"}) -> string` — text of any string node. Flattens `(concatenated string)` ropes and reads a `(sliced string)` as its whole parent (the snapshot records no slice offset); `slices: "marker"` renders `‹slice›` instead, for grouping. The snapshot keeps only the first 1,024 chars of a flat string, so a longer one comes back cut (with a warning): its `.length` is not the string length, and equal texts are the same string only if `self_size` matches too. `toStringNode().stringValue` returns `<sliced string of @id>` for a slice and throws on a broken rope.',
     '- `helpers.mapEntries(mapId, limit=1000) -> [{key, value}]` and `helpers.setElements(setId, limit=1000) -> [brief]` — CORRECT Map/Set/WeakMap enumeration. Handles browser `internal`-typed backing slots and SMI-value gaps (naive `type === "element"` filtering or positional `[i],[i+1]` pairing silently returns 0 / mispairs). Each brief is a plain summary `{id, name, type, self_size, retained_size, string}`, NOT a node: `.references` on it is undefined. A call that hits its limit prints a warning.',
-    '- `helpers.mapEntryNodes(mapId, limit?) -> [{keyNode, valueNode}]` and `helpers.setElementNodes(setId, limit?) -> [node]` — the same enumeration returning NODES (`.references`, `.self_size`, `.id` work; `valueNode` is null for an SMI value), with no default cap. Use these to count entries or walk into them. `helpers.entryNodes` is the same helper as `mapEntryNodes`, and a Map row of `mapEntries` / `entries` also answers `.keyNode` / `.valueNode` (not printed). All four also take the backing store of a Map or Set (`table`), or a hidden class (`system / Map`) that only one Map/Set uses, and read the owning collection (with a note).',
+    '- `helpers.mapEntryNodes(mapId, limit?) -> [{keyNode, valueNode}]` and `helpers.setElementNodes(setId, limit?) -> [node]` — the same enumeration returning NODES (`.references`, `.self_size`, `.id` work; `valueNode` is null for an SMI value), with no default cap. A row has exactly those two fields: `row.key`, `row.value` and `row[0]` are undefined, so read a string key as `helpers.stringValue(row.keyNode)` and a value as `row.valueNode`. Use these to count entries or walk into them. `helpers.entryNodes` is the same helper as `mapEntryNodes`, and a Map row of `mapEntries` / `entries` also answers `.keyNode` / `.valueNode` (not printed). All four also take the backing store of a Map or Set (`table`), or a hidden class (`system / Map`) that only one Map/Set uses, and read the owning collection (with a note).',
     "- `helpers.props(nodeOrId) -> {prop: scalar | {ref, name, type}}` and `helpers.getProp(nodeOrId, name)` — read an object's own properties without the `for (const e of n.references) …` boilerplate. Number-valued props surface as a ref to a `smi number`/`heap number` node; their actual numeric value is not in the snapshot format. ⚠️ **`props()` is for INSPECTION, not for SHAPE MATCHING** — on a node with no `property` edges it falls back to a named internal/shortcut/hidden edge walk and adds `length`/`map`/`__via`/`__note`, so a shape test written against `Object.keys(props(id))` returns ZERO matches on objects that plainly have the shape. Use the next line for that. On a global proxy (`Window / <url>`, `[JSGlobalProxy]`, which holds no page globals) `getProp` reads through its `global_object` edge.",
     '- `helpers.global(name?) -> node | null` — the value of a page global (a property of the main realm\'s global object: the `[JSGlobalObject]` with the most edges, else the object behind `Window / <url>`, else the Node.js `global` object), e.g. `helpers.global("clearInterval")`; no `name` returns the global object itself. The main realm\'s globals are where most owner paths start.',
     '- `helpers.shapeKeys(nodeOrId) -> Set<string>`, `helpers.ownProps(nodeOrId) -> {…}` (also `for (const [name, value] of helpers.ownProps(id))`), `helpers.ownPropNodes(nodeOrId) -> [[name, node]]`, `helpers.hasShape(nodeOrId, ["a","b"], {exact?, exclude?}) -> boolean` — own JS properties ONLY (`property` edges, no `__proto__`, no fallback, no provenance keys). **This is the correct way to ask "what shape is this object".** `hasShape(id, ["element","record"], {exact: true})` is the whole test.',
@@ -8747,6 +8765,7 @@ function describeEnvLines(): string[] {
     '- `helpers.load(name) -> value` — read a saved set back in a later call. Throws with the list of known names if it does not exist.',
     '- `helpers.listSaved() -> names[]`, or call the tool with `mode:"list_saved"` for names + shapes.',
     '- `helpers.byIds(idsOrSavedName) -> nodes[]` — the nodes for an id list or a saved name (ids that resolve to nothing are skipped; `.missing` counts them). `restrict_to_ids: "<name>"` (tool parameter) limits the node walk to a saved id list.',
+    '- `helpers.node(idOrNode) -> node | null` — one node by id or `"@id"`. Also takes anything with an `id` (a brief, a row\'s `keyNode`); natives included, null when absent.',
     'Save plain data (ids, counts, strings) — NOT node objects or proxies. Sets last for the session and record the snapshot they were saved against; reading one on another snapshot is refused unless `{allowCrossSnapshot: true}`, so a saved id list is not silently read against the wrong capture.',
     'Typical shape: call 1 `save_as:"candidates"` builds the id list; call 2 does `const ids = helpers.load("candidates");` and measures them; call 3 traces only the survivors.',
     '',

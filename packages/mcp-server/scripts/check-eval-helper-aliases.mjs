@@ -12,7 +12,8 @@
  * Helper aliases in `memlab_eval` (tools/eval.ts): `helpers.entryNodes` is
  * `mapEntryNodes`, the lint accepts it, `mapEntries` / `entries` rows of a
  * Map answer `.keyNode` / `.valueNode` without printing them, and
- * `helpers.help()` lists the aliases. A saved value (`save_as`,
+ * `helpers.help()` lists the aliases; `helpers.node` reads one node by id,
+ * and describe_env says what a `mapEntryNodes` row holds. A saved value (`save_as`,
  * `helpers.save`) keeps node briefs, never the nodes, which reach the whole
  * snapshot.
  *
@@ -94,6 +95,31 @@ test('helpers.entryNodes is mapEntryNodes, and runs past the lint', async () => 
     mode: 'lint',
   });
   assert.match(lint.text, /All exist/, lint.text);
+});
+
+test('helpers.node reads one node by id, "@id" or anything with an id', async () => {
+  const {value, text, isError} = await evalOn({
+    code: `${map} const row = helpers.mapEntryNodes(m)[0]; const a = helpers.node(m.id ?? m); const b = helpers.node('@' + a.id); const c = helpers.node(helpers.nodeBrief(a)); const k = helpers.node(row.valueNode); result = {same: a.id === b.id && b.id === c.id, refs: a.references.length > 0, key: k.id === row.valueNode.id, none: helpers.node(null), noKey: row.key === undefined && row[0] === undefined};`,
+  });
+  assert.equal(isError, false, text);
+  assert.deepEqual(
+    value,
+    {same: true, refs: true, key: true, none: null, noKey: true},
+    text,
+  );
+  const lint = await evalOn({code: 'result = helpers.node(1);', mode: 'lint'});
+  assert.match(lint.text, /All exist/, lint.text);
+});
+
+test('describe_env says what a mapEntryNodes row holds, and documents helpers.node', async () => {
+  const {text} = await evalOn({mode: 'describe_env', section: 'collection'});
+  assert.match(
+    text,
+    /A row has exactly those two fields: `row\.key`, `row\.value` and `row\[0\]` are undefined/,
+    text,
+  );
+  const all = await evalOn({mode: 'describe_env'});
+  assert.match(all.text, /`helpers\.node\(idOrNode\) -> node \| null`/);
 });
 
 test('mapEntries / entries rows answer keyNode and valueNode, unprinted', async () => {
