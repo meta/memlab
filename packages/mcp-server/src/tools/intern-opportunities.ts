@@ -1376,9 +1376,18 @@ export function registerInternOpportunities(server: McpServer): void {
         // structural duplication, not a stale+fresh double buffer, and must
         // not be called a retention bug. Two dominator walks per group.
         const layouts = new Map<InternGroup, CopyLayout>();
-        for (const g of shown
-          .filter(x => x.crossLoad && !x.coRetained && !x.inFlight)
-          .slice(0, LAYOUT_GROUPS)) {
+        // The first groups with the raw flag (the retention check reads
+        // them), and the first in the crossLoad bucket (the structural
+        // verdict reads only those), so neither starves the other.
+        const flagged = shown.filter(
+          x => x.crossLoad && !x.coRetained && !x.inFlight,
+        );
+        for (const g of new Set([
+          ...flagged.slice(0, LAYOUT_GROUPS),
+          ...flagged
+            .filter(x => bucketOf(x) === 'crossLoad')
+            .slice(0, LAYOUT_GROUPS),
+        ])) {
           const l = copyLayout(snapshot, g.layoutCopyIds, g.totalSize);
           if (l != null) layouts.set(g, l);
         }

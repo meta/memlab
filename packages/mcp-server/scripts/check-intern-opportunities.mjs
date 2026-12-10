@@ -191,6 +191,26 @@ const overCapMixed = snapshotWith('overcap-mixed', () => {
   return notes;
 });
 
+// Four framework-owned cross-load groups ranked between a large 4x group
+// and the 2x sibling records: the raw cross-load flag alone fills the
+// layout slots before the sibling records.
+const slotStarved = snapshotWith('slots', () => {
+  const runs = new Map();
+  for (let r = 0; r < 300; r++) {
+    const ids = [];
+    for (let k = 0; k < 9; k++) ids.push(mk('job', Math.floor(r / 2) * 9 + k));
+    runs.set(`run-${r}`, {run: r, job_ids: ids});
+  }
+  const tags = Array.from({length: 10000}, (_, i) => ({
+    tag: mk('tag', i % 2500),
+    n: i,
+  }));
+  const headers = ['x-a', 'x-b', 'x-c', 'x-d'].map(h =>
+    Array.from({length: 1800}, (_, i) => ({[h]: mk(h, i % 300)})),
+  );
+  return {tags, headers, runs};
+});
+
 // The same values in kept records, allocated first, and in a working set
 // held only by a suspended async function: two groups, one top value.
 const inFlightSharedValue = snapshotWith('inflight-shared', () => {
@@ -430,4 +450,13 @@ test('daily_sweep refuses a file over the per-file limit before parsing it', asy
   } finally {
     delete process.env.MEMLAB_MAX_FILE_SIZE_MB;
   }
+});
+
+test('cross-load groups in other buckets do not take every layout slot', async () => {
+  const text = await run(slotStarved);
+  assert.match(
+    text,
+    /^Verdict: mostly \*\*cross-load\*\* .* NOT a double buffer — the copies of a sample value sit in sibling records \(`\["run-\d+"\]` and `\["run-\d+"\]`\)/m,
+    text,
+  );
 });
