@@ -29,6 +29,12 @@ line:
 memlab-cli script steps.jsonl
 ```
 
+When the server answers a call with a background job (a slow ladder tool, or
+`async: true`), `call` and `script` wait for the job and print its result
+before the next call runs, so no result is left behind when the command ends.
+Against a `serve` socket (below), a job the call asked for (`memlab_start_job`,
+`background: true`, `async: true`) is left running there, to collect later.
+
 ## Keep Snapshots Loaded Between Commands
 
 Loading a large snapshot can take minutes, and each `call` or `script` starts

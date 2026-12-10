@@ -153,6 +153,8 @@ memlab-cli script --socket /tmp/memlab.sock steps.jsonl
 memlab-cli stop --socket /tmp/memlab.sock
 ```
 
+A call that the server moves to a background job (a ladder tool predicted to run past the foreground budget, or `memlab_eval_across({async: true})`) is waited for before the next call runs: the CLI polls `memlab_job_status` and prints the job's result in place of the job notice, so a script never ends with a result nobody collected. Against a `serve` socket, a job the call asked for (`memlab_start_job`, `background: true`, `async: true`) is left running on the resident server to collect later; without `--socket` every job is waited for, because the server exits with the CLI.
+
 `script` output, and every call against a `serve` socket, is terse, with no "Next:" suggestions. Tables, verdicts, warnings, retainer paths, data results and the calls a line names are kept. Set `MEMLAB_CLI_VERBOSE=1` for the full text; on a socket client it applies to that client's calls. The CLI runs `dist/index.js` next to itself unless `MEMLAB_MCP_SERVER` points at a different server entry point.
 
 Two flags, placed right after the command, are for a program that wraps the CLI:

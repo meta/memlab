@@ -29,7 +29,9 @@
  *
  * `script` (and multiple `call` pairs) reuse ONE server process, which matters:
  * the server is stateful and a large snapshot costs minutes to load, so a
- * process per call pays that repeatedly.
+ * process per call pays that repeatedly. A call that the server answers with
+ * a background job is collected with `memlab_job_status` before the next one
+ * runs, since a script has no later turn to collect it.
  *
  * Across invocations, `serve --socket <path>` keeps one server resident and
  * `call` / `script` with `--socket <path>` run against it, so loaded snapshots
@@ -829,7 +831,7 @@ async function callViaSocket(socketPath, specs, flags) {
           // A lost connection fails every remaining call, each reported.
           reply = {error: err?.message ?? String(err)};
         }
-        const result =
+        let result =
           reply.error != null
             ? {tool: spec.tool ?? spec.cmd, is_error: true, error: reply.error}
             : {
@@ -837,6 +839,38 @@ async function callViaSocket(socketPath, specs, flags) {
                 is_error: reply.is_error === true,
                 text: reply.text,
               };
+        // The resident server keeps a job the call asked for, to collect in
+        // a later invocation; one the server moved the call to is waited for
+        // here, where the script expects its answer.
+        const job =
+          result.error == null && !askedForJob(spec)
+            ? startedJobId(spec.tool, result.text)
+            : null;
+        if (job != null) {
+          try {
+            result = await collectJob(
+              async (tool, args) => {
+                const r = await send({
+                  tool,
+                  args,
+                  ...(wantsVerbose() ? {verbose: true} : {}),
+                });
+                if (r.error != null) {
+                  throw new Error(r.error);
+                }
+                return {text: r.text, isError: r.is_error === true};
+              },
+              result,
+              job,
+            );
+          } catch (err) {
+            result = {
+              tool: spec.tool,
+              is_error: true,
+              error: `lost background job \`${job}\`: ${err?.message ?? err}`,
+            };
+          }
+        }
         results.push(result);
         printResult(flags.json, result);
       }),
@@ -847,6 +881,63 @@ async function callViaSocket(socketPath, specs, flags) {
     console.log(JSON.stringify(results));
   }
   return exitStatus(results, flags);
+}
+
+/**
+ * The id of the background job an answer started or attached to, else null.
+ * Every such answer names the job and the `memlab_job_status` call that
+ * collects it.
+ */
+function startedJobId(tool, text) {
+  if (tool === 'memlab_job_status' || typeof text !== 'string') {
+    return null;
+  }
+  const id = /\bjob `([0-9a-f]{6,})`/.exec(text)?.[1];
+  return id != null && text.includes(`memlab_job_status({job_id: "${id}"`)
+    ? id
+    : null;
+}
+
+/** True when the call asked for a job itself, rather than being moved to one. */
+function askedForJob(spec) {
+  const args = spec.args ?? {};
+  return (
+    spec.tool === 'memlab_start_job' ||
+    args.background === true ||
+    args.async === true
+  );
+}
+
+/**
+ * Wait for job `id` with `call(tool, args) -> {text, isError}`, and return
+ * `result` with the job's answer in place of the notice that started it.
+ *
+ * A script or `call` has no later turn in which to collect a job, and a
+ * server started for one session exits with the CLI, taking its jobs along:
+ * ladder tools and `memlab_eval_across` calls that returned a job notice in a
+ * script never delivered their results.
+ */
+async function collectJob(call, result, id, started = Date.now()) {
+  const res = await call('memlab_job_status', {job_id: id, wait_s: 90});
+  let state = null;
+  try {
+    state = JSON.parse(res.text.split('\n')[0])?.state ?? null;
+  } catch {
+    // Not the one-line progress answer: the job has ended.
+  }
+  if (state === 'running' && res.isError !== true) {
+    // Each poll waits up to 90 s server-side, so this does not spin.
+    return collectJob(call, result, id, started);
+  }
+  const secs = Math.max(1, Math.round((Date.now() - started) / 1000));
+  return {
+    ...result,
+    job_id: id,
+    is_error:
+      res.isError === true ||
+      /^Job `[0-9a-f]+` \(`[^`]+`\): \*\*(error|abandoned)\*\*/.test(res.text),
+    text: `(memlab-cli waited ${secs} s for background job \`${id}\`, which a script has no later turn to collect.)\n\n${res.text}`,
+  };
 }
 
 /**
@@ -886,6 +977,16 @@ async function callDirect(client, specs, flags) {
         } else {
           const res = await client.callTool(spec.tool, spec.args ?? {});
           result = {tool: spec.tool, is_error: res.isError, text: res.text};
+          // This session's server exits with the CLI, and its jobs with it,
+          // so even a job the call asked for is collected now.
+          const job = startedJobId(spec.tool, res.text);
+          if (job != null) {
+            result = await collectJob(
+              (tool, args) => client.callTool(tool, args),
+              result,
+              job,
+            );
+          }
         }
         results.push(result);
         printResult(flags.json, result);
@@ -938,7 +1039,7 @@ async function main() {
         '  call <tool> <json> [...]    call one or more tools in ONE server session',
         '  script <file.jsonl>         run {"tool":..,"args":{..}} lines in ONE session',
         '                              (terse notes, no "Next:" suggestions; MEMLAB_CLI_VERBOSE=1 for the full text,',
-        '                              also against a `serve` process)',
+        '                              also against a `serve` process; a call moved to a background job is waited for)',
         '  serve --socket <path>       keep ONE server resident across invocations',
         '  call|script --socket <path> ...   run against a `serve` process (snapshots stay loaded)',
         '  stop --socket <path>        shut a `serve` process down',
