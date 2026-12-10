@@ -19,7 +19,8 @@
  * group held only by pending async work is in flight, out of the headline,
  * read from its own copies when another group holds the same value;
  * over-cap duplication is split by copies per value, with a fix per group;
- * `daily_sweep` screens several files, one row each.
+ * `daily_sweep` screens several files, one row each, and a row's verdict
+ * is its first sentence, shortened at a word boundary.
  *
  *   npm run build-pkg && node scripts/check-intern-opportunities.mjs
  *
@@ -41,7 +42,7 @@ if (!fs.existsSync(path.join(dist, 'tools', 'intern-opportunities.js'))) {
   process.exit(1);
 }
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
-const {registerInternOpportunities} = await load(
+const {registerInternOpportunities, sweepVerdict} = await load(
   'tools/intern-opportunities.js',
 );
 const {withSnapshotAt} = await load('snapshot-borrow.js');
@@ -357,6 +358,20 @@ test('daily_sweep screens several snapshots, one row each', async () => {
   assert.match(row('siblings.heapsnapshot'), /\[0\.\.8\]/, text);
   assert.match(row('siblings.heapsnapshot'), /\| @\d+ \S+ [\d.]+ [KM]B/, text);
   assert.match(row('gone.heapsnapshot'), /\| MISSING +\|/, text);
+});
+
+test('a daily_sweep verdict keeps its first sentence and never cuts a number', () => {
+  const report =
+    'Verdict: **3.0 MB cappable** by the canonical ≤128-char per-load/per-request intern pool at the parse boundary. Includes 3.0 MB of columnar / array-element (rowsAsArray) duplication — intern at the array-construction/parse site.';
+  assert.equal(
+    sweepVerdict(report),
+    '3.0 MB cappable by the canonical ≤128-char per-load/per-request intern pool at the parse boundary.',
+  );
+  const long = `Verdict: ${'word '.repeat(40)}end.`;
+  const cell = sweepVerdict(long);
+  assert.ok(cell.length <= 111, cell);
+  assert.match(cell, /word…$/);
+  assert.equal(sweepVerdict('no verdict here'), '—');
 });
 
 test("each group reads the copies it holds, not another group's", async () => {

@@ -492,6 +492,21 @@ function topRetainer(snapshot: IHeapSnapshot): string {
   return `@${b.id} ${b.name || b.type} ${formatBytes(b.retainedSize)}${held != null ? `, via ${held}` : ''}`;
 }
 
+/**
+ * A summary report's verdict for one `daily_sweep` cell: its first sentence,
+ * shortened at a word boundary. A cut at a fixed width can stop inside a
+ * number, so "Includes 3.0 MB" read as "Includes 3.".
+ */
+export function sweepVerdict(text: string, max = 110): string {
+  const line = /^Verdict: (.*)$/m.exec(text)?.[1]?.replace(/\*\*/g, '');
+  if (line == null) return '—';
+  const first = line.split(/(?<=\.)\s+(?=[A-Z])/)[0];
+  if (first.length <= max) return first;
+  const cut = first.slice(0, max);
+  const space = cut.lastIndexOf(' ');
+  return `${(space > max / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:—-]+$/, '')}…`;
+}
+
 /** One row per snapshot of `daily_sweep`, read from each summary report. */
 async function dailySweep(
   args: InternArgs & {daily_sweep?: string[]},
@@ -543,11 +558,7 @@ async function dailySweep(
         if (r.isError === true) {
           return [file, `error: ${text.slice(0, 120)}`, '—', '—', '—', '—'];
         }
-        const verdict =
-          /^Verdict: (.*)$/m
-            .exec(text)?.[1]
-            ?.replace(/\*\*/g, '')
-            .slice(0, 110) ?? '—';
+        const verdict = sweepVerdict(text);
         const within =
           /Within-load \([^)]*\): ([\d.,]+ [KMG]?B)/.exec(text)?.[1] ?? '0 B';
         const cappable = /≤128-char cappable \([^)]*\): ([\d.,]+ [KMG]?B)/.exec(
