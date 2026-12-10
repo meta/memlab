@@ -890,6 +890,28 @@ test('leak_report records one row per class with its verdict, and its answer is 
     JSON.stringify(row.retainer_path),
   );
   assert.ok(!JSON.stringify(data).includes('.heapsnapshot'));
+  // The per-rung counts and the owner vote over the newest instances.
+  assert.deepEqual(
+    row.counts,
+    [0, 300, 600].map(n => n + row.counts[0]),
+  );
+  assert.equal(row.cohort_owner.label, 'global:kept');
+  assert.ok(row.cohort_owner.votes > 0);
+  assert.ok(row.cohort_owner.votes <= row.cohort_owner.of);
+  assert.ok('kind' in row.cohort_owner);
+});
+
+test('a leak report record row has no owner or counts field without the data', async () => {
+  const {recordRowExtras} = await load('tools/leak-report.js');
+  assert.deepEqual(recordRowExtras(null, []), {});
+  assert.deepEqual(recordRowExtras(null, [1, 2]), {counts: [1, 2]});
+  assert.deepEqual(
+    recordRowExtras(
+      {label: 'global:x', votes: 3, of: 4, kind: null, populationLabel: 'y'},
+      [],
+    ),
+    {cohort_owner: {label: 'global:x', votes: 3, of: 4, kind: null}},
+  );
 });
 
 test('recordEdge keeps indices and identifiers and hashes dictionary keys', () => {

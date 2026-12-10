@@ -198,6 +198,38 @@ interface CohortVote {
   populationLabel: string | null;
 }
 
+/**
+ * Fields of a leak report record row that only exist with their data: the
+ * owner vote over the newest instances (`cohort_owner`) and the per-rung
+ * instance counts (`counts`).
+ */
+export function recordRowExtras(
+  vote: CohortVote | null,
+  counts: readonly number[],
+): {
+  cohort_owner?: {
+    label: string;
+    votes: number;
+    of: number;
+    kind: string | null;
+  };
+  counts?: number[];
+} {
+  return {
+    ...(vote != null
+      ? {
+          cohort_owner: {
+            label: vote.label,
+            votes: vote.votes,
+            of: vote.of,
+            kind: vote.kind,
+          },
+        }
+      : {}),
+    ...(counts.length > 0 ? {counts: [...counts]} : {}),
+  };
+}
+
 // A class whose instances are overwhelmingly dev-root-retained is a measurement
 // artifact in production terms, whatever its growth curve looks like. Matches
 // the majority-not-any threshold intern_opportunities uses, for the same reason:
@@ -1856,6 +1888,7 @@ export function registerLeakReport(server: McpServer): void {
               ? {dev_share: Math.round(devShare * 1000) / 1000}
               : {}),
             ...(devBuild != null ? {dev_build: devBuild} : {}),
+            ...recordRowExtras(ev.cohortVote, r.counts),
             settled:
               settle == null
                 ? null
