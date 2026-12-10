@@ -34,6 +34,19 @@ export function caveatId(caveat: string): string {
     .slice(0, 6);
 }
 
+/**
+ * A condition of the whole round's measurement (the page, account or session
+ * was in one state at every rung), not of one counter or step: every figure
+ * of the round is read with it. Marked by an `ENV:` prefix, or worded as
+ * spanning the round.
+ */
+const ENVIRONMENT_CAVEAT_RE =
+  /^(env|environment)\s*:|\b(at|on|in) every (driven |measured )?rung\b|\bthroughout\b|\b(the )?(whole|entire) (round|session)\b|\ball round\b/i;
+
+export function isEnvironmentCaveat(caveat: string): boolean {
+  return ENVIRONMENT_CAVEAT_RE.test(caveat);
+}
+
 /** `#a1b2c3 DEAD PROP: web_x is read by no…`: a caveat by id, cut short. */
 export function caveatRef(caveat: string, width = 70): string {
   const text =

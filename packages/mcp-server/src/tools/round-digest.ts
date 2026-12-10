@@ -24,6 +24,7 @@ import {
   sampleCountersSection,
 } from '../run-samples.js';
 import {readToolSidecars} from '../tool-sidecar.js';
+import {isEnvironmentCaveat} from '../caveat-id.js';
 import {rungMetricsSection} from '../rung-metrics.js';
 import {
   AUTO_COMPACT_NOTE,
@@ -363,7 +364,7 @@ export function registerRoundDigest(server: McpServer): void {
         .boolean()
         .optional()
         .describe(
-          'The verdict, blocking checks, one ladder line, the metric rows and the top 5 rows of each battery table; the INFO checks, caveats and standing notes become one line each. Default: false on the first call for a round in this session, true on a repeat call (said in the output).',
+          'The verdict, blocking checks, one ladder line, the metric rows and the top 5 rows of each battery table; the INFO checks, caveats and standing notes become one line each, except environment-level caveats (a condition of the whole round: an `ENV:` prefix, or worded as at every rung or throughout), which are still listed. Default: false on the first call for a round in this session, true on a repeat call (said in the output).',
         ),
     },
     async ({
@@ -591,10 +592,18 @@ export function registerRoundDigest(server: McpServer): void {
         );
         const caveats = [...new Set(manifest.caveats ?? [])];
         if (compact) {
+          const envCaveats = caveats.filter(isEnvironmentCaveat);
+          const otherCaveats = caveats.length - envCaveats.length;
           lines.push(
-            ...(caveats.length > 0
+            ...(envCaveats.length > 0
               ? [
-                  `_${caveats.length} round caveat(s); \`compact: false\` lists them._`,
+                  '**Environment caveats (held for the whole round):**',
+                  ...envCaveats.map(c => `- ${c}`),
+                ]
+              : []),
+            ...(otherCaveats > 0
+              ? [
+                  `_${otherCaveats} ${envCaveats.length > 0 ? 'other ' : ''}round caveat(s); \`compact: false\` lists them._`,
                 ]
               : []),
             `_Files: ${dir}_`,

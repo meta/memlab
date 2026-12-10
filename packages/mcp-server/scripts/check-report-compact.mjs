@@ -62,7 +62,7 @@ async function toolFrom(file, register, name) {
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'report-compact-'));
 after(() => fs.rmSync(tmp, {recursive: true, force: true}));
 
-function makeRound(name) {
+function makeRound(name, caveats = null) {
   const dir = path.join(tmp, name);
   fs.mkdirSync(path.join(dir, 'analysis'), {recursive: true});
   const rungs = [0, 50, 100].map((c, i) => ({
@@ -77,7 +77,9 @@ function makeRound(name) {
       run_id: name,
       rungs,
       totals: {cycles: 100, ok: 100, fail: 0},
-      caveats: ['A caveat long enough to be worth hiding on a repeat call.'],
+      caveats: caveats ?? [
+        'A caveat long enough to be worth hiding on a repeat call.',
+      ],
     }),
   );
   fs.writeFileSync(
@@ -119,6 +121,31 @@ test('round_digest: a repeat call is compact and says so; compact:false is full'
   const full = await digest({run_dir: dir, compact: false});
   assert.doesNotMatch(full, /already described/);
   assert.equal(full, first);
+});
+
+test('round_digest: compact still lists environment-level caveats', async () => {
+  const digest = await toolFrom(
+    'tools/round-digest.js',
+    'registerRoundDigest',
+    'memlab_round_digest',
+  );
+  const env =
+    'Stream.available was false at every driven rung: the app treated the user as idle.';
+  const dir = makeRound('r-env', [
+    env,
+    'A caveat long enough to be worth hiding on a repeat call.',
+  ]);
+  const text = await digest({run_dir: dir, compact: true});
+  assert.match(
+    text,
+    /\*\*Environment caveats \(held for the whole round\):\*\*/,
+  );
+  assert.ok(text.includes(`- ${env}`), text);
+  assert.match(
+    text,
+    /_1 other round caveat\(s\); `compact: false` lists them\._/,
+  );
+  assert.doesNotMatch(text, /A caveat long enough/);
 });
 
 test('round_digest: an explicit compact does not set the next default', async () => {

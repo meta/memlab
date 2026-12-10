@@ -29,7 +29,9 @@ if (!fs.existsSync(built)) {
   console.error('check-caveat-id: dist/caveat-id.js is missing; build first.');
   process.exit(1);
 }
-const {caveatId, caveatRef} = await import(pathToFileURL(built).href);
+const {caveatId, caveatRef, isEnvironmentCaveat} = await import(
+  pathToFileURL(built).href
+);
 
 test('counts do not change the id; a different name does', () => {
   const a = caveatId(
@@ -57,4 +59,21 @@ test('counts do not change the id; a different name does', () => {
 test('a reference is the id and the text cut short', () => {
   const ref = caveatRef('x'.repeat(100), 20);
   assert.match(ref, /^`#[0-9a-f]{6}` x{19}…$/);
+});
+
+test('a caveat about the whole round is environment-level', () => {
+  for (const c of [
+    'Stream.available was false at every driven rung: the user was idle for the whole round.',
+    'ENV: the page ran a dev build',
+    'the network was offline throughout',
+  ]) {
+    assert.equal(isEnvironmentCaveat(c), true, c);
+  }
+  for (const c of [
+    'object URL tracer could not be installed',
+    'snapshot capture failed at rung 3: timeout',
+    'session was re-established at rung 4',
+  ]) {
+    assert.equal(isEnvironmentCaveat(c), false, c);
+  }
 });
