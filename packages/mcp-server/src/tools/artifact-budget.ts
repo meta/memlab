@@ -61,6 +61,7 @@ const DEV_FAMILY_LABEL: Record<string, string> = {
   reactDebugStack: 'React DEV owner stack (_debugStack)',
   reactFastRefresh: 'React Fast Refresh registry ($RefreshSig$)',
   harness: 'automation/devtools bridge (test harness)',
+  frameworkDev: 'framework dev-server state (Next.js dev debug channel)',
 };
 
 function budgetRows(budget: HeapBudget): string[][] {

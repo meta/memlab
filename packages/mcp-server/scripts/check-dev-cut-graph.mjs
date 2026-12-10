@@ -483,3 +483,29 @@ test('a scope holding a Fast Refresh signature function (`_sN`) is cut there', (
   assert.equal(reached[signed.nodeIndex], 0);
   assert.equal(reached[plain.nodeIndex], 1);
 });
+
+test("the Next.js dev debug channel's pairs Map is a dev root", () => {
+  const g = graph();
+  const root = g.node(1, '(GC roots)', 'synthetic');
+  const win = g.node(5, 'Window / https://example.test');
+  const cache = g.node(7, 'Object');
+  const fn = g.node(9, 'getOrCreateDebugChannelReadableWriterPair', 'closure');
+  const scope = g.node(11, 'system / Context');
+  const pairs = g.node(13, 'Map');
+  const pair = g.node(15, 'Object');
+  const other = g.node(17, 'Map');
+  g.edge(root, win, '1', 'element');
+  g.edge(win, cache, 'TURBOPACK_CHUNK_LISTS');
+  g.edge(cache, fn, 'devModuleCache');
+  g.edge(fn, scope, 'context', 'internal');
+  g.edge(scope, pairs, 'pairs', 'context');
+  g.edge(scope, other, 'listeners', 'context');
+  g.edge(pairs, pair, 'table', 'internal');
+  g.finish();
+  const roots = collectDevRoots(g.snapshot);
+  assert.equal(roots.categoryById.get(pairs.id), 'frameworkDev');
+  assert.equal(roots.categoryById.get(other.id), undefined);
+  const {reached} = buildDevCutGraph(g.snapshot, roots);
+  assert.equal(reached[pair.nodeIndex], 0, 'a pair is dev-server only');
+  assert.equal(reached[other.nodeIndex], 1);
+});

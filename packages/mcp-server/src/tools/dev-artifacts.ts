@@ -125,6 +125,15 @@ const HARNESS_NODE_NAME_RE =
 
 const DEV_NODE_NAME_RE = /__REACT_DEVTOOLS|DEVTOOLS_GLOBAL_HOOK|ReactDevTools/;
 
+/**
+ * The Next.js dev server's debug channel: `getOrCreateDebugChannelReadableWriterPair`
+ * keeps one readable/writer pair per request in a `pairs` Map in its scope,
+ * reached from the dev runtime's module cache. Only `next dev` has it, and on
+ * a streaming page each pair can hold hundreds of KB.
+ */
+const FRAMEWORK_DEV_CLOSURE_RE = /^getOrCreateDebugChannel\w*$/;
+const FRAMEWORK_DEV_SCOPE_VARS = new Set(['pairs']);
+
 // Dev-tools BRIDGES are not reached through a window global, so none of the
 // checks above see them: the bridge module sits in the app's own module
 // registry and the objects it accumulates (stanza logs, route history, command
@@ -237,7 +246,8 @@ export type DevRootCategory =
   | 'reactDebugStack'
   | 'reactFastRefresh'
   | 'harness'
-  | 'devEdge';
+  | 'devEdge'
+  | 'frameworkDev';
 
 const CATEGORY_LABEL: Record<DevRootCategory, string> = {
   console: 'DevTools console (CDP inspector)',
@@ -247,6 +257,7 @@ const CATEGORY_LABEL: Record<DevRootCategory, string> = {
   reactFastRefresh: 'React Fast Refresh registry ($RefreshSig$)',
   harness: 'automation/devtools bridge (test harness)',
   devEdge: 'React DEV / devtools edge (_owner, _debug*, dev module)',
+  frameworkDev: 'framework dev-server state (Next.js dev debug channel)',
 };
 
 /**
@@ -444,6 +455,23 @@ export function collectDevRoots(
       }
     }
     if (nameIsContent) return;
+    if (node.type === 'closure' && FRAMEWORK_DEV_CLOSURE_RE.test(node.name)) {
+      for (const scope of node.references) {
+        if (scope.name_or_index !== 'context') continue;
+        for (const v of scope.toNode.references) {
+          const vName = String(v.name_or_index);
+          if (v.type !== 'context' || !FRAMEWORK_DEV_SCOPE_VARS.has(vName)) {
+            continue;
+          }
+          if (v.toNode.id <= 3 || v.toNode.type !== 'object') continue;
+          byId.set(
+            v.toNode.id,
+            `${node.name} → ${vName} (Next.js dev server debug channel; absent in production builds)`,
+          );
+          categoryById.set(v.toNode.id, 'frameworkDev');
+        }
+      }
+    }
     if (DEV_NODE_NAME_RE.test(node.name)) {
       byId.set(node.id, rootLabel(node.name));
       categoryById.set(node.id, 'devGlobal');
@@ -826,6 +854,7 @@ const CATEGORY_BIT: Record<DevRootCategory, number> = {
   reactFastRefresh: 16,
   harness: 32,
   devEdge: 64,
+  frameworkDev: 128,
 };
 
 /**
@@ -1061,6 +1090,11 @@ function explainCoverage(devRoots: DevRoots): string {
       'reactDebugStack',
       'React DEV owner stacks',
       [...REACT_DEBUG_STACK_EDGE_NAMES].join(', '),
+    ],
+    [
+      'frameworkDev',
+      'Next.js dev debug channel',
+      `${FRAMEWORK_DEV_CLOSURE_RE} scope var ${[...FRAMEWORK_DEV_SCOPE_VARS].join(', ')}`,
     ],
   ];
   const rows = families.map(([cat, name, rule]) => [
