@@ -38,10 +38,10 @@ export function caveatId(caveat: string): string {
  * A condition of the whole round's measurement (the page, account or session
  * was in one state at every rung), not of one counter or step: every figure
  * of the round is read with it. Marked by an `ENV:` prefix, or worded as
- * spanning the round.
+ * spanning the round (`throughout`, but not `throughout rung 3`).
  */
 const ENVIRONMENT_CAVEAT_RE =
-  /^(env|environment)\s*:|\b(at|on|in) every (driven |measured )?rung\b|\bthroughout\b|\b(the )?(whole|entire) (round|session)\b|\ball round\b/i;
+  /^(env|environment)\s*:|\b(at|on|in) every (driven |measured )?rung\b|\bthroughout\b(?!\s+(the\s+)?(?!(every|all|each)\b)([\w-]+\s+)?(rung|step|cycle|interval|pass|segment|scenario)s?\b)|\b(the )?(whole|entire) (round|session)\b|\ball round\b/i;
 
 export function isEnvironmentCaveat(caveat: string): boolean {
   return ENVIRONMENT_CAVEAT_RE.test(caveat);

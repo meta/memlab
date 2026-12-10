@@ -66,6 +66,8 @@ test('a caveat about the whole round is environment-level', () => {
     'Stream.available was false at every driven rung: the user was idle for the whole round.',
     'ENV: the page ran a dev build',
     'the network was offline throughout',
+    'the account was logged out throughout every rung',
+    'the tab was hidden throughout the whole round',
   ]) {
     assert.equal(isEnvironmentCaveat(c), true, c);
   }
@@ -73,6 +75,9 @@ test('a caveat about the whole round is environment-level', () => {
     'object URL tracer could not be installed',
     'snapshot capture failed at rung 3: timeout',
     'session was re-established at rung 4',
+    'GC pauses were noisy throughout rung 3',
+    'the socket was down throughout the settle step',
+    'requests stalled throughout the 2nd cycle',
   ]) {
     assert.equal(isEnvironmentCaveat(c), false, c);
   }
