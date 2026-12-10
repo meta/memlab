@@ -61,7 +61,10 @@ export interface ProgressReporter {
    * job status poll; no step count, so a job's percent stays time-based.
    */
   stage?(label: string): void;
-  /** The work's predicted wall time, once it is known (after a fetch). */
+  /**
+   * The work's predicted time left from now, once it is known (after a
+   * fetch); a job adds the time it has already run.
+   */
   predict?(ms: number): void;
 }
 

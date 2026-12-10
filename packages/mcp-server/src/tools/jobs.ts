@@ -53,7 +53,10 @@ export interface Job {
   retrieved: boolean;
   /** The call it runs (`jobKey`), so a repeat can attach to it. */
   key: string | null;
-  /** Predicted wall time when it started (the auto-job estimate), if any. */
+  /**
+   * Predicted wall time from its start, if any: the auto-job estimate, or a
+   * later prediction plus the time it had already run (a fetch).
+   */
   predictedMs: number | null;
   /** The last progress phase it reported (`step` of `total`, 1-based). */
   phase: {step: number; total: number} | null;
@@ -315,7 +318,8 @@ export function startJob(
       writeNotes(job.notes);
     },
     predict: ms => {
-      if (ms > 0) job.predictedMs = ms;
+      // `ms` is the time left from now; the job's clock started earlier.
+      if (ms > 0) job.predictedMs = Date.now() - job.startedAt + ms;
     },
     note: message => {
       job.notes.push(`[${elapsed(job)}] ${message}`);

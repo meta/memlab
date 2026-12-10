@@ -15,7 +15,8 @@
  * percent and ETA from the job's phases or its prediction. The job ledger
  * (job-ledger.ts) is readable by this user only. A job names its stage
  * (`phase`), and a snapshot load run as a job names its load stages and
- * gives its predicted time once the file header is read.
+ * gives its predicted time once the file header is read, counted from the
+ * end of the fetch.
  *
  *   npm run build-pkg && node scripts/check-job-long-poll.mjs
  *
@@ -197,6 +198,29 @@ test('a job that names its stage and predicts its time reports both', async () =
   assert.equal(p.phase, 'parse + dominator pass');
   assert.equal(typeof p.pct, 'number');
   assert.equal(typeof p.eta_s, 'number');
+  release();
+  await status({job_id: job.id, wait_s: 30});
+});
+
+test('a prediction made after a fetch counts the time the fetch took', async () => {
+  let release;
+  const gate = new Promise(resolve => {
+    release = resolve;
+  });
+  const job = startJob('memlab_fake_load', async () => {
+    currentProgress().stage?.('resolve / fetch');
+    await sleep(3000);
+    currentProgress().predict?.(2000);
+    await gate;
+    return toolResult('loaded', null);
+  });
+  await sleep(3200);
+  const p = JSON.parse((await status({job_id: job.id})).split('\n')[0]);
+  // Read from the job's start, a 2 s prediction would already be past: 99%
+  // and no ETA for the whole parse.
+  assert.ok(p.pct < 99, JSON.stringify(p));
+  assert.equal(typeof p.eta_s, 'number', JSON.stringify(p));
+  assert.ok(p.eta_s >= 1 && p.eta_s <= 2, JSON.stringify(p));
   release();
   await status({job_id: job.id, wait_s: 30});
 });
