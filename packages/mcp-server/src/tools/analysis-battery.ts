@@ -58,6 +58,7 @@ import {caveatId, splitRepeatedCaveats} from '../caveat-id.js';
 export {splitRepeatedCaveats};
 import {getRegisteredTool} from '../tool-registry.js';
 import {makeProgressReporter} from '../progress.js';
+import {SERVER_VERSION} from '../server-version.js';
 import {flushSidecarWrites, snapshotExists} from '../snapshot-index.js';
 import {errorResult, formatBytes, formatNumber, toolResult} from '../utils.js';
 import {runWithReadScope} from '../read-scope.js';
@@ -110,6 +111,14 @@ export interface StepTiming {
   elapsed_ms: number;
   chars: number;
   status: 'ok' | 'error' | 'skipped';
+}
+
+/**
+ * The report's first line: the round, the profile, and the server version
+ * that analyzed it, so a battery.md read later says what wrote it.
+ */
+export function batteryHeader(runDir: string, profile: string): string {
+  return `## Analysis battery — \`${path.basename(runDir.replace(/\/$/, ''))}\` (${profile}) — memlab-mcp ${SERVER_VERSION}`;
 }
 
 /** `**Slowest:** a 120 s · b 60 s · c 40 s, of 250 s in 14 steps.` */
@@ -2175,7 +2184,7 @@ export function registerAnalysisBattery(server: McpServer): void {
 
           const slowest = slowestLine(tracked.timings);
           const lines: string[] = [
-            `## Analysis battery — \`${path.basename(run_dir.replace(/\/$/, ''))}\` (${profile})`,
+            batteryHeader(run_dir, profile),
             '',
             ...(skippedTools.length > 0 || refusedSkips.length > 0
               ? [

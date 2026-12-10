@@ -9,8 +9,8 @@
  */
 
 /**
- * Unit tests for the battery's per-step timing line
- * (tools/analysis-battery.ts `slowestLine`).
+ * Unit tests for the battery's per-step timing line and its header
+ * (tools/analysis-battery.ts `slowestLine`, `batteryHeader`).
  *
  *   npm run build-pkg && npm run test-units
  *
@@ -31,7 +31,10 @@ if (!fs.existsSync(built)) {
   );
   process.exit(1);
 }
-const {slowestLine} = await import(pathToFileURL(built).href);
+const {batteryHeader, slowestLine} = await import(pathToFileURL(built).href);
+const {SERVER_VERSION} = await import(
+  pathToFileURL(path.join(here, '..', 'dist', 'server-version.js')).href
+);
 
 const t = (tool, ms, status = 'ok') => ({
   tool,
@@ -53,4 +56,12 @@ test('the three slowest steps that ran, with the total', () => {
     "**Slowest:** `a` 120 s · `c` 61 s · `b` 4.2 s, of 186 s in 4 steps (every step's time is in `battery.done.json` `timings`).",
   );
   assert.equal(slowestLine([t('x', 0, 'skipped')]), null);
+});
+
+test('the header names the round, the profile and the server version', () => {
+  assert.equal(
+    batteryHeader('/tmp/runs/round-7/', 'standard'),
+    `## Analysis battery — \`round-7\` (standard) — memlab-mcp ${SERVER_VERSION}`,
+  );
+  assert.match(SERVER_VERSION, /^\d+\.\d+\.\d+$/);
 });
