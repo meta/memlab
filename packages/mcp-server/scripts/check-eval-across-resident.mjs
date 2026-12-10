@@ -294,3 +294,17 @@ test('pathHandleLine: the handles hint only when every rung stays resident', () 
     null,
   );
 });
+
+test('async: true starts a job even when every rung is resident and the walk is short', async () => {
+  hs.clearAllSnapshots();
+  await makeResident(a);
+  await makeResident(b);
+  const {jobsActiveBetween, waitForJob} = await load('tools/jobs.js');
+  const started = await evalAcross({paths: [a, b], code, async: true});
+  const id = /as job `([0-9a-f]{8})`/.exec(started)?.[1];
+  assert.ok(id != null, started);
+  assert.doesNotMatch(started, /Ran inline/);
+  const job = jobsActiveBetween(0, Infinity).find(j => j.id === id);
+  await waitForJob(job, 30_000);
+  assert.equal(job.status, 'done');
+});

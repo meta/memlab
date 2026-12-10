@@ -65,13 +65,7 @@ import {
   shapeCell,
 } from '../ladder-shape.js';
 import path from 'path';
-import {
-  INLINE_JOB_BUDGET_MS,
-  predictEvalMs,
-  prependNote,
-  ranInlineNote,
-  startJob,
-} from './jobs.js';
+import {predictEvalMs, startJob} from './jobs.js';
 import {rungFilesOf} from '../auto-job.js';
 import {runWithReadScope} from '../read-scope.js';
 import {
@@ -571,7 +565,7 @@ export function registerEvalAcross(server: McpServer): void {
         .boolean()
         .optional()
         .describe(
-          'Run as a background job and return a job id at once; collect the result with `memlab_job_status({job_id, wait_s})`. A full-heap walk over four multi-million-node rungs takes longer than the client tool timeout (~120 s), and a call that runs past it is backgrounded with no handle.',
+          'Run as a background job and return a job id at once, however short the walk is predicted to be; collect the result with `memlab_job_status({job_id, wait_s})`. A full-heap walk over four multi-million-node rungs takes longer than the client tool timeout (~120 s), and a call that runs past it is backgrounded with no handle. Without it, a call whose rungs left to parse predict more than 90 s becomes a job on its own (`background`).',
         ),
       save_as: z
         .string()
@@ -618,15 +612,9 @@ export function registerEvalAcross(server: McpServer): void {
         return errorResult(new Error('Pass `code` or `code_file`.'));
       }
       if (args.async === true) {
-        // Every rung in memory and a short walk: a job would only cost the
-        // caller a second call to collect what is ready in seconds.
+        // A job however short the walk is predicted to be: the prediction
+        // is a guess, and here it only sizes the job's `pct` and `eta_s`.
         const predicted = residentWalkMs(args);
-        if (predicted != null && predicted < INLINE_JOB_BUDGET_MS) {
-          return prependNote(
-            await runEvalAcross(args),
-            ranInlineNote(predicted),
-          );
-        }
         const job = startJob(
           'memlab_eval_across',
           () => runWithReadScope(() => runEvalAcross(args)),
