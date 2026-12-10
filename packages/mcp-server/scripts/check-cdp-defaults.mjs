@@ -216,6 +216,8 @@ test('capture list_targets attaches to the round’s browser and says so', async
  * A stand-in for Chrome's DevTools websocket: answers every call, and streams
  * one chunk for `takeHeapSnapshot` before answering it or failing it.
  */
+const snapshotParams = [];
+
 function fakeDevtools(snapshot) {
   return class FakeWebSocket {
     constructor() {
@@ -235,6 +237,7 @@ function fakeDevtools(snapshot) {
         reply({result: {}});
         return;
       }
+      snapshotParams.push(msg.params);
       this.onmessage?.({
         data: JSON.stringify({
           method: 'HeapProfiler.addHeapSnapshotChunk',
@@ -310,4 +313,17 @@ test('a capture that fails leaves no partial file behind', async () => {
     /Target crashed/,
   );
   assert.deepEqual(fs.readdirSync(outDir), []);
+});
+
+test('a capture records numeric values unless asked not to', async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cdp-capture-'));
+  snapshotParams.length = 0;
+  await withDevtools('ok', port => captureLive(captureOpts(port, outDir)));
+  await withDevtools('ok', port =>
+    captureLive({...captureOpts(port, outDir), numericValues: false}),
+  );
+  assert.deepEqual(
+    snapshotParams.map(p => p.captureNumericValue),
+    [true, false],
+  );
 });

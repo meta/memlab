@@ -63,6 +63,11 @@ export interface CaptureOptions {
   titleFilter: string;
   callTimeoutMs: number;
   snapshotTimeoutMs: number;
+  /**
+   * Record every number's value (`captureNumericValue`): caps, limits and
+   * timer delays then read as numbers. Default true.
+   */
+  numericValues?: boolean;
 }
 
 class CdpConnection {
@@ -169,6 +174,7 @@ class CdpConnection {
     sessionId: string | null,
     file: string,
     timeoutMs: number,
+    numericValues = true,
   ): Promise<number> {
     await this.call('HeapProfiler.enable', {}, sessionId, 20_000);
     await this.call('HeapProfiler.collectGarbage', {}, sessionId, 60_000);
@@ -181,7 +187,7 @@ class CdpConnection {
     try {
       await this.call(
         'HeapProfiler.takeHeapSnapshot',
-        {reportProgress: false, captureNumericValue: false},
+        {reportProgress: false, captureNumericValue: numericValues},
         sessionId,
         timeoutMs,
       );
@@ -383,7 +389,12 @@ export async function captureLive(opts: CaptureOptions): Promise<CaptureRow[]> {
   try {
     if (opts.target !== 'workers') {
       const file = path.join(opts.outDir, `page-${stamp}.heapsnapshot`);
-      const bytes = await conn.snapshot(null, file, opts.snapshotTimeoutMs);
+      const bytes = await conn.snapshot(
+        null,
+        file,
+        opts.snapshotTimeoutMs,
+        opts.numericValues ?? true,
+      );
       rows.push({
         target: 'page',
         title: pages[0].title ?? pages[0].url ?? 'page',
@@ -437,6 +448,7 @@ export async function captureLive(opts: CaptureOptions): Promise<CaptureRow[]> {
               sessionId,
               file,
               opts.snapshotTimeoutMs,
+              opts.numericValues ?? true,
             );
             row.path = file;
           } catch (err) {

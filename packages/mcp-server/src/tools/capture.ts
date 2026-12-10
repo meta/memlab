@@ -84,6 +84,13 @@ export function registerCapture(server: McpServer): void {
         .optional()
         .default(600)
         .describe('Per-snapshot deadline in seconds (default 600).'),
+      numeric_values: z
+        .boolean()
+        .optional()
+        .default(true)
+        .describe(
+          "Record every number's value (CDP `captureNumericValue`, default true), so caps, limits and timer delays read as numbers in memlab_get_value, memlab_bound_evidence and `helpers.value`. `false` captures without them.",
+        ),
     },
     async ({
       out_dir,
@@ -96,6 +103,7 @@ export function registerCapture(server: McpServer): void {
       title_filter,
       call_timeout_s,
       snapshot_timeout_s,
+      numeric_values,
     }) => {
       const cdp = cdpTarget({port: givenPort, url_filter, run_dir});
       const port = cdp.port;
@@ -134,6 +142,7 @@ export function registerCapture(server: McpServer): void {
           titleFilter: title_filter,
           callTimeoutMs: call_timeout_s * 1000,
           snapshotTimeoutMs: snapshot_timeout_s * 1000,
+          numericValues: numeric_values,
         });
         let checkpointNote = '';
         if (label != null && !rows.some(r => r.path != null)) {
