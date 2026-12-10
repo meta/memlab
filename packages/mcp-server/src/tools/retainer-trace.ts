@@ -410,8 +410,15 @@ export function registerRetainerTrace(server: McpServer): void {
           collapsed.push(...displayItems);
         } else {
           let internalRun = 0;
-          for (const item of displayItems) {
-            if (!isNodeWorthInspecting(item.node) && collapsed.length > 0) {
+          const lastAt = displayItems.length - 1;
+          // The target and its direct holder are always shown: a native
+          // target (`PerformanceEventTiming`) under a native holder (the
+          // `Performance` buffer) was folded into the hop above them, so the
+          // trace ended a few hops short of the node it was asked about.
+          const shown = (item: (typeof displayItems)[number], i: number) =>
+            i >= lastAt - 1 || isNodeWorthInspecting(item.node);
+          for (const [i, item] of displayItems.entries()) {
+            if (!shown(item, i) && collapsed.length > 0) {
               internalRun++;
             } else {
               if (internalRun > 0) {
@@ -514,9 +521,15 @@ export function registerRetainerTrace(server: McpServer): void {
           max_depth != null && max_depth > 0 && max_depth < fullLength;
         const items = truncated ? collapsed.slice(0, max_depth) : collapsed;
 
+        const folded = collapsed.reduce(
+          (n, it) => n + (it.collapsedCount ?? 0),
+          0,
+        );
         const depthNote = truncated
           ? `, showing first ${max_depth} of ${fullLength}`
-          : '';
+          : folded > 0
+            ? `; ${formatNumber(fullLength - folded)} shown, ${formatNumber(folded)} internal folded where marked, \`expand: true\` prints every hop`
+            : '';
         const lines = [
           `${rerouted ? 'Production retainer trace' : 'Retainer trace'} for @${node_id} (${fullLength} nodes${depthNote}):`,
           ...(headLine != null ? [headLine] : []),
