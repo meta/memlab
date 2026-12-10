@@ -59,15 +59,20 @@ test('app-named dev modules are classified only with the priors on', () => {
 
 /** A fake node with `refs` ([edge name, target, edge type]) and a path edge. */
 function fakeNode(name, type, refs = [], pathEdge = null) {
+  const references = refs.map(([n, to, t]) => ({
+    name_or_index: n,
+    toNode: to,
+    type: t ?? 'property',
+  }));
   return {
     id: 10,
     name,
     type,
-    references: refs.map(([n, to, t]) => ({
-      name_or_index: n,
-      toNode: to,
-      type: t ?? 'property',
-    })),
+    references,
+    edge_count: references.length,
+    forEachReference: cb => {
+      for (const e of references) if (cb(e)?.stop) return;
+    },
     pathEdge,
     hasPathEdge: pathEdge != null,
   };
@@ -97,4 +102,40 @@ test("a debug overlay's shortcut layer is flag-gated, not production", () => {
     ['callback', fakeNode('VideoDebugOverlay', 'closure')],
   ]);
   assert.match(debugShortcutReason(token), /VideoDebugOverlay/);
+});
+
+test("only the node's own overlay callback marks it, not a holder's", () => {
+  const overlay = fakeNode('toggleVideoDebugOverlay', 'closure');
+  const holder = fakeNode('PlayerState', 'object', [['onToggle', overlay]]);
+  const mid = fakeNode('Object', 'object', [], {
+    name_or_index: 'items',
+    fromNode: holder,
+    type: 'property',
+  });
+  const leaked = fakeNode('Object', 'object', [], {
+    name_or_index: '0',
+    fromNode: mid,
+    type: 'element',
+  });
+  assert.notEqual(moduleProvenanceOf(leaked).prodReachable, 'gated');
+  assert.notEqual(moduleProvenanceOf(mid).prodReachable, 'gated');
+  // A non-property edge to the closure is not a callback.
+  const context = fakeNode('system / Context', 'hidden', [
+    ['overlay', overlay, 'context'],
+  ]);
+  assert.equal(debugShortcutReason(context), null);
+});
+
+test('a node with far more edges than a shortcut layer is not scanned', () => {
+  const big = {
+    ...fakeNode('Array', 'object'),
+    edge_count: 100000,
+    get references() {
+      throw new Error('materialized every edge');
+    },
+    forEachReference() {
+      throw new Error('scanned every edge');
+    },
+  };
+  assert.equal(debugShortcutReason(big), null);
 });

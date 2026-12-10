@@ -181,28 +181,39 @@ export function classifyModuleName(name: string): {
 const DEBUG_SHORTCUT_KEYS = ['d', 'e', 'f', 'm', 'p', 'LEFT', 'RIGHT'];
 const DEBUG_SHORTCUT_EDGE = '_tokenLayers';
 const DEBUG_OWNER_RE = /DebugOverlay/;
+/** More edges than a shortcut layer or token has: not one, and not scanned. */
+const DEBUG_SHORTCUT_MAX_EDGES = 64;
 
 /**
  * Why a node is a debug overlay's shortcut layer, or null: a layer under
- * `_tokenLayers` keyed by every one of the overlay's keys, or a token whose
- * callback is a debug overlay's closure.
+ * `_tokenLayers` keyed by every one of the overlay's keys, or (`own`: the
+ * node itself, not a holder on its path) a token whose callback property is
+ * a debug overlay's closure.
  */
-export function debugShortcutReason(node: IHeapNode): string | null {
-  let names: Set<string> | null = null;
-  for (const e of node.references) {
+export function debugShortcutReason(
+  node: IHeapNode,
+  own = true,
+): string | null {
+  if (node.edge_count > DEBUG_SHORTCUT_MAX_EDGES) return null;
+  let overlay: string | null = null;
+  let keys = 0;
+  node.forEachReference(e => {
+    if (e.type !== 'property') return;
     if (
+      own &&
       e.toNode.type === 'closure' &&
       DEBUG_OWNER_RE.test(e.toNode.name ?? '')
     ) {
-      return `debug overlay shortcut (${e.toNode.name}; test-user gated)`;
+      overlay = e.toNode.name;
+      return {stop: true};
     }
-    if (e.type === 'property' || e.type === 'element') {
-      (names ??= new Set()).add(String(e.name_or_index));
-    }
+    const k = DEBUG_SHORTCUT_KEYS.indexOf(String(e.name_or_index));
+    if (k >= 0) keys |= 1 << k;
+  });
+  if (overlay != null) {
+    return `debug overlay shortcut (${overlay}; test-user gated)`;
   }
-  if (names == null || !DEBUG_SHORTCUT_KEYS.every(k => names?.has(k))) {
-    return null;
-  }
+  if (keys !== (1 << DEBUG_SHORTCUT_KEYS.length) - 1) return null;
   let cur: IHeapNode | null = node;
   for (let hop = 0; hop < 3 && cur != null; hop++) {
     const edge: IHeapEdge | null = cur.pathEdge ?? null;
@@ -250,7 +261,7 @@ export function moduleProvenanceOf(
     }
     // Near the node only: a holder higher up that also references a debug
     // overlay's closure says nothing about this node.
-    const signature = hop <= 2 ? debugShortcutReason(current) : null;
+    const signature = hop <= 2 ? debugShortcutReason(current, hop === 0) : null;
     if (signature != null) {
       return {module: current.name, prodReachable: 'gated', why: signature};
     }
