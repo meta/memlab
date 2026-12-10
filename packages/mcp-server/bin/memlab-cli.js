@@ -537,48 +537,60 @@ async function doctor(serverPath, json) {
 
 /**
  * Remove the leading `--socket <path>`, `--record <file>`, `--json` and
- * `--read-only` flags from argv, in any order.
+ * `--read-only` flags from argv, in any order. For `script`, the same flags
+ * may also follow its one file argument (`script steps.jsonl --record r`).
  */
-function takeLeadingFlags(args) {
+function takeLeadingFlags(args, cmd = null) {
   const flags = {
     socketPath: null,
     recordFile: null,
     json: false,
     readOnly: false,
   };
-  // Only right after the command, so a tool argument is never taken for one.
-  for (;;) {
-    if (args[0] === '--json') {
-      flags.json = true;
-      args.shift();
-    } else if (args[0] === '--read-only') {
-      flags.readOnly = true;
-      args.shift();
-    } else if (args[0] === '--socket') {
-      if (flags.socketPath != null) {
-        throw new Error('--socket given twice');
+  // Only right after the command (or after a script's file), so a tool
+  // argument is never taken for one.
+  const takeAt = at => {
+    for (;;) {
+      if (args[at] === '--json') {
+        flags.json = true;
+        args.splice(at, 1);
+      } else if (args[at] === '--read-only') {
+        flags.readOnly = true;
+        args.splice(at, 1);
+      } else if (args[at] === '--socket') {
+        if (flags.socketPath != null) {
+          throw new Error('--socket given twice');
+        }
+        if (args[at + 1] == null) {
+          throw new Error('--socket needs a path');
+        }
+        flags.socketPath = args[at + 1];
+        args.splice(at, 2);
+      } else if (args[at] === '--record') {
+        if (flags.recordFile != null) {
+          throw new Error('--record given twice');
+        }
+        if (args[at + 1] == null) {
+          throw new Error('--record needs a file');
+        }
+        flags.recordFile = path.resolve(args[at + 1]);
+        args.splice(at, 2);
+      } else {
+        return;
       }
-      if (args[1] == null) {
-        throw new Error('--socket needs a path');
-      }
-      flags.socketPath = args[1];
-      args.splice(0, 2);
-    } else if (args[0] === '--record') {
-      if (flags.recordFile != null) {
-        throw new Error('--record given twice');
-      }
-      if (args[1] == null) {
-        throw new Error('--record needs a file');
-      }
-      flags.recordFile = path.resolve(args[1]);
-      args.splice(0, 2);
-    } else {
-      break;
     }
+  };
+  takeAt(0);
+  if (cmd === 'script' && args.length > 1) {
+    takeAt(1);
   }
   for (const flag of ['--socket', '--record', '--json', '--read-only']) {
     if (args.includes(flag)) {
-      throw new Error(`${flag} must come right after the command`);
+      throw new Error(
+        cmd === 'script'
+          ? `${flag} must come right before or right after the script file`
+          : `${flag} must come right after the command`,
+      );
     }
   }
   return flags;
@@ -1097,7 +1109,7 @@ function readScript(file) {
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const serverPath = resolveServerPath();
-  const flags = takeLeadingFlags(rest);
+  const flags = takeLeadingFlags(rest, cmd);
   const {socketPath} = flags;
 
   if (!cmd || cmd === '--help' || cmd === '-h') {
@@ -1116,7 +1128,7 @@ async function main() {
         '  call|script --socket <path> ...   run against a `serve` process (snapshots stay loaded)',
         '  stop --socket <path>        shut a `serve` process down',
         '',
-        'Flags, right after the command:',
+        'Flags, right after the command (for script, also right after its file):',
         '  --json                      doctor, list, call, script: print one JSON value',
         '                              (call and script: [{"tool","is_error","text"}, ...])',
         '  --read-only                 call, script: refuse tools not annotated readOnlyHint',

@@ -182,9 +182,33 @@ test('--record is refused where it cannot work', () => {
   const missing = runCli(['script', '--record']);
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /--record needs a file/);
-  const late = runCli(['script', steps, '--record', file]);
+  const late = runCli(['call', 'memlab_server_status', '{}', '--record', file]);
   assert.equal(late.status, 1);
   assert.match(late.stderr, /--record must come right after the command/);
+  const stray = runCli(['script', steps, 'extra', '--record', file]);
+  assert.equal(stray.status, 1);
+  assert.match(
+    stray.stderr,
+    /--record must come right before or right after the script file/,
+  );
+});
+
+test('script takes --record and --json after its file as well as before', () => {
+  const steps = roundScript();
+  const before = path.join(tmp(), 'before.jsonl');
+  const after = path.join(tmp(), 'after.jsonl');
+  const a = runCli(['script', '--record', before, '--json', steps]);
+  const b = runCli(['script', steps, '--json', '--record', after]);
+  assert.equal(b.status, a.status, b.stderr);
+  assert.equal(JSON.parse(b.stdout).length, JSON.parse(a.stdout).length);
+  const kinds = f =>
+    fs
+      .readFileSync(f, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map(l => JSON.parse(l).kind);
+  assert.deepEqual(kinds(after), kinds(before));
+  assert.ok(kinds(after).includes('round_audit'));
 });
 
 test('on a host with an uploader, the server records into the records directory without --record', () => {

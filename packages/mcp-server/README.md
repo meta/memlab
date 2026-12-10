@@ -159,7 +159,7 @@ A launcher that configures the server through its environment (an app families d
 
 `script` output, and every call against a `serve` socket, is terse, with no "Next:" suggestions. Tables, verdicts, warnings, retainer paths, data results and the calls a line names are kept. Set `MEMLAB_CLI_VERBOSE=1` for the full text; on a socket client it applies to that client's calls. The CLI runs `dist/index.js` next to itself unless `MEMLAB_MCP_SERVER` points at a different server entry point.
 
-Two flags, placed right after the command, are for a program that wraps the CLI:
+Two flags, placed right after the command (for `script`, before or after its file), are for a program that wraps the CLI:
 
 - **`--json`:** `doctor`, `list`, `call` and `script` print one JSON value. `call` and `script` print an array with one `{"tool", "is_error", "text"}` entry per call, where `is_error` is the tool's own report of a failure.
 - **`--read-only`:** `call` and `script` refuse every tool whose `readOnlyHint` annotation is not true (see [Tool Safety and Auto-Approval](#tool-safety-and-auto-approval)), answering that call with an error instead of running it.
