@@ -479,11 +479,14 @@ export function registerRoundDigest(server: McpServer): void {
             first != null && last != null
               ? ` · post-GC ${(first.post_gc_heap_mb ?? 0).toFixed(1)} → ${(last.post_gc_heap_mb ?? 0).toFixed(1)} MB`
               : '';
+          // ok / fail and the stop reason stay: a short or failed round is
+          // read from them.
           lines.push(
-            `Cycles ${formatNumber(totals.cycles ?? 0)} · ${rungs.length} rung(s)${heap}` +
+            `Cycles ${formatNumber(totals.cycles ?? 0)} (ok ${formatNumber(totals.ok ?? 0)} / fail ${formatNumber(totals.fail ?? 0)}) · ${rungs.length} rung(s)${heap}` +
               (splits.length > 0
                 ? ` · ⚠ ladder split after rung ${splits.join(', ')}`
-                : ''),
+                : '') +
+              (manifest.stop_reason ? ` · stop: ${manifest.stop_reason}` : ''),
             '',
           );
         } else {

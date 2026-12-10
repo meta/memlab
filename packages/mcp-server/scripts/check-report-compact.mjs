@@ -77,6 +77,7 @@ function makeRound(name, caveats = null) {
       run_id: name,
       rungs,
       totals: {cycles: 100, ok: 100, fail: 0},
+      stop_reason: 'target-cycles reached',
       caveats: caveats ?? [
         'A caveat long enough to be worth hiding on a repeat call.',
       ],
@@ -111,7 +112,10 @@ test('round_digest: a repeat call is compact and says so; compact:false is full'
   const second = await digest({run_dir: dir});
   assert.match(second, /_Compact: this run was already described/);
   assert.match(second, /\*\*Audit verdict: /);
-  assert.match(second, /Cycles 100 · 3 rung\(s\) · post-GC 200\.0 → 202\.0 MB/);
+  assert.match(
+    second,
+    /Cycles 100 \(ok 100 \/ fail 0\) · 3 rung\(s\) · post-GC 200\.0 → 202\.0 MB · stop: target-cycles reached/,
+  );
   assert.match(second, /_1 round caveat\(s\); `compact: false` lists them\._/);
   assert.doesNotMatch(second, /A caveat long enough/);
   assert.match(second, /## Settle verdicts \(top 5\)/);
