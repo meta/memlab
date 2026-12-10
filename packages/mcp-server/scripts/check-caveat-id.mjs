@@ -68,6 +68,8 @@ test('a caveat about the whole round is environment-level', () => {
     'the network was offline throughout',
     'the account was logged out throughout every rung',
     'the tab was hidden throughout the whole round',
+    'the tab was hidden throughout the measured rungs',
+    'the account was logged out throughout the rungs',
   ]) {
     assert.equal(isEnvironmentCaveat(c), true, c);
   }
@@ -78,6 +80,7 @@ test('a caveat about the whole round is environment-level', () => {
     'GC pauses were noisy throughout rung 3',
     'the socket was down throughout the settle step',
     'requests stalled throughout the 2nd cycle',
+    'GC pauses were noisy throughout rungs 2-4',
   ]) {
     assert.equal(isEnvironmentCaveat(c), false, c);
   }
