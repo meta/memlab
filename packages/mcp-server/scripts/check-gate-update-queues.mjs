@@ -111,3 +111,18 @@ test('the gate reads an update-queue population per rung', async () => {
     text,
   );
 });
+
+test('each rung census is kept beside the rung for the next gate', async () => {
+  const {readCensusFile} = await load('tools/verdict-table.js');
+  const {censusFileFor} = await load('snapshot-index.js');
+  // The gate above read every rung.
+  for (const f of files) assert.ok(fs.existsSync(censusFileFor(f)), f);
+  const saved = readCensusFile(files[3]);
+  assert.ok(saved != null);
+  assert.equal(saved.updates.counts.get('(unattributed)') > 0, true);
+  assert.ok(saved.classes.size > 0);
+  // A rung rewritten in place no longer matches its census.
+  const later = new Date(Date.now() + 5000);
+  fs.utimesSync(files[3], later, later);
+  assert.equal(readCensusFile(files[3]), null);
+});

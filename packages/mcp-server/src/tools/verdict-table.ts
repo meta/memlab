@@ -47,7 +47,13 @@ import {
   scaledTimeoutMs,
   withSnapshotAt,
 } from '../snapshot-borrow.js';
-import {classMapOf, readSidecarAsync} from '../snapshot-index.js';
+import {
+  censusFileFor,
+  classMapOf,
+  indexCacheEnabled,
+  readSidecarAsync,
+} from '../snapshot-index.js';
+import zlib from 'zlib';
 import {structuredResult} from '../structured.js';
 import {
   clampLabel,
@@ -750,6 +756,92 @@ function copyCensus(c: RungCensus): RungCensus {
   return {...c, collections: new Map(c.collections)};
 }
 
+// Bumped when RungCensus changes shape, so an older file is not read.
+const CENSUS_FILE_VERSION = 1;
+
+type Pairs<V> = Array<[string, V]>;
+
+export function readCensusFile(localPath: string): RungCensus | null {
+  if (!indexCacheEnabled()) return null;
+  try {
+    const st = fs.statSync(localPath);
+    const raw = JSON.parse(
+      zlib
+        .gunzipSync(fs.readFileSync(censusFileFor(localPath)))
+        .toString('utf8'),
+    ) as {
+      version: number;
+      sourceSize: number;
+      sourceMtimeMs: number;
+      classes: Pairs<{count: number; selfSize: number}>;
+      collections: Pairs<Omit<CollectionStat, 'kinds'> & {kinds: string[]}>;
+      detached: {counts: Pairs<number>; total: number};
+      listeners: {counts: Pairs<number>; total: number};
+      updates: {counts: Pairs<number>; total: number};
+      updateExamples: Pairs<number>;
+      pending: Pairs<{
+        owner: string;
+        creator: string;
+        promises: number;
+        root: number;
+      }>;
+    };
+    if (
+      raw.version !== CENSUS_FILE_VERSION ||
+      raw.sourceSize !== st.size ||
+      raw.sourceMtimeMs !== Math.round(st.mtimeMs)
+    ) {
+      return null;
+    }
+    const census = (c: {counts: Pairs<number>; total: number}): Census => ({
+      counts: new Map(c.counts),
+      total: c.total,
+    });
+    return {
+      classes: new Map(raw.classes),
+      collections: new Map(
+        raw.collections.map(([k, v]) => [k, {...v, kinds: new Set(v.kinds)}]),
+      ),
+      detached: census(raw.detached),
+      listeners: census(raw.listeners),
+      updates: census(raw.updates),
+      updateExamples: new Map(raw.updateExamples),
+      pending: new Map(raw.pending),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCensusFile(localPath: string, c: RungCensus): void {
+  if (!indexCacheEnabled()) return;
+  try {
+    const st = fs.statSync(localPath);
+    const census = (x: Census) => ({counts: [...x.counts], total: x.total});
+    const body = JSON.stringify({
+      version: CENSUS_FILE_VERSION,
+      sourceSize: st.size,
+      sourceMtimeMs: Math.round(st.mtimeMs),
+      classes: [...c.classes],
+      collections: [...c.collections].map(([k, v]) => [
+        k,
+        {...v, kinds: [...v.kinds]},
+      ]),
+      detached: census(c.detached),
+      listeners: census(c.listeners),
+      updates: census(c.updates),
+      updateExamples: [...c.updateExamples],
+      pending: [...c.pending],
+    });
+    const file = censusFileFor(localPath);
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, zlib.gzipSync(body), {mode: 0o600});
+    fs.renameSync(tmp, file);
+  } catch {
+    // A rung directory that cannot be written only costs the next scan.
+  }
+}
+
 async function rungCensus(
   localPath: string,
   sizeMB: number,
@@ -762,12 +854,23 @@ async function rungCensus(
     censusCache.set(key as string, hit);
     return copyCensus(hit);
   }
+  const saved = readCensusFile(localPath);
+  if (saved != null) {
+    if (key != null) {
+      censusCache.set(key, saved);
+      while (censusCache.size > censusCacheMax) {
+        censusCache.delete(censusCache.keys().next().value as string);
+      }
+    }
+    return copyCensus(saved);
+  }
   armScanBudgetFor(scaledTimeoutMs(sizeMB, timeoutMs));
   const sidecar = await readSidecarAsync(localPath);
   const census = await withSnapshotAt(localPath, snap => ({
     classes: sidecar != null ? classMapOf(sidecar) : buildHistogram(snap).hist,
     ...scanCensus(snap, localPath),
   }));
+  writeCensusFile(localPath, census);
   if (key != null) {
     censusCache.set(key, census);
     while (censusCache.size > censusCacheMax) {

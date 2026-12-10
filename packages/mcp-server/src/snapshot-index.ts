@@ -153,6 +153,15 @@ export function sidecarPathFor(snapshotPath: string): string {
   return `${snapshotPath}.memlab-index.json`;
 }
 
+/**
+ * The verdict-table census of a rung, kept beside it so a leak gate in
+ * another process, or after an eviction, is a file read rather than a scan.
+ * Valid while the rung's size and mtime match.
+ */
+export function censusFileFor(snapshotPath: string): string {
+  return `${snapshotPath}.memlab-verdict.json.gz`;
+}
+
 /** Disabled with MEMLAB_NO_INDEX_CACHE=1, for a bisect or a cold measurement. */
 export function indexCacheEnabled(): boolean {
   return process.env.MEMLAB_NO_INDEX_CACHE !== '1';

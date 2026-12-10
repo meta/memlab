@@ -32,7 +32,11 @@ import {execFileSync} from 'child_process';
 import {z} from 'zod';
 import {ladderSegments, loadRunManifest} from '../run-manifest.js';
 import type {LadderSegment} from '../run-manifest.js';
-import {rekeySidecarToArchive, sidecarPathFor} from '../snapshot-index.js';
+import {
+  censusFileFor,
+  rekeySidecarToArchive,
+  sidecarPathFor,
+} from '../snapshot-index.js';
 import {
   errorResult,
   formatBytes,
@@ -315,7 +319,8 @@ function removeIfPresent(file: string, failed: string[]): boolean {
 function removeLeftovers(file: string, failed: string[]): boolean {
   const index = removeIfPresent(sidecarPathFor(file), failed);
   const ready = removeIfPresent(`${file}.ready`, failed);
-  return index || ready;
+  const census = removeIfPresent(censusFileFor(file), failed);
+  return index || ready || census;
 }
 
 export function registerPruneRun(server: McpServer): void {
@@ -511,6 +516,8 @@ export function registerPruneRun(server: McpServer): void {
               if (!keep_sidecars) {
                 removeIfPresent(sidecarPathFor(r.file), stuck);
               }
+              // Keyed to the uncompressed file, so stale once it is gone.
+              removeIfPresent(censusFileFor(r.file), stuck);
               after += sizeOf(`${r.file}.gz`);
             } else {
               if (plain) fs.unlinkSync(r.file);
