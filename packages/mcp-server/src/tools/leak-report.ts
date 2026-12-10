@@ -583,6 +583,20 @@ function noteExternalString(acc: ExternalStrings, node: IHeapNode): void {
 }
 
 /**
+ * Verdict kinds whose hint says the row is not a leak: the closing "Next"
+ * call skips them, or it sends the reader to trace a row the table disowned.
+ */
+const DISOWNED_KINDS = new Set([
+  'code_loaded',
+  'drained',
+  'absent_at_settle',
+  'idle_floor',
+  'below_idle_floor',
+  'dev_artifact',
+  'dev_only',
+]);
+
+/**
  * The verdict for ExternalStringData growth that is mostly script source:
  * code loaded the first time a surface opened, not a leak, unless one script
  * name is loaded more than once (the same bundle twice). Null when script
@@ -1719,6 +1733,9 @@ export function registerLeakReport(server: McpServer): void {
           boundRead.set(ev, b);
           return b;
         };
+        // Each row's verdict kind, so the closing "Next" call never names a
+        // row its own table called "not a leak".
+        const rowKinds = new Map<string, string>();
         const tableRows = candidates.map(r => {
           const ev = evidence.get(r.key) as Evidence;
           const devShare = ev.total > 0 ? ev.devOnly / ev.total : 0;
@@ -1944,6 +1961,7 @@ export function registerLeakReport(server: McpServer): void {
             verdict = 'grew net (noisy)';
             kind = 'noisy';
           }
+          rowKinds.set(r.key, kind);
           recordRows.push({
             class: recordLabel(r.name, r.type),
             type: r.type,
@@ -2500,6 +2518,7 @@ export function registerLeakReport(server: McpServer): void {
           if (e == null || e.example == null) return false;
           if (r.artifact != null || r.trend !== 'monotonic-up') return false;
           if (isDevModuleOnly(e)) return false;
+          if (DISOWNED_KINDS.has(rowKinds.get(r.key) ?? '')) return false;
           const devShare = e.total > 0 ? e.devOnly / e.total : 0;
           return !(showDevOnly && devShare >= DEV_ONLY_SHARE);
         });
