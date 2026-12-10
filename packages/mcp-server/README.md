@@ -265,6 +265,8 @@ In `memlab_leak_report`, a row that grew at every step and survived settle is ch
 
 A growing native population whose newest instance the document holds only through its internal slots (`HTMLDocument → InternalNode[26] → … → ReadableByteStreamController`, no JS object on the path) is listed under its own note: Blink loader or stream state with no URL in the heap, to be tied to requests with a network trace.
 
+When run.json has per-rung request windows, rows whose growth is the same multiple of one request path's count at every interval (and that path's own rate varies) are grouped under that path: likely one per-request cause, to be traced once and reported as one finding. Each such record row carries `request_lock: {path, per_request}`.
+
 The Shape's per-interval rate is per cycle by default. `memlab_validate_finding` and `memlab_counterevidence` take `axis: "time"` (run.json `elapsed_s` per rung) or `axis: "requests"` (run.json request windows, cumulative; `axis_path` keeps the paths containing it) for a population that grows per event rather than per cycle, such as an adaptive poller that slows down once idle: one record per poll reads `unknown` per cycle and `linear` per request.
 
 The verdict table and the leak gate also read React update queues: an `update` row counts the pending update records `memlab_react_update_queues` names for one component or setter, per rung, so `memlab_validate_finding({population: "update:<label>"})` gates the records a no-op `setState` leaves behind instead of a closure or string class that happens to share the setter's name.

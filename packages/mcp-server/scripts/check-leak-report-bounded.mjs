@@ -139,3 +139,87 @@ test("a native node held only through the document's internal slots is named so"
   assert.equal(documentSlotChain(owned), null);
   assert.equal(documentSlotChain(chainOf(['Object', 'object'], [])), null);
 });
+
+const {lockedRequestPath, requestSeries} = await import(
+  pathToFileURL(path.join(dist, 'request-locks.js')).href
+);
+
+class PerRequestRecordFixture {}
+class PerRequestHolderFixture {}
+class SteadyRowFixture {}
+
+test('rows that grow in lockstep with one request path are grouped by it', async () => {
+  const round = fs.mkdtempSync(path.join(os.tmpdir(), 'leak-report-locks-'));
+  const windows = [5, 10, 30, 15];
+  let requests = 0;
+  const records = [];
+  const holders = [];
+  const steady = [];
+  const files = [0, 1, 2, 3, 3].map((i, at) => {
+    if (at < 4) {
+      requests += windows[i];
+      while (records.length < 2 * requests)
+        records.push(new PerRequestRecordFixture());
+      while (holders.length < requests)
+        holders.push(new PerRequestHolderFixture());
+      while (steady.length < 60 * (i + 1)) steady.push(new SteadyRowFixture());
+    }
+    globalThis.__lockFixture = {records, holders, steady};
+    const name = at < 4 ? `rung_0${i}_c${i * 10}` : 'rung_99_settle';
+    return v8.writeHeapSnapshot(path.join(round, `${name}.heapsnapshot`));
+  });
+  delete globalThis.__lockFixture;
+  fs.writeFileSync(
+    path.join(round, 'run.json'),
+    JSON.stringify({
+      rungs: files.slice(0, 4).map((p, i) => ({
+        index: i,
+        path: p,
+        cycles: i * 10,
+        requests: {
+          total: windows[i] + 3,
+          window_s: 60,
+          top: [
+            {path: '/ajax/bz', count: windows[i], status: {200: windows[i]}},
+            {path: '/static/a.js', count: 3, status: {200: 3}},
+          ],
+        },
+      })),
+      settle_rung: {path: files[4], after_rung_index: 3},
+    }),
+  );
+  const series = requestSeries(round, files.slice(0, 4));
+  assert.deepEqual(series.get('/ajax/bz'), [5, 15, 45, 60]);
+  assert.deepEqual(lockedRequestPath([10, 30, 90, 120], series), {
+    path: '/ajax/bz',
+    perRequest: 2,
+    requests: 55,
+  });
+  // A steady grower matches no counter whose own rate varies.
+  assert.equal(lockedRequestPath([60, 120, 180, 240], series), null);
+
+  let schema;
+  let handler;
+  registerLeakReport({
+    tool: (_name, _description, shape, cb) => {
+      schema = z.object(shape);
+      handler = cb;
+    },
+  });
+  const result = await handler(
+    schema.parse({
+      run_dir: round,
+      auto_baseline: false,
+      compact: false,
+      limit: 100,
+    }),
+    {},
+  );
+  const text = result.content.map(c => c.text ?? '').join('\n');
+  const group = text.split('\n').find(l => l.startsWith('- `/ajax/bz`')) ?? '';
+  assert.match(text, /row\(s\) grow in lockstep with one request path/, text);
+  assert.match(group, /PerRequestRecordFixture` ×2/, text);
+  assert.match(group, /PerRequestHolderFixture` ×1/, text);
+  assert.doesNotMatch(group, /SteadyRowFixture/);
+  fs.rmSync(round, {recursive: true, force: true});
+});

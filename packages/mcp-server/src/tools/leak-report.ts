@@ -11,6 +11,11 @@
 import {samplesSection} from '../run-samples.js';
 import {boundEvidence, type BoundEvidence} from '../bound-evidence.js';
 import {
+  lockedRequestPath,
+  requestSeries,
+  type RequestLock,
+} from '../request-locks.js';
+import {
   appFamiliesFor,
   familyAnnotator,
   knownFamiliesLine,
@@ -1569,6 +1574,14 @@ export function registerLeakReport(server: McpServer): void {
         // Growing native rows the document holds only through its internal
         // slots: no JS owner, so nothing in the heap names the request.
         const documentSlotRows: string[] = [];
+        // Rows whose growth is a fixed multiple of one request path's count
+        // at every rung, grouped by the path.
+        const reqSeries =
+          run_dir != null ? requestSeries(run_dir, inputs.paths) : null;
+        const requestLocks = new Map<
+          string,
+          {lock: RequestLock; rows: Array<{label: string; perRequest: number}>}
+        >();
         const recordRows: Array<Record<string, unknown>> = [];
         const annotator = familyAnnotator(
           familiesFile != null && knownFamilies.length > 0
@@ -1840,6 +1853,22 @@ export function registerLeakReport(server: McpServer): void {
               : null,
             ...retainerPathField(ev.newest[0] ?? ev.example),
           });
+          const lock =
+            reqSeries != null && r.artifact == null
+              ? lockedRequestPath(r.counts, reqSeries)
+              : null;
+          if (lock != null) {
+            const group = requestLocks.get(lock.path) ?? {lock, rows: []};
+            group.rows.push({
+              label: displayName(r),
+              perRequest: lock.perRequest,
+            });
+            requestLocks.set(lock.path, group);
+            recordRows[recordRows.length - 1].request_lock = {
+              path: lock.path,
+              per_request: lock.perRequest,
+            };
+          }
           // The class name only: the top retainer is a vote over a sample,
           // and a family it names does not describe the whole class.
           const knownCell = annotator?.note(r.name) ?? null;
@@ -2234,6 +2263,21 @@ export function registerLeakReport(server: McpServer): void {
             `⚠ **${productionPaths.length} growing class(es) whose shortest path is a DEV path** (React DEV / Fast Refresh / devtools). ` +
               'The retainer column names that path; a production build retains them through the path below instead — fix THAT holder, or replicate on a prod-like build:',
             ...productionPaths.map(s => `- ${s}`),
+          );
+        }
+        const lockGroups = [...requestLocks.values()].sort(
+          (a, b) => b.rows.length - a.rows.length,
+        );
+        if (lockGroups.length > 0) {
+          lines.push(
+            '',
+            `🔗 **${lockGroups.reduce((n, g) => n + g.rows.length, 0)} row(s) grow in lockstep with one request path** (at every interval, the growth is the same multiple of that path's requests, from run.json's request windows). The rows of one path are likely one per-request cause: trace one of them and report the group as one finding.`,
+            ...lockGroups.map(
+              g =>
+                `- \`${clampLabel(g.lock.path, 80)}\` (+${formatNumber(g.lock.requests)} requests): ${g.rows
+                  .map(r => `\`${clampLabel(r.label, 40)}\` ×${r.perRequest}`)
+                  .join(', ')}`,
+            ),
           );
         }
         if (documentSlotRows.length > 0) {
