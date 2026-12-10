@@ -14,7 +14,8 @@
  * of rows held as arrays stay one group each; a ~2× cross-load group is
  * called a double buffer only when its copies sit in two datasets, not in
  * sibling records of one collection, and the verdict names where they sit; a
- * group held only by pending async work is in flight, out of the headline.
+ * group held only by pending async work is in flight, out of the headline;
+ * over-cap duplication is split by copies per value, with a fix per group.
  *
  *   npm run build-pkg && node scripts/check-intern-opportunities.mjs
  *
@@ -104,6 +105,23 @@ const inFlight = snapshotWith('inflight', () => {
   return {release};
 });
 
+// Two over-cap fields: a ~300-char trace repeated 26 times per value, and a
+// ~2,000-char manifest repeated 4 times per value.
+const overCap = snapshotWith('overcap', () => {
+  const long = (prefix, i, n) => [mk(prefix, i), 'y'.repeat(n)].join('');
+  const traces = [];
+  for (let c = 0; c < 26; c++) {
+    for (let i = 0; i < 20; i++) traces.push({trace: long('trace', i, 280)});
+  }
+  const manifests = [];
+  for (let c = 0; c < 4; c++) {
+    for (let i = 0; i < 5; i++) {
+      manifests.push({manifest: long('manifest', i, 2000)});
+    }
+  }
+  return {traces, manifests};
+});
+
 // Rows as arrays (a query result in rowsAsArray form): each index is a column.
 const columnar = snapshotWith('columnar', () =>
   Array.from({length: 600}, (_, i) => [
@@ -174,4 +192,28 @@ test('a group held only by a suspended async function is in flight', async () =>
     text,
   );
   assert.doesNotMatch(text, /retention\/concurrency bug/, text);
+});
+
+test('over-cap duplication is split by copies per value, with a fix per group', async () => {
+  const text = await run(overCap, {min_copies: 10});
+  assert.match(
+    text,
+    /^ {4}- ≥8× copies per value \(an uncapped pool for the field collapses it\): [\d.]+ KB in 1 group\(s\)$/m,
+    text,
+  );
+  assert.match(
+    text,
+    /^ {4}- <8× copies per value \(large values copied a few times: .*\): [\d.]+ KB in 1 group\(s\)$/m,
+    text,
+  );
+  assert.match(
+    text,
+    /^- `\.trace` on `\{[^`]*trace[^`]*\}`: 20 value\(s\) × ~26 copies each, ~[\d.]+ B per copy, [\d.]+ KB over the cap — an uncapped intern pool for this one field/m,
+    text,
+  );
+  assert.match(
+    text,
+    /^- `\.manifest` on `\{[^`]*manifest[^`]*\}`: 5 value\(s\) × ~4\.0 copies each, ~[\d.]+ KB per copy, [\d.]+ KB over the cap — not an intern-pool target: keep one copy and store a reference or a hash/m,
+    text,
+  );
 });

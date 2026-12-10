@@ -65,6 +65,36 @@ function isOwnStorageReferrer(ref: IHeapEdge): boolean {
   );
 }
 
+/**
+ * Copies per value from which an over-cap group is worth an uncapped intern
+ * pool for its field: a 36 KB value repeated 26× is, a 180 KB one at 4× is
+ * not (keep one copy and reference it).
+ */
+const OVER_CAP_POOL_DUP = 8;
+
+function isPoolableOverCap(g: {
+  totalCopies: number;
+  uniqueStrings: number;
+}): boolean {
+  return (
+    g.uniqueStrings > 0 && g.totalCopies / g.uniqueStrings >= OVER_CAP_POOL_DUP
+  );
+}
+
+/** One line per over-cap group: its copies per value and the fix that fits. */
+function overCapHint(g: InternGroup): string {
+  const dup = g.uniqueStrings > 0 ? g.totalCopies / g.uniqueStrings : 0;
+  const avg = g.totalCopies > 0 ? g.totalSize / g.totalCopies : 0;
+  const shape =
+    g.parentShape.length > 50
+      ? g.parentShape.slice(0, 47) + '…}'
+      : g.parentShape;
+  const head = `\`${groupLabel(g)}\` on \`${shape}\`: ${formatNumber(g.uniqueStrings)} value(s) × ~${dup >= 10 ? Math.round(dup) : dup.toFixed(1)} copies each, ~${formatBytes(Math.round(avg))} per copy, ${formatBytes(g.savingsOverCap)} over the cap`;
+  return isPoolableOverCap(g)
+    ? `${head} — an uncapped intern pool for this one field (no length cap) collapses it.`
+    : `${head} — not an intern-pool target: keep one copy and store a reference or a hash of it, or dedupe where the value is produced.`;
+}
+
 /** Cross-load groups whose copy layout is read (two dominator walks each). */
 const LAYOUT_GROUPS = 5;
 
@@ -443,7 +473,7 @@ export function registerInternOpportunities(server: McpServer): void {
         .optional()
         .default(false)
         .describe(
-          'Triage mode: return only the headline savings split (within-load / co-retained / cross-load), a one-line verdict, and the ranked group table — dropping the per-group top-strings, the "How to fix" block, and "Next steps". Ideal for screening many snapshots without flooding context.',
+          'Triage mode: return only the headline savings split (within-load / co-retained / cross-load, the over-cap part split by copies per value), a one-line verdict, the ranked group table, one fix line per over-cap group and where the cross-load copies sit — dropping the per-group top-strings, the "How to fix" block, and "Next steps". Ideal for screening many snapshots without flooding context.',
         ),
     },
     async ({limit, min_copies, min_savings, summary_only}) => {
@@ -1283,6 +1313,23 @@ export function registerInternOpportunities(server: McpServer): void {
             `  - ≤${CANONICAL_CAP_CHARS}-char cappable (what the canonical 128-char intern fix reclaims): ${formatBytes(withinCappable)}`,
             `  - >${CANONICAL_CAP_CHARS}-char over-cap (skipped by the 128-char cap — needs an uncapped pool or a different fix): ${formatBytes(withinOverCap)}`,
           );
+          // Split by copies per value: a long value repeated many times is
+          // worth an uncapped pool for its field; one repeated a few times
+          // is not, and wants a reference or a dedupe at its producer.
+          const overCapBy = (pooled: boolean) =>
+            withinGroups.filter(
+              g => g.savingsOverCap > 0 && isPoolableOverCap(g) === pooled,
+            );
+          for (const pooled of [true, false]) {
+            const gs = overCapBy(pooled);
+            if (gs.length === 0) continue;
+            const bytes = gs.reduce((n, g) => n + g.savingsOverCap, 0);
+            headerLines.push(
+              pooled
+                ? `    - ≥${OVER_CAP_POOL_DUP}× copies per value (an uncapped pool for the field collapses it): ${formatBytes(bytes)} in ${formatNumber(gs.length)} group(s)`
+                : `    - <${OVER_CAP_POOL_DUP}× copies per value (large values copied a few times: keep one copy and store a reference or hash, or dedupe where they are produced): ${formatBytes(bytes)} in ${formatNumber(gs.length)} group(s)`,
+            );
+          }
         }
         if (withinArrayElementCappable > 0) {
           headerLines.push(
@@ -1364,6 +1411,18 @@ export function registerInternOpportunities(server: McpServer): void {
         ) {
           lines.push(
             "▦ = array element (columnar / rowsAsArray — intern at the parse site; `[i..j]` = every index of one list held by a property, one group); ⚠ = co-retained (interning won't reclaim); ⤫ = cross-load (high Dup ×, needs shared pool); ▤ = framework/infra-owned (not app data); 🛠 = dev/automation-retained (inspector console — reclaims nothing in production); ⏳ = in-flight (held only by pending async work — transient); 🧪 = measurement-harness content (injected automation/devtools bridge — not app memory); ▽ = low-ROI (high-cardinality + long; usually skip).",
+            '',
+          );
+        }
+
+        const overCapGroups = withinGroups.filter(
+          g => g.savingsOverCap > g.savingsCappable,
+        );
+        if (overCapGroups.length > 0) {
+          lines.push(
+            `**Over-cap groups** (mostly strings longer than ${CANONICAL_CAP_CHARS} chars, which the canonical pool skips):`,
+            '',
+            ...overCapGroups.map(g => `- ${overCapHint(g)}`),
             '',
           );
         }
