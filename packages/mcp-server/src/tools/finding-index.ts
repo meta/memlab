@@ -14,6 +14,7 @@ import fs from 'fs';
 import path from 'path';
 import {z} from 'zod';
 import {fixStatusLinesFor, isDiffId} from '../fix-status.js';
+import {servedRevisionOf} from '../run-manifest.js';
 import {familiesDirs} from '../known-families.js';
 import {getRegisteredTool} from '../tool-registry.js';
 import {
@@ -1372,8 +1373,8 @@ export function coverFromRun(runDir: string): {
     ? run.config.combos.filter((c): c is string => typeof c === 'string')
     : [];
   const revs = (run.served_revisions ?? [])
-    .map(r => r?.rev)
-    .filter((r): r is string => typeof r === 'string' && r !== '');
+    .map(servedRevisionOf)
+    .filter((r): r is string => r != null);
   const gating = run.gating_verified ?? {};
   const names = Object.keys(gating).sort();
   return {

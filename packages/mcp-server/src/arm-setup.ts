@@ -20,6 +20,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import {servedRevisionOf} from './run-manifest.js';
 
 export interface ArmSetup {
   /**
@@ -210,11 +211,12 @@ export function readArmSetup(rungPaths: string[]): ArmSetup {
   for (const e of Array.isArray(raw.served_revisions)
     ? raw.served_revisions
     : []) {
-    const o = e as {at?: unknown; rev?: unknown};
-    if (typeof o.at !== 'string' || typeof o.rev !== 'string') continue;
+    const o = e as {at?: unknown};
+    const rev = servedRevisionOf(e);
+    if (typeof o.at !== 'string' || rev == null) continue;
     const m = /^rung (\d+)$/.exec(o.at);
     const at = o.at === 'bring-up' ? -1 : m ? Number(m[1]) : null;
-    if (at != null) recorded.push({at, rev: o.rev.split(' ')[0]});
+    if (at != null) recorded.push({at, rev: rev.split(' ')[0]});
   }
   recorded.sort((x, y) => x.at - y.at);
   const revs: string[] = [];

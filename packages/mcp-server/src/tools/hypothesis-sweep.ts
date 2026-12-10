@@ -27,6 +27,7 @@ import os from 'os';
 import path from 'path';
 import {z} from 'zod';
 import {pendingPromises, promiseChains} from '../promise-chains.js';
+import {servedRevisionOf} from '../run-manifest.js';
 import {scanStaleContexts} from './stale-context-snapshots.js';
 import {findCollections, splitOf} from './collection-census.js';
 import {getSlotBytes} from '../heap-shapes.js';
@@ -265,7 +266,7 @@ function roundFacts(runDir: string): RoundFacts {
   // As memlab_verify_fix reads it: only a preset app is known to be served
   // from the checkout whose revision the runner records.
   const revs = Array.isArray(raw.served_revisions) ? raw.served_revisions : [];
-  const lastRev = (revs[revs.length - 1] as {rev?: unknown} | undefined)?.rev;
+  const lastRev = servedRevisionOf(revs[revs.length - 1]);
   const env = raw.environment ?? {};
   return {
     round: path.basename(path.resolve(runDir)),

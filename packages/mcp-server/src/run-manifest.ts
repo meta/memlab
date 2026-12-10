@@ -375,6 +375,22 @@ export function describeCycleAxis(
   }
 }
 
+/**
+ * The build a run.json `served_revisions` entry names: its `client_revision`
+ * (what a CDN-served tier actually ran) when present, else its `rev` (the
+ * checkout's revision). Null when it names neither.
+ */
+export function servedRevisionOf(entry: unknown): string | null {
+  const o = entry as {rev?: unknown; client_revision?: unknown} | null;
+  if (o == null || typeof o !== 'object') return null;
+  const client = o.client_revision;
+  if (typeof client === 'number' && Number.isFinite(client)) {
+    return String(client);
+  }
+  if (typeof client === 'string' && client.trim() !== '') return client.trim();
+  return typeof o.rev === 'string' && o.rev !== '' ? o.rev : null;
+}
+
 function asStringArray(v: unknown): string[] {
   return Array.isArray(v) ? v.filter(x => typeof x === 'string') : [];
 }
