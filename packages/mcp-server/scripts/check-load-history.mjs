@@ -20,7 +20,7 @@
  */
 import './test-isolation.mjs';
 import assert from 'assert/strict';
-import {spawnSync} from 'child_process';
+import {spawn, spawnSync} from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -147,4 +147,40 @@ test('snapshot_header warns on a file that crashed a server; server_status lists
     /\| big-1\.heapsnapshot +\| +1 \| 2026-12-01 10:00 \(crash\) \| ~16,384 MB \|/,
     status,
   );
+});
+
+test('servers writing the history at once keep every mark', async () => {
+  const mod = pathToFileURL(path.join(dist, 'load-history.js')).href;
+  const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'load-history-race-'));
+  const writers = Array.from({length: 6}, (_, w) =>
+    spawn(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const {beginLoad} = await import(${JSON.stringify(mod)}); for (let i = 0; i < 25; i++) beginLoad('w${w}-' + i + '.heapsnapshot', 4096);`,
+      ],
+      {env: {...process.env, MEMLAB_STATE_DIR: shared}, stdio: 'inherit'},
+    ),
+  );
+  await Promise.all(
+    writers.map(p => new Promise(resolve => p.on('exit', resolve))),
+  );
+  const names = Object.keys(
+    JSON.parse(fs.readFileSync(path.join(shared, 'load-history.json'), 'utf8')),
+  );
+  fs.rmSync(shared, {recursive: true, force: true});
+  assert.equal(names.filter(n => /^w\d-/.test(n)).length, 150);
+});
+
+test('a light load clears its mark without recording a good full load', async () => {
+  const {registerLoadSnapshot} = await load('tools/load-snapshot.js');
+  const run = handlerOf(registerLoadSnapshot);
+  const file = v8.writeHeapSnapshot(path.join(state, 'light-1.heapsnapshot'));
+  await run({file_path: file, light: true, quiet: true});
+  const e = loadHistoryOf('light-1.heapsnapshot');
+  assert.ok(e != null);
+  assert.equal(e.inProgress, undefined);
+  assert.equal(e.loads, 0);
+  assert.equal(e.lastOk, undefined);
 });

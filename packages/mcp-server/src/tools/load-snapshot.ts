@@ -2066,7 +2066,13 @@ export function registerLoadSnapshot(server: McpServer): void {
         endParse();
         endParse = null;
         if (historyName != null) {
-          endLoad(historyName, 'ok', (Date.now() - startedAt) / 1000);
+          // A light load proves nothing about a full one: it clears the mark
+          // without recording a good load.
+          endLoad(
+            historyName,
+            light ? 'aborted' : 'ok',
+            (Date.now() - startedAt) / 1000,
+          );
           historyName = null;
         }
 

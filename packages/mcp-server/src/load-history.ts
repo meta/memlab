@@ -23,6 +23,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import {withFileLockSync} from './judge-ledger.js';
 
 export interface LoadCrash {
   at: string;
@@ -78,6 +79,28 @@ function write(h: History): void {
   }
 }
 
+/**
+ * Read, change and write the history under a cross-process lock: several
+ * servers on one host share the file, and an unlocked write-back of a stale
+ * read drops another server's in-progress mark, the one a crash leaves.
+ * Unlocked when the lock cannot be had (a history must never fail a load).
+ */
+function update(change: (h: History) => boolean): History {
+  let out: History = {};
+  const run = (): void => {
+    out = read();
+    if (change(out)) write(out);
+  };
+  let locked = false;
+  try {
+    locked = withFileLockSync(historyFile(), run);
+  } catch {
+    locked = false;
+  }
+  if (!locked) run();
+  return out;
+}
+
 function lastAt(e: LoadEntry): string {
   return (
     e.inProgress?.at ??
@@ -116,8 +139,8 @@ function reap(h: History): boolean {
 
 function current(): History {
   const h = read();
-  if (reap(h)) write(h);
-  return h;
+  // Locked only when there is a mark to turn into a crash.
+  return reap(h) ? update(reap) : h;
 }
 
 const entry = (h: History, name: string): LoadEntry =>
@@ -125,13 +148,15 @@ const entry = (h: History, name: string): LoadEntry =>
 
 /** Before a full parse of `name` starts. */
 export function beginLoad(name: string, oldSpaceMb: number): void {
-  const h = current();
-  entry(h, name).inProgress = {
-    pid: process.pid,
-    at: new Date().toISOString(),
-    oldSpaceMb,
-  };
-  write(h);
+  update(h => {
+    reap(h);
+    entry(h, name).inProgress = {
+      pid: process.pid,
+      at: new Date().toISOString(),
+      oldSpaceMb,
+    };
+    return true;
+  });
 }
 
 /** When that load ends: `ok`, `oom` (caught), or `aborted` (any other end). */
@@ -140,20 +165,23 @@ export function endLoad(
   outcome: 'ok' | 'oom' | 'aborted',
   seconds = 0,
 ): void {
-  const h = read();
-  const e = h[name];
-  if (e?.inProgress == null || e.inProgress.pid !== process.pid) return;
-  const {oldSpaceMb, at} = e.inProgress;
-  delete e.inProgress;
-  if (outcome === 'ok') {
-    e.loads++;
-    e.lastOk = {at: new Date().toISOString(), oldSpaceMb, seconds};
-  } else if (outcome === 'oom') {
-    e.crashes = [...e.crashes, {at, oldSpaceMb, kind: 'oom' as const}].slice(
-      -MAX_CRASHES,
-    );
-  }
-  write(h);
+  update(h => {
+    const e = h[name];
+    if (e?.inProgress == null || e.inProgress.pid !== process.pid) {
+      return false;
+    }
+    const {oldSpaceMb, at} = e.inProgress;
+    delete e.inProgress;
+    if (outcome === 'ok') {
+      e.loads++;
+      e.lastOk = {at: new Date().toISOString(), oldSpaceMb, seconds};
+    } else if (outcome === 'oom') {
+      e.crashes = [...e.crashes, {at, oldSpaceMb, kind: 'oom' as const}].slice(
+        -MAX_CRASHES,
+      );
+    }
+    return true;
+  });
 }
 
 export function loadHistoryOf(name: string): LoadEntry | null {
