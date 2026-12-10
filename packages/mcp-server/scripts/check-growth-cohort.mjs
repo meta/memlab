@@ -1,0 +1,96 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+/**
+ * `memlab_growth_cohort` selects unnamed nodes (`class_name: ""` with
+ * `node_type`, or the leak report's `(unnamed closure)` label) and groups the
+ * cohort by source module, with each module's growth over a baseline rung.
+ *
+ *   npm run build-pkg && node scripts/check-growth-cohort.mjs
+ *
+ * Runs against the BUILT dist/, on heap snapshots of this process.
+ */
+import './test-isolation.mjs';
+import assert from 'assert/strict';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import {after, test} from 'node:test';
+import {fileURLToPath, pathToFileURL} from 'url';
+import v8 from 'v8';
+import {z} from 'zod';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const dist = path.join(here, '..', 'dist');
+if (!fs.existsSync(path.join(dist, 'tools/growth-cohort.js'))) {
+  console.error('check-growth-cohort: dist/ is missing; build first.');
+  process.exit(1);
+}
+const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
+const {registerGrowthCohort, readSelector} = await load(
+  'tools/growth-cohort.js',
+);
+const {registerLoadSnapshot} = await load('tools/load-snapshot.js');
+
+async function callTool(register, input) {
+  let reg;
+  register({tool: (...args) => (reg = args)});
+  const shape = reg.find(
+    a =>
+      a != null &&
+      typeof a === 'object' &&
+      Object.values(a).some(v => v?._def != null),
+  );
+  const res = await reg.at(-1)(z.object(shape ?? {}).parse(input));
+  return res.content.map(c => c.text).join('\n');
+}
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'growth-cohort-'));
+after(() => fs.rmSync(dir, {recursive: true, force: true}));
+
+const rungs = [20, 220].map((count, i) => {
+  globalThis.__cohortAnon = Array.from({length: count}, (_, j) => () => j);
+  return v8.writeHeapSnapshot(path.join(dir, `rung_0${i}.heapsnapshot`));
+});
+delete globalThis.__cohortAnon;
+
+test('the leak report label of an unnamed class selects it', () => {
+  assert.deepEqual(readSelector('(unnamed closure)', undefined), {
+    className: '',
+    nodeType: 'closure',
+    unnamed: true,
+  });
+  assert.equal(readSelector('', 'closure').unnamed, true);
+  assert.equal(readSelector('', undefined).unnamed, false);
+  assert.equal(readSelector('Foo', 'closure').unnamed, false);
+});
+
+test('anonymous closures grouped by source module, with growth over the baseline', async () => {
+  await callTool(registerLoadSnapshot, {file_path: rungs[1], quiet: true});
+  const text = await callTool(registerGrowthCohort, {
+    class_name: '',
+    node_type: 'closure',
+    group_by: 'source_module',
+    baseline_path: rungs[0],
+    cohort: 200,
+  });
+  assert.match(text, /Selector: unnamed nodes, type `closure`/, text);
+  assert.match(text, /### Newest instances by source module/, text);
+  const row = text
+    .split('\n')
+    .find(l => /script check-growth-cohort\.mjs/.test(l));
+  assert.ok(row != null, text);
+  // `| module | newest | share | now | baseline | Δ | …`: this file made 200
+  // more anonymous closures than at baseline.
+  const delta = Number(row.split('|')[6].trim().replace(/[+,]/g, ''));
+  assert.ok(delta >= 200, row);
+  const refused = await callTool(registerGrowthCohort, {class_name: ''});
+  assert.match(refused, /`class_name: ""` with `node_type`/);
+});

@@ -35,6 +35,7 @@ import {z} from 'zod';
 import {getFilePath, getSnapshot} from '../heap-state.js';
 import {noteSnapshotRead} from '../read-scope.js';
 import {resolveRungs, withSnapshotAt} from '../snapshot-borrow.js';
+import {sourceOfNode} from './module-attribution.js';
 import {
   clampLabel,
   errorResult,
@@ -121,6 +122,37 @@ interface Selector {
   className?: string;
   want: Set<string> | null;
   nodeType?: string;
+  /** Only nodes with an empty name (`class_name: ""` with a `node_type`). */
+  unnamed?: boolean;
+}
+
+/**
+ * `class_name` as the caller passed it, with `(unnamed <type>)` (the leak
+ * report's label for an unnamed node) read as `""` of that type.
+ */
+export function readSelector(
+  className: string | undefined,
+  nodeType: string | undefined,
+): {className?: string; nodeType?: string; unnamed: boolean} {
+  const label = /^\(unnamed ([a-z ]+)\)$/.exec(className ?? '');
+  if (label != null && (nodeType == null || nodeType === label[1])) {
+    return {className: '', nodeType: label[1], unnamed: true};
+  }
+  return {
+    className,
+    nodeType,
+    unnamed: className === '' && nodeType != null && nodeType !== '',
+  };
+}
+
+/** The module a node's code belongs to, else its script, for grouping. */
+function sourceModuleLabel(snapshot: IHeapSnapshot, node: IHeapNode): string {
+  const src = sourceOfNode(snapshot, node);
+  if (src.module != null) return src.module;
+  if (src.script != null && src.script !== '') {
+    return `script ${clampLabel(src.script.replace(/^.*\//, ''), 60)}`;
+  }
+  return '(no module)';
 }
 
 function selectNodes(snapshot: IHeapSnapshot, sel: Selector): IHeapNode[] {
@@ -128,6 +160,7 @@ function selectNodes(snapshot: IHeapSnapshot, sel: Selector): IHeapNode[] {
   snapshot.nodes.forEach((node: IHeapNode) => {
     if (node.id <= 3) return;
     if (sel.nodeType != null && node.type !== sel.nodeType) return;
+    if (sel.unnamed === true && node.name !== '') return;
     if (
       sel.className != null &&
       sel.className !== '' &&
@@ -314,19 +347,113 @@ async function jointTable(opts: {
   ];
 }
 
+/**
+ * The cohort grouped by the module whose code made each node (a closure's
+ * own module; else the nearest closure or scope up its path), with each
+ * module's count on a baseline rung when one is given.
+ */
+async function moduleTable(opts: {
+  snapshot: IHeapSnapshot;
+  all: readonly IHeapNode[];
+  newest: readonly IHeapNode[];
+  selector: Selector;
+  top: number;
+  baselinePath?: string;
+}): Promise<string[]> {
+  const groups = new Map<string, IHeapNode[]>();
+  for (const n of opts.newest) {
+    const k = sourceModuleLabel(opts.snapshot, n);
+    const g = groups.get(k);
+    if (g) g.push(n);
+    else groups.set(k, [n]);
+  }
+  const ranked = [...groups.entries()]
+    .sort((a, b) => b[1].length - a[1].length)
+    .slice(0, opts.top);
+  const wanted = new Set(ranked.map(([k]) => k));
+  const countIn = (
+    snap: IHeapSnapshot,
+    nodes: readonly IHeapNode[],
+  ): Map<string, number> => {
+    const m = new Map<string, number>();
+    for (const n of nodes) {
+      const k = sourceModuleLabel(snap, n);
+      if (wanted.has(k)) m.set(k, (m.get(k) ?? 0) + 1);
+    }
+    return m;
+  };
+  const now = countIn(opts.snapshot, opts.all);
+  let baseline: Map<string, number> | null = null;
+  let baselineLabel = '';
+  let baselineError: string | null = null;
+  if (opts.baselinePath != null && opts.baselinePath !== '') {
+    const active = getFilePath();
+    if (active != null) noteSnapshotRead(active);
+    try {
+      const {rungs} = resolveRungs([opts.baselinePath]);
+      if (rungs.length === 0) throw new Error('no snapshot at that path');
+      baselineLabel = rungs[0].label.replace(/^.*\//, '');
+      baseline = await withSnapshotAt(rungs[0].localPath, snap =>
+        countIn(snap, selectNodes(snap, opts.selector)),
+      );
+    } catch (err) {
+      baselineError = `\`baseline_path\` could not be read (${err instanceof Error ? err.message : String(err)}), so the table has no baseline columns.`;
+    }
+  }
+  const rows = ranked.map(([key, nodes]) => {
+    const total = now.get(key) ?? 0;
+    const base = baseline?.get(key) ?? 0;
+    return [
+      key,
+      formatNumber(nodes.length),
+      share(nodes.length, opts.newest.length),
+      formatNumber(total),
+      ...(baseline != null
+        ? [
+            formatNumber(base),
+            `${total - base >= 0 ? '+' : ''}${formatNumber(total - base)}`,
+          ]
+        : []),
+      formatBytes(nodes.reduce((s, n) => s + n.self_size, 0)),
+      `@${nodes[nodes.length - 1].id}`,
+    ];
+  });
+  return [
+    '### Newest instances by source module',
+    '',
+    `_Module = the module whose code made the node (a closure's own; else the nearest closure or scope up its retainer path), or its script when no module is known. "now" counts the whole population from that module on this rung${baseline != null ? `; "baseline" counts it on \`${baselineLabel}\`, so Δ is the module's own growth` : ''}._`,
+    '',
+    ...(baselineError != null ? [`> ⚠️ ${baselineError}`, ''] : []),
+    markdownTable(
+      [
+        'Module',
+        'newest',
+        'share',
+        'now',
+        ...(baseline != null ? ['baseline', 'Δ'] : []),
+        'Σ self',
+        'example',
+      ],
+      rows,
+      new Set(baseline != null ? [1, 2, 3, 4, 5, 6] : [1, 2, 3, 4]),
+    ),
+    '',
+  ];
+}
+
 export function registerGrowthCohort(server: McpServer): void {
   server.tool(
     'memlab_growth_cohort',
     'Group the NEWEST instances of a population by who holds them — top referrer edges, top shapes, top root-path heads, and their dominator-deduped retained size.\n\n' +
       'V8 assigns heap-snapshot node ids monotonically as objects are allocated, so the highest-id members of a class ARE the ones created most recently: the tail IS the growth cohort. That is the population a ladder measured growing, and it is usually not the population a whole-class question answers about.\n\n' +
       'The point is the DISAGREEMENT. This reports the cohort next to the whole population, so "the newest instances are held by `X` while the class at large is held by `Y`" is visible in one call — the signature of a large static collection sitting beside a small accumulating one, where only the second grew. A retainer voted over the whole population names the static one every time.\n\n' +
-      'Select with `class_name`, `shape` (a property set), or both. Needs a snapshot loaded, ideally the LAST rung of a ladder. `group_by: "referrer+shape"` groups the cohort by (referrer edge, shape) in one table, and `baseline_path` adds each group\'s count on an earlier rung.',
+      'Select with `class_name`, `shape` (a property set), or both; `class_name: ""` with `node_type` (or the leak report\'s `(unnamed closure)` label) selects the unnamed nodes of that type, such as anonymous closures. Needs a snapshot loaded, ideally the LAST rung of a ladder. `group_by: "referrer+shape"` groups the cohort by (referrer edge, shape) in one table, `group_by: "source_module"` by the module whose code made each node, and `baseline_path` adds each group\'s count on an earlier rung.',
     {
       class_name: z
         .string()
         .optional()
         .describe(
-          'Constructor name to select, e.g. "Object" or "HTMLDivElement". Combine with `shape` when the class is generic.',
+          'Constructor name to select, e.g. "Object" or "HTMLDivElement". Combine with `shape` when the class is generic. `""` with `node_type` (e.g. "closure"), or `(unnamed closure)`, selects the unnamed nodes of that type.',
         ),
       shape: z
         .array(z.string())
@@ -357,11 +484,11 @@ export function registerGrowthCohort(server: McpServer): void {
         .default(12)
         .describe('Rows per breakdown table (default 12).'),
       group_by: z
-        .enum(['separate', 'referrer+shape'])
+        .enum(['separate', 'referrer+shape', 'source_module'])
         .optional()
         .default('separate')
         .describe(
-          '"separate" (default): one table each for referrer edges, shapes and root-path heads. "referrer+shape": ONE table keyed by (referrer edge, first `shape_keys` property names), with count, self size and dominator-deduped retained size per group. Use it on a class like `Object`, where the growth is several record types held by different things and the two separate tables cannot say which shape goes with which holder.',
+          '"separate" (default): one table each for referrer edges, shapes and root-path heads. "referrer+shape": ONE table keyed by (referrer edge, first `shape_keys` property names), with count, self size and dominator-deduped retained size per group. Use it on a class like `Object`, where the growth is several record types held by different things and the two separate tables cannot say which shape goes with which holder. "source_module": ONE table keyed by the module whose code made each node (`helpers.sourceOf`), the grouping that makes anonymous closures readable.',
         ),
       shape_keys: z
         .number()
@@ -377,7 +504,7 @@ export function registerGrowthCohort(server: McpServer): void {
         .string()
         .optional()
         .describe(
-          'With `group_by: "referrer+shape"`: an earlier rung of the SAME ladder. Its whole population is grouped by the same key, and each row gets the baseline count and the growth since it, so a group that was already there at baseline is not read as new.',
+          'With `group_by: "referrer+shape"` or `"source_module"`: an earlier rung of the SAME ladder. Its whole population is grouped by the same key, and each row gets the baseline count and the growth since it, so a group that was already there at baseline is not read as new.',
         ),
     },
     async ({
@@ -391,13 +518,17 @@ export function registerGrowthCohort(server: McpServer): void {
       baseline_path,
     }) => {
       try {
+        const read = readSelector(class_name, node_type);
+        class_name = read.className;
+        node_type = read.nodeType;
         if (
           (class_name == null || class_name === '') &&
+          !read.unnamed &&
           (shape == null || shape.length === 0)
         ) {
           return errorResult(
             new Error(
-              'Pass `class_name`, `shape`, or both. Without a selector this would group every node in the heap, which is a class histogram and already exists as `memlab_class_histogram`.',
+              'Pass `class_name`, `shape`, or both (`class_name: ""` with `node_type` for unnamed nodes). Without a selector this would group every node in the heap, which is a class histogram and already exists as `memlab_class_histogram`.',
             ),
           );
         }
@@ -408,13 +539,14 @@ export function registerGrowthCohort(server: McpServer): void {
           className: class_name,
           want,
           nodeType: node_type,
+          unnamed: read.unnamed,
         };
         const all = selectNodes(snapshot, selector);
 
         if (all.length === 0) {
           return errorResult(
             new Error(
-              `No node matched${class_name ? ` class \`${class_name}\`` : ''}${
+              `No node matched${class_name ? ` class \`${class_name}\`` : read.unnamed ? ' unnamed nodes' : ''}${
                 want != null ? ` shape [${[...want].join(', ')}]` : ''
               }${node_type != null ? ` of type \`${node_type}\`` : ''}. ` +
                 'Check the name with `memlab_class_histogram({name_pattern})`, or the property set with `memlab_property_names`.',
@@ -447,6 +579,7 @@ export function registerGrowthCohort(server: McpServer): void {
           '',
           `Selector: ${[
             class_name ? `class \`${class_name}\`` : null,
+            read.unnamed ? 'unnamed nodes' : null,
             want != null ? `shape [${[...want].join(', ')}]` : null,
             node_type ? `type \`${node_type}\`` : null,
           ]
@@ -478,6 +611,19 @@ export function registerGrowthCohort(server: McpServer): void {
               newest,
               selector,
               shapeKeys: shape_keys,
+              top,
+              baselinePath: baseline_path,
+            })),
+          );
+          return toolResult(lines.join('\n'));
+        }
+        if (group_by === 'source_module') {
+          lines.push(
+            ...(await moduleTable({
+              snapshot,
+              all,
+              newest,
+              selector,
               top,
               baselinePath: baseline_path,
             })),
