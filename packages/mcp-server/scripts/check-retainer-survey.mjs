@@ -18,7 +18,7 @@
  * `sample_strategy: "newest"` in retainer_summary, the sample_order /
  * sample_strategy names read as each other, and memlab_cohort_owners taking
  * `class_name` / `limit`; a compact retainer_summary pattern always printing
- * its last hops.
+ * its last hops; retainer_trace on a scope listing its variables by size.
  *
  *   npm run build-pkg && node scripts/check-retainer-survey.mjs
  *
@@ -45,6 +45,7 @@ const {registerTraceAll, newestNodes, cohortIdRange} =
 const {registerRetainerSummary} = await load('tools/retainer-summary.js');
 const {registerWhatIf} = await load('tools/what-if.js');
 const {registerCohortOwners} = await load('tools/cohort-owners.js');
+const {registerRetainerTrace} = await load('tools/retainer-trace.js');
 const {translateAliases} = await load('param-aliases.js');
 const {withSnapshotAt} = await load('snapshot-borrow.js');
 const core = (await import('@memlab/core')).default;
@@ -93,12 +94,19 @@ for (const k of ['alpha', 'beta', 'gamma', 'delta']) {
   tailLeaf[k] = Array.from({length: 8}, (_, i) => new TailItemFixture(i));
 }
 globalThis.tailHolderFixture = {a: {b: {c: {d: {e: {f: {g: tailLeaf}}}}}}};
+// A scope whose largest variable is a cache, for retainer_trace on a Context.
+globalThis.scopeFixtureFn = (() => {
+  const assessmentCacheFixture = Array.from({length: 5000}, (_, i) => ({i}));
+  const smallFixtureVar = [1, 2, 3];
+  return () => assessmentCacheFixture.length + smallFixtureVar.length;
+})();
 const file = v8.writeHeapSnapshot(path.join(dir, 's.heapsnapshot'));
 
 const trace = handlerOf(registerTraceAll);
 const whatIf = handlerOf(registerWhatIf);
 const summary = handlerOf(registerRetainerSummary);
 const cohort = handlerOf(registerCohortOwners);
+const retainerTrace = handlerOf(registerRetainerTrace);
 const defaults = {
   framework_filter: true,
   limit: 8,
@@ -279,5 +287,36 @@ test('compact retainer_summary prints the tail of a pattern whose line is elided
     // A line printed whole needs no tail.
     const first = text.split('### Pattern 2')[0];
     assert.doesNotMatch(first, /Tail \(last/, text);
+  });
+});
+
+test('retainer_trace on a scope lists its variables by retained size', async () => {
+  await withSnapshotAt(file, async snap => {
+    let ctx = null;
+    snap.nodes.forEach(n => {
+      if (ctx != null || n.name !== 'system / Context') return;
+      for (const e of n.references) {
+        if (String(e.name_or_index) === 'assessmentCacheFixture') ctx = n;
+      }
+    });
+    assert.ok(ctx != null);
+    const r = await retainerTrace.handler({
+      node_id: ctx.id,
+      mode: 'shortest',
+      max_nodes: 200,
+      max_siblings: 5,
+      expand: false,
+      exclude_dev: true,
+    });
+    const text = textOf(r);
+    assert.match(
+      text,
+      /\*\*@\d+ is a scope \(`system \/ Context`\); its variables by retained size:\*\* `assessmentCacheFixture` → [\d.]+ KB \(@\d+ Array\), `smallFixtureVar` → /,
+      text,
+    );
+    assert.equal(
+      r.structuredContent.context_variables[0].variable,
+      'assessmentCacheFixture',
+    );
   });
 });

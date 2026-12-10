@@ -118,6 +118,29 @@ function countIndependentHolders(node: IHeapNode): {
   return {strong, ephemeron};
 }
 
+/** Variables listed for a traced scope (`system / Context`). */
+const CONTEXT_VARS_SHOWN = 5;
+
+/**
+ * A scope's variables by what each retains, largest first. A trace that ends
+ * at a module or closure scope names the scope, not which of its variables
+ * holds the memory; this names it without a closure_inspection call.
+ */
+export function contextVariables(
+  node: IHeapNode,
+  limit = CONTEXT_VARS_SHOWN,
+): Array<{name: string; node: IHeapNode}> {
+  if (node.name !== 'system / Context') return [];
+  const vars: Array<{name: string; node: IHeapNode}> = [];
+  node.forEachReference(e => {
+    if (e.type !== 'context') return;
+    vars.push({name: String(e.name_or_index), node: e.toNode});
+  });
+  return vars
+    .sort((a, b) => b.node.retainedSize - a.node.retainedSize)
+    .slice(0, limit);
+}
+
 function branchData(b: RetainerBranch): Record<string, unknown> {
   return {
     edge: b.edgeName,
@@ -215,7 +238,7 @@ function renderRetainerTree(
 export function registerRetainerTrace(server: McpServer): void {
   server.tool(
     'memlab_retainer_trace',
-    'Get the shortest path from a GC root to a specific heap node. This shows why the object is retained in memory by walking the pathEdge chain. Use memlab_retainer_summary to trace multiple instances of a class and group by common retainer patterns. Use memlab_get_referrers / memlab_get_references to explore incoming/outgoing edges from a node. When the shortest path crosses an edge only a DEV build has (React `_owner`/`_debug*`, Fast Refresh, a devtools module or console handle), it shows the shortest PRODUCTION path instead (`exclude_dev`, default true) and names the dev edge, or says that no production path exists.',
+    'Get the shortest path from a GC root to a specific heap node. This shows why the object is retained in memory by walking the pathEdge chain. Use memlab_retainer_summary to trace multiple instances of a class and group by common retainer patterns. Use memlab_get_referrers / memlab_get_references to explore incoming/outgoing edges from a node. When the shortest path crosses an edge only a DEV build has (React `_owner`/`_debug*`, Fast Refresh, a devtools module or console handle), it shows the shortest PRODUCTION path instead (`exclude_dev`, default true) and names the dev edge, or says that no production path exists. When the node is a scope (`system / Context`, a module or closure scope), it also lists the top variables of that scope by retained size, so the variable holding the memory is named in the same call.',
     {
       node_id: z.number().describe('The numeric ID of the heap node'),
       mode: z
@@ -566,6 +589,20 @@ export function registerRetainerTrace(server: McpServer): void {
           );
         }
         lines.push('');
+        const scopeVars = contextVariables(node);
+        if (scopeVars.length > 0) {
+          lines.push(
+            `**@${node_id} is a scope (\`system / Context\`); its variables by retained size:** ` +
+              scopeVars
+                .map(
+                  v =>
+                    `\`${v.name}\` → ${formatBytes(v.node.retainedSize)} (@${v.node.id} ${truncateNodeName(v.node.name, v.node.type, v.node.self_size, 40)})`,
+                )
+                .join(', ') +
+              '. `memlab_closure_inspection` lists every one.',
+            '',
+          );
+        }
         if (appFrame) {
           const loc = appFrame.location;
           const where = closurePosition(appFrame);
@@ -748,6 +785,14 @@ export function registerRetainerTrace(server: McpServer): void {
         const STRUCTURED_PATH_MAX = 200;
         return structuredResult(lines.join('\n'), {
           mode: 'shortest',
+          ...(scopeVars.length > 0
+            ? {
+                context_variables: scopeVars.map(v => ({
+                  variable: v.name,
+                  ...nodeRef(v.node),
+                })),
+              }
+            : {}),
           path:
             expand || pathRefs.length <= STRUCTURED_PATH_MAX
               ? pathRefs
