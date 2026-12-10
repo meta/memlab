@@ -171,5 +171,6 @@ test('NODE_PATH defaults to the installed server modules when unset', () => {
     return JSON.parse(JSON.parse(res.stdout)[0].text).NODE_PATH;
   };
   assert.equal(run({NODE_PATH: undefined}), modules);
+  assert.equal(run({NODE_PATH: ''}), modules);
   assert.equal(run({NODE_PATH: '/mine'}), '/mine');
 });

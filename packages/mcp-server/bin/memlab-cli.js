@@ -316,20 +316,21 @@ function serverEnv(recordFile) {
   }
   return {
     ...defaults.vars,
-    ...installNodePath(),
     ...process.env,
+    ...installNodePath(),
     ...(recordFile != null ? {MEMLAB_RECORD_FILE: recordFile} : {}),
   };
 }
 
 /**
  * `NODE_PATH` for a server run from a source checkout: the installed
- * server's `~/.memlab-mcp/node_modules`, when the environment sets none. A
- * checkout's dist/ does not ship its runtime dependencies, so without it the
- * server died on its first `require` with a MODULE_NOT_FOUND stack.
+ * server's `~/.memlab-mcp/node_modules`, when the environment sets none or
+ * an empty one. A checkout's dist/ does not ship its runtime dependencies,
+ * so without it the server died on its first `require` with a
+ * MODULE_NOT_FOUND stack.
  */
 function installNodePath() {
-  if (process.env.NODE_PATH != null) {
+  if (process.env.NODE_PATH != null && process.env.NODE_PATH !== '') {
     return {};
   }
   const modules = path.join(os.homedir(), '.memlab-mcp', 'node_modules');
