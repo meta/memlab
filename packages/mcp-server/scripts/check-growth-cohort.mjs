@@ -34,7 +34,7 @@ if (!fs.existsSync(path.join(dist, 'tools/growth-cohort.js'))) {
   process.exit(1);
 }
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
-const {registerGrowthCohort, readSelector} = await load(
+const {registerGrowthCohort, readSelector, sourceModuleLabels} = await load(
   'tools/growth-cohort.js',
 );
 const {registerLoadSnapshot} = await load('tools/load-snapshot.js');
@@ -128,4 +128,25 @@ test('two scripts with one file name are two source_module rows', async () => {
   // Each file's own `make` arrow is one more anonymous closure of it.
   assert.equal(newest('app'), 121);
   assert.equal(newest('vendor'), 61);
+});
+
+test('long same-named script URLs that share their end still read apart', () => {
+  const tail = `/static/${'x'.repeat(80)}/bundle.js`;
+  const keys = [
+    `\u0000https://a.example.com${tail}`,
+    `\u0000https://b.example.com${tail}`,
+    'SomeModule',
+  ];
+  const labels = sourceModuleLabels(keys);
+  assert.equal(new Set(labels.values()).size, 3, [...labels.values()]);
+  assert.match(labels.get(keys[0]), /^script https:\/\/a\.example\.com/);
+  assert.equal(labels.get('SomeModule'), 'SomeModule');
+  // Same start and end: told apart by a short hash of the whole URL.
+  const mid = [
+    `\u0000https://cdn.example.com/${'a'.repeat(40)}/one/${'y'.repeat(60)}/bundle.js`,
+    `\u0000https://cdn.example.com/${'a'.repeat(40)}/two/${'y'.repeat(60)}/bundle.js`,
+  ];
+  const hashed = sourceModuleLabels(mid);
+  assert.equal(new Set(hashed.values()).size, 2, [...hashed.values()]);
+  assert.match(hashed.get(mid[0]), / #[0-9a-f]{6}$/);
 });

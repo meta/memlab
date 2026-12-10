@@ -27,6 +27,7 @@
  * grew. So both are reported side by side.
  */
 
+import {createHash} from 'crypto';
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {IHeapNode, IHeapSnapshot} from '@memlab/core';
 import memlabCore from '@memlab/core';
@@ -157,10 +158,13 @@ function sourceModuleKey(snapshot: IHeapSnapshot, node: IHeapNode): string {
 }
 
 /**
- * Row labels for `sourceModuleKey` keys: a script by its file name, or by the
- * end of its URL when another row's script has the same file name.
+ * Row labels for `sourceModuleKey` keys: a script by its file name, or, when
+ * another row's script has the same file name, by its URL (its start and end
+ * when long, then a short hash of it if two still read the same).
  */
-function sourceModuleLabels(keys: readonly string[]): Map<string, string> {
+export function sourceModuleLabels(
+  keys: readonly string[],
+): Map<string, string> {
   const fileOf = (k: string) => k.slice(1).replace(/^.*\//, '');
   const files = new Map<string, number>();
   for (const k of keys) {
@@ -168,16 +172,29 @@ function sourceModuleLabels(keys: readonly string[]): Map<string, string> {
       files.set(fileOf(k), (files.get(fileOf(k)) ?? 0) + 1);
     }
   }
-  return new Map(
+  const labels = new Map(
     keys.map(k => {
       if (!k.startsWith('\u0000')) return [k, k];
       const url = k.slice(1);
       if ((files.get(fileOf(k)) ?? 0) < 2) {
         return [k, `script ${clampLabel(fileOf(k), 60)}`];
       }
-      return [k, `script ${url.length > 80 ? `…${url.slice(-79)}` : url}`];
+      const shown =
+        url.length > 80 ? `${url.slice(0, 30)}…${url.slice(-49)}` : url;
+      return [k, `script ${shown}`];
     }),
   );
+  const seen = new Map<string, number>();
+  for (const label of labels.values()) {
+    seen.set(label, (seen.get(label) ?? 0) + 1);
+  }
+  for (const [k, label] of labels) {
+    if (k.startsWith('\u0000') && (seen.get(label) ?? 0) > 1) {
+      const hash = createHash('sha1').update(k.slice(1)).digest('hex');
+      labels.set(k, `${label} #${hash.slice(0, 6)}`);
+    }
+  }
+  return labels;
 }
 
 function selectNodes(snapshot: IHeapSnapshot, sel: Selector): IHeapNode[] {
