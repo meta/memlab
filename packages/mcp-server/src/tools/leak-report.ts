@@ -377,9 +377,10 @@ export function documentSlotChain(node: IHeapNode): string | null {
 /**
  * The note over the document-slot rows. Only one instance's shortest path is
  * read, so it says that, not that nothing in JS holds the population.
+ * `count` is every such row; `listed` is how many are shown under it.
  */
-export function documentSlotNote(count: number): string {
-  return `⚠ **${count} growing native population(s) whose sampled instance's shortest path runs only through the document's internal slots** (no JS object on that path): likely Blink loader or stream state that a request left behind. Longer paths are not checked, so run \`memlab_retainer_trace\` on the node before concluding no JS object holds it; if none does, tie it to requests with a network trace of the round.`;
+export function documentSlotNote(count: number, listed = count): string {
+  return `⚠ **${count} growing native population(s) whose sampled instance's shortest path runs only through the document's internal slots** (no JS object on that path${listed < count ? `; the first ${listed} are listed` : ''}): likely Blink loader or stream state that a request left behind. Longer paths are not checked, so run \`memlab_retainer_trace\` on the node before concluding no JS object holds it; if none does, tie it to requests with a network trace of the round.`;
 }
 
 const keptInCompact = (l: string): boolean =>
@@ -1713,6 +1714,8 @@ export function registerLeakReport(server: McpServer): void {
         // Growing native rows the document holds only through its internal
         // slots: no JS owner, so nothing in the heap names the request.
         const documentSlotRows: string[] = [];
+        let documentSlotCount = 0;
+        const MAX_DOCUMENT_SLOT_ROWS = 10;
         // Rows whose growth is a fixed multiple of one request path's count
         // at every rung, grouped by the path.
         const reqSeries =
@@ -2039,15 +2042,13 @@ export function registerLeakReport(server: McpServer): void {
 
           const label = displayName(r);
           const probe = ev.newest[0] ?? ev.example;
-          if (
-            probe != null &&
-            r.type === 'native' &&
-            r.netCount > 0 &&
-            documentSlotRows.length < MAX_PRODUCTION_PATHS
-          ) {
+          if (probe != null && r.type === 'native' && r.netCount > 0) {
             const chain = documentSlotChain(probe);
             if (chain != null) {
-              documentSlotRows.push(`\`${label}\` (@${probe.id}): ${chain}`);
+              documentSlotCount++;
+              if (documentSlotRows.length < MAX_DOCUMENT_SLOT_ROWS) {
+                documentSlotRows.push(`\`${label}\` (@${probe.id}): ${chain}`);
+              }
             }
           }
           if (
@@ -2448,7 +2449,7 @@ export function registerLeakReport(server: McpServer): void {
         if (documentSlotRows.length > 0) {
           lines.push(
             '',
-            documentSlotNote(documentSlotRows.length),
+            documentSlotNote(documentSlotCount, documentSlotRows.length),
             ...documentSlotRows.map(s => `- ${s}`),
           );
         }

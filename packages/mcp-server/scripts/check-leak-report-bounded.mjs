@@ -185,6 +185,12 @@ test("a native node held only through the document's internal slots is named so"
   assert.match(note, /sampled instance's shortest path runs only through/);
   assert.match(note, /Longer paths are not checked/);
   assert.doesNotMatch(note, /held only through/);
+  assert.doesNotMatch(note, /are listed/);
+  // Every matching row is counted, not only the ones listed.
+  assert.match(
+    documentSlotNote(14, 10),
+    /^⚠ \*\*14 growing native population.*; the first 10 are listed\)/,
+  );
 });
 
 const {lockedRequestPath, requestSeries} = await import(
