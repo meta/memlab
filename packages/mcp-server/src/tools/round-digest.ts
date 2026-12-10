@@ -790,7 +790,9 @@ function steeringItems(dir: string, m: RunManifest): SteeringItem[] {
     items.push({
       tool: 'memlab_leak_report',
       text: `\`memlab_leak_report({run_dir: ${runDir}})\``,
-      why: 'no leak report on disk for this round',
+      // Only the analysis battery writes one to the round; a leak_report
+      // call (from another session or a CLI call) leaves nothing to read.
+      why: 'no leak report from the analysis battery in this round; a leak_report call writes none to disk',
     });
   }
   if (!fs.existsSync(path.join(dir, 'analysis', 'growth_atlas.md')) && !split) {

@@ -172,7 +172,7 @@ test('round_digest ends with the line, in full and compact form', async () => {
   const bare = await digest({run_dir: makeRound('r2', null)});
   assert.match(
     bare.trimEnd().split('\n').at(-1),
-    /memlab_leak_report\(\{run_dir: /,
+    /memlab_leak_report\(\{run_dir: [^)]*\}\)` \(no leak report from the analysis battery in this round; a leak_report call writes none to disk\)/,
   );
 });
 
