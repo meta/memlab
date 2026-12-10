@@ -3564,9 +3564,7 @@ export async function runEval({
         prelude != null && prelude.trim() !== ''
           ? `${prelude}\n${code}`
           : (code as string);
-      const fullWalk = /\b(?:snapshot\.)?(?:nodes|edges)\s*\.\s*forEach/.test(
-        analysed,
-      );
+      const fullWalk = FULL_HEAP_WALK.test(analysed);
       const indexed =
         /helpers\.(byClass|byTypename|withProp|byEdgeName|byContextVar|byReferrerEdge|getNode)/.test(
           analysed,

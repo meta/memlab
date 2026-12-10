@@ -31,14 +31,18 @@ export interface EdgeLoopCall {
 
 /**
  * A walk over every node or edge of the snapshot: `snapshot.nodes.forEach`,
- * or `for (const n of snapshot.nodes)`, which the lint used to miss.
+ * `for (const n of snapshot.nodes)`, and the helper forms of the same walk,
+ * `helpers.nodes()`, `helpers.edges()` and `helpers.forEachNode(…)`.
  */
 export const FULL_HEAP_WALK =
-  /\b(?:snapshot\.)?(?:nodes|edges)\s*\.\s*forEach|\bfor\s*\(\s*(?:const|let|var)\s+[^;)]*?\bof\s+snapshot\s*\.\s*(?:nodes|edges)\b/;
+  /\b(?:snapshot\.)?(?:nodes|edges)\s*\.\s*forEach|\bfor\s*\(\s*(?:const|let|var)\s+[^;)]*?\bof\s+snapshot\s*\.\s*(?:nodes|edges)\b|\bhelpers\s*\.\s*(?:(?:nodes|edges)\s*\(\s*\)|forEachNode\s*\()/;
 
-const FULL_WALK_FOR_OF = /\bof\s+snapshot\s*\.\s*nodes\b/;
-// `snapshot.` is required: a local `nodes` (a filtered subset) is not the heap.
-const FULL_WALK_METHOD = /\bsnapshot\s*\.\s*nodes\s*\.\s*forEach\s*\(/g;
+const FULL_WALK_FOR_OF =
+  /\bof\s+(?:snapshot\s*\.\s*nodes\b|helpers\s*\.\s*nodes\s*\(\s*\))/;
+// `snapshot.` (or `helpers.`) is required: a local `nodes` (a filtered
+// subset) is not the heap.
+const FULL_WALK_METHOD =
+  /\b(?:snapshot\s*\.\s*nodes\s*\.\s*forEach|helpers\s*\.\s*nodes\s*\(\s*\)\s*\.\s*forEach|helpers\s*\.\s*forEachNode)\s*\(/g;
 
 const FOR_OF = /\bfor\s*\(\s*(?:const|let|var)\s+[^;)]*?\bof\b/g;
 const EDGE_LIST = /\.\s*(references|referrers)\b/;

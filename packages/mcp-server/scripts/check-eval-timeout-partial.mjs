@@ -38,7 +38,8 @@ if (!fs.existsSync(path.join(dist, 'tools', 'eval.js'))) {
 }
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
 const {lazyEdgesForTest, runEval} = await load('tools/eval.js');
-const {edgeLoopCostHints, pathWalksPerEdge} = await load('eval-cost.js');
+const {FULL_HEAP_WALK, edgeLoopCostHints, pathWalksPerEdge} =
+  await load('eval-cost.js');
 const {withSnapshotAt} = await load('snapshot-borrow.js');
 const {getSnapshot} = await load('heap-state.js');
 const {probeRung} = await load('tools/ladder-probe.js');
@@ -318,6 +319,34 @@ test('a full-heap walk by for-of is a full walk, and stableKey in it is priced',
     text,
     /Cost: `helpers\.stableKey` per node of a full-heap walk \(`snapshot\.nodes`\) × [\d,]+ nodes ≈ [\d.]+ (ms|s|min).*ms per call, median of \d+ measured\)/,
     text,
+  );
+});
+
+test('helpers.nodes() and helpers.forEachNode are full-heap walks in the lint and the cost hint', async () => {
+  for (const code of [
+    'let k = 0; for (const n of helpers.nodes()) { helpers.stableKey(n.id); k++; } result = k;',
+    'let k = 0; helpers.forEachNode(n => { helpers.stableKey(n.id); k++; }); result = k;',
+    'let k = 0; helpers.nodes().forEach(n => { helpers.stableKey(n.id); k++; }); result = k;',
+  ]) {
+    assert.equal(FULL_HEAP_WALK.test(code), true, code);
+    assert.deepEqual(
+      pathWalksPerEdge(code),
+      [{helper: 'stableKey', over: 'nodes'}],
+      code,
+    );
+    const {text} = await evalOn({code, mode: 'lint'});
+    assert.match(text, /- \*\*Full-heap walk:\*\* yes/, text);
+    assert.match(
+      text,
+      /Cost: `helpers\.stableKey` per node of a full-heap walk/,
+      text,
+    );
+    const dry = await evalOn({code, dry_run: true});
+    assert.match(dry.text, /The code contains a full-heap walk/, dry.text);
+  }
+  assert.equal(
+    FULL_HEAP_WALK.test('result = helpers.nodesByClass("X").length;'),
+    false,
   );
 });
 
