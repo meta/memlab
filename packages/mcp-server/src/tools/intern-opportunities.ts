@@ -500,7 +500,10 @@ function topRetainer(snapshot: IHeapSnapshot): string {
 export function sweepVerdict(text: string, max = 110): string {
   const line = /^Verdict: (.*)$/m.exec(text)?.[1]?.replace(/\*\*/g, '');
   if (line == null) return '—';
-  const first = line.split(/(?<=\.)\s+(?=[A-Z])/)[0];
+  // A period after an abbreviation (`e.g.`, `vs.`) does not end the sentence.
+  const first = line.split(
+    /(?<=\.)(?<!\b(?:[Ee]\.g|[Ii]\.e|vs|etc|cf|approx|incl)\.)\s+(?=[A-Z])/,
+  )[0];
   if (first.length <= max) return first;
   const cut = first.slice(0, max);
   const space = cut.lastIndexOf(' ');

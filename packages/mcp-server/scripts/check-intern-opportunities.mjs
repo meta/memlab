@@ -372,6 +372,16 @@ test('a daily_sweep verdict keeps its first sentence and never cuts a number', (
   assert.ok(cell.length <= 111, cell);
   assert.match(cell, /word…$/);
   assert.equal(sweepVerdict('no verdict here'), '—');
+  assert.equal(
+    sweepVerdict(
+      'Verdict: 3.0 MB cappable via intern pool (e.g. React props) at parse. Next sentence.',
+    ),
+    '3.0 MB cappable via intern pool (e.g. React props) at parse.',
+  );
+  assert.equal(
+    sweepVerdict('Verdict: Pool vs. Map: pool wins. Then more.'),
+    'Pool vs. Map: pool wins.',
+  );
 });
 
 test("each group reads the copies it holds, not another group's", async () => {
