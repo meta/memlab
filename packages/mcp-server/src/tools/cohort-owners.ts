@@ -39,12 +39,34 @@ const STRING_TYPES = new Set([
 // Types whose instances are not an app population an owner explains.
 const SKIP_TYPES = new Set([...STRING_TYPES, 'code', 'hidden', 'synthetic']);
 
-/** Instance counts by `type::class`, for picking the growers. */
+/**
+ * A node's class as `memlab_leak_report` prints it: an unnamed node reads
+ * `(unnamed <type>)`, and a per-instance `@<id>` suffix is dropped.
+ */
+export function cohortClassLabel(node: {name: string; type: string}): string {
+  const name = normalizeClassName(node.name).replace(/ @…$/, '');
+  return name === '' ? `(unnamed ${node.type})` : name;
+}
+
+/**
+ * A class name as a caller passes it (as the leak report or verdict table
+ * prints it, or a `type::name` key), in `cohortClassLabel`'s form.
+ */
+export function canonicalClassLabel(label: string): string {
+  let s = label.trim();
+  const typed = /^([a-z ]+)::(.*)$/s.exec(s);
+  if (typed != null) {
+    s = typed[2] === '' ? `(unnamed ${typed[1]})` : typed[2];
+  }
+  return s.replace(/ @(\d+|…)$/, '');
+}
+
+/** Instance counts by class label, for picking the growers. */
 function classCounts(snapshot: IHeapSnapshot): Map<string, number> {
   const out = new Map<string, number>();
   snapshot.nodes.forEach((node: IHeapNode) => {
     if (node.id <= 3 || SKIP_TYPES.has(node.type)) return;
-    const key = normalizeClassName(node.name);
+    const key = cohortClassLabel(node);
     out.set(key, (out.get(key) ?? 0) + 1);
   });
   return out;
@@ -93,7 +115,7 @@ export function registerCohortOwners(server: McpServer): void {
         .array(z.string())
         .optional()
         .describe(
-          'Class names to explain, as the leak report prints them. Default: the top growers by instance count (needs `run_dir` or `baseline`).',
+          'Class names to explain, as the leak report prints them: `(unnamed array)` / `(unnamed closure)` for unnamed nodes, and `system / Context / scope` with or without its `@<id>`. Default: the top growers by instance count (needs `run_dir` or `baseline`).',
         ),
       n: z
         .number()
@@ -131,7 +153,10 @@ export function registerCohortOwners(server: McpServer): void {
         }
         const named: Array<{name: string; delta: number | null}> | null =
           classes != null && classes.length > 0
-            ? classes.map(name => ({name, delta: null}))
+            ? [...new Set(classes.map(canonicalClassLabel))].map(name => ({
+                name,
+                delta: null,
+              }))
             : null;
         if (named == null && basePath == null) {
           return errorResult(
@@ -157,7 +182,7 @@ export function registerCohortOwners(server: McpServer): void {
           for (const name of wanted.keys()) byClass.set(name, []);
           snap.nodes.forEach((node: IHeapNode) => {
             if (node.id <= 3 || STRING_TYPES.has(node.type)) return;
-            const list = byClass.get(normalizeClassName(node.name));
+            const list = byClass.get(cohortClassLabel(node));
             if (list != null && node.hasPathEdge) list.push(node);
           });
           const {reached} = cachedDevReach(snap);

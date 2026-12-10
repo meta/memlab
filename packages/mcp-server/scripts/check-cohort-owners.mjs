@@ -40,7 +40,12 @@ if (!fs.existsSync(path.join(dist, 'cohort-owners.js'))) {
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
 const {cohortOwners, newestFirst, nearestOwner, ownerKindCell} =
   await load('cohort-owners.js');
-const {registerCohortOwners, topGrowers} = await load('tools/cohort-owners.js');
+const {
+  registerCohortOwners,
+  topGrowers,
+  canonicalClassLabel,
+  cohortClassLabel,
+} = await load('tools/cohort-owners.js');
 const {registerLeakReport} = await load('tools/leak-report.js');
 const {ownerLabelKind} = await load('heap-families.js');
 const {withSnapshotAt, runWithRungStats} = await load('snapshot-borrow.js');
@@ -255,4 +260,43 @@ test('picking the growers parses the target rung once', async () => {
     if (prev == null) delete process.env.MEMLAB_SESSION_RUNGS;
     else process.env.MEMLAB_SESSION_RUNGS = prev;
   }
+});
+
+test('class labels are read as the leak report prints them', () => {
+  assert.equal(canonicalClassLabel('(unnamed array)'), '(unnamed array)');
+  assert.equal(canonicalClassLabel('array::'), '(unnamed array)');
+  assert.equal(
+    canonicalClassLabel('system / Context / scope @620753'),
+    'system / Context / scope',
+  );
+  assert.equal(canonicalClassLabel('object::Foo @…'), 'Foo');
+  assert.equal(
+    cohortClassLabel({name: '', type: 'closure'}),
+    '(unnamed closure)',
+  );
+  assert.equal(
+    cohortClassLabel({name: 'system / Context / scope @77', type: 'object'}),
+    'system / Context / scope',
+  );
+});
+
+test('memlab_cohort_owners explains unnamed closures by their leak-report label', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cohort-unnamed-'));
+  globalThis.__fixtureAnon = [];
+  for (let i = 0; i < 300; i++) {
+    globalThis.__fixtureAnon.push(
+      (
+        j => () =>
+          j
+      )(i),
+    );
+  }
+  const file = v8.writeHeapSnapshot(path.join(dir, 'anon.heapsnapshot'));
+  delete globalThis.__fixtureAnon;
+  const run = handlerOf(registerCohortOwners);
+  const text = textOf(
+    await run({snapshot: file, classes: ['(unnamed closure)'], n: 50}),
+  );
+  assert.match(text, /### `\(unnamed closure\)` — 50 newest of \d+/, text);
+  assert.match(text, /global:__fixtureAnon/, text);
 });
