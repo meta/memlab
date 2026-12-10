@@ -1,0 +1,115 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+/**
+ * Unit tests for memlab_intern_opportunities (tools/intern-opportunities.ts):
+ * the indexes of a list held by a property are one group, while the columns
+ * of rows held as arrays stay one group each.
+ *
+ *   npm run build-pkg && node scripts/check-intern-opportunities.mjs
+ *
+ * Runs against the BUILT dist/, on heap snapshots of this process.
+ */
+import './test-isolation.mjs';
+import assert from 'assert/strict';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import {after, test} from 'node:test';
+import {fileURLToPath, pathToFileURL} from 'url';
+import v8 from 'v8';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const dist = path.join(here, '..', 'dist');
+if (!fs.existsSync(path.join(dist, 'tools', 'intern-opportunities.js'))) {
+  console.error('check-intern-opportunities: dist/ is missing; build first.');
+  process.exit(1);
+}
+const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
+const {registerInternOpportunities} = await load(
+  'tools/intern-opportunities.js',
+);
+const {withSnapshotAt} = await load('snapshot-borrow.js');
+const core = (await import('@memlab/core')).default;
+core.config.errorHandling = core.ErrorHandling.Throw;
+
+let handler;
+registerInternOpportunities({
+  tool: (_name, _description, _schema, cb) => {
+    handler = cb;
+  },
+});
+const textOf = r => r.content.map(c => c.text ?? '').join('\n');
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'intern-opps-'));
+after(() => fs.rmSync(dir, {recursive: true, force: true}));
+
+// A distinct string object per call: computed strings are not interned.
+const mk = (prefix, i) =>
+  [prefix, String(i).padStart(6, '0'), 'x'.repeat(20)].join('-');
+
+/** A snapshot of this process with `setup()`'s objects reachable. */
+function snapshotWith(name, setup) {
+  const key = `__internFixture_${name}`;
+  globalThis[key] = setup();
+  const file = v8.writeHeapSnapshot(path.join(dir, `${name}.heapsnapshot`));
+  delete globalThis[key];
+  return file;
+}
+
+// 300 run records in one Map, each with 9 job ids; every id is in the
+// `job_ids` of 2 records, at the same index.
+const siblings = snapshotWith('siblings', () => {
+  const runs = new Map();
+  for (let r = 0; r < 300; r++) {
+    const ids = [];
+    for (let k = 0; k < 9; k++) ids.push(mk('job', Math.floor(r / 2) * 9 + k));
+    runs.set(`run-${r}`, {run: r, job_ids: ids});
+  }
+  return runs;
+});
+
+// Rows as arrays (a query result in rowsAsArray form): each index is a column.
+const columnar = snapshotWith('columnar', () =>
+  Array.from({length: 600}, (_, i) => [
+    mk('colA', i % 300),
+    mk('colB', i % 300),
+  ]),
+);
+
+const run = (file, args = {}) =>
+  withSnapshotAt(file, async () =>
+    textOf(
+      await handler({
+        limit: 15,
+        min_copies: 100,
+        min_savings: 5000,
+        summary_only: true,
+        ...args,
+      }),
+    ),
+  );
+
+test('the indexes of a list held by a property are one group', async () => {
+  const text = await run(siblings);
+  assert.match(
+    text,
+    /\| \[0\.\.8\] ▦ ⤫ +\| Object\.job_ids\[\] +\| +1,350 \| +2,700 \| +2\.0× \|/,
+    text,
+  );
+  assert.doesNotMatch(text, /\| \[\d\] ▦[^|]*\| Object\.job_ids\[\]/, text);
+});
+
+test('the columns of rows held as arrays stay one group each', async () => {
+  const text = await run(columnar);
+  assert.match(text, /\| \[0\] ▦[^|]*\| \(object elements\)\[\] /, text);
+  assert.match(text, /\| \[1\] ▦[^|]*\| \(object elements\)\[\] /, text);
+  assert.doesNotMatch(text, /\| \[0\.\.1\] ▦/, text);
+});

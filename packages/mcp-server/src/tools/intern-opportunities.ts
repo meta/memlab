@@ -72,14 +72,64 @@ function isOwnStorageReferrer(ref: IHeapEdge): boolean {
 // (sweep feedback §3).
 const CANONICAL_CAP_CHARS = 128;
 
+/** The "property" of a list held by a property: every index is one field. */
+const ANY_INDEX = '[*]';
+
+interface IndexSpan {
+  min: number;
+  max: number;
+}
+
+function widenSpan(span: IndexSpan | null, i: number): IndexSpan | null {
+  if (!Number.isFinite(i)) return span;
+  return span == null
+    ? {min: i, max: i}
+    : {min: Math.min(span.min, i), max: Math.max(span.max, i)};
+}
+
+function mergeSpans(
+  a: IndexSpan | null,
+  b: IndexSpan | null,
+): IndexSpan | null {
+  if (a == null) return b;
+  if (b == null) return a;
+  return {min: Math.min(a.min, b.min), max: Math.max(a.max, b.max)};
+}
+
+/** `.name` for a property, `[3]` for a column, `[0..8]` for one list. */
+function groupLabel(g: {
+  propertyName: string;
+  arrayElement?: boolean;
+  indexSpan?: IndexSpan | null;
+}): string {
+  return g.arrayElement ? elementLabel(g) : `.${g.propertyName}`;
+}
+
+/** `[3]` for a column, `[0..8]` for the indexes of one list. */
+function elementLabel(g: {
+  propertyName: string;
+  indexSpan?: IndexSpan | null;
+}): string {
+  if (g.propertyName !== ANY_INDEX || g.indexSpan == null) {
+    return g.propertyName;
+  }
+  const {min, max} = g.indexSpan;
+  return min === max ? `[${min}]` : `[${min}..${max}]`;
+}
+
 /**
  * Label the array (and, one level up, its owner) that holds a duplicated
  * array-element string, so columnar / rows-as-arrays duplication groups by a
  * meaningful owner shape (e.g. `Query._rows[]`, `Array[][] (columnar rows)`)
  * instead of a bare `Object`. Walks a bounded set of referrers with the
- * non-materializing iterator (never the O(N) `.referrers` getter).
+ * non-materializing iterator (never the O(N) `.referrers` getter). Also says
+ * whether the array is held by a named property or variable
+ * (`Run.job_ids[]`): a list whose indexes are one field, not columns.
  */
-function arrayOwnerLabel(arrayNode: IHeapNode): string {
+function arrayOwner(arrayNode: IHeapNode): {
+  label: string;
+  namedList: boolean;
+} {
   const refs: IHeapEdge[] = [];
   arrayNode.forEachReferrer(ref => {
     refs.push(ref);
@@ -89,24 +139,31 @@ function arrayOwnerLabel(arrayNode: IHeapNode): string {
     const fromName = ref.fromNode.name || '';
     if (ref.type === 'property' || ref.type === 'context') {
       const owner = fromName && fromName !== 'Object' ? fromName : 'Object';
-      return `${owner}.${String(ref.name_or_index)}[]`;
+      return {
+        label: `${owner}.${String(ref.name_or_index)}[]`,
+        namedList: true,
+      };
     }
     if (ref.type === 'element') {
       // An array held as an element of another array = matrix / columnar rows.
       const owner = fromName && fromName !== 'Object' ? fromName : 'Array';
-      return `${owner}[][] (columnar rows)`;
+      return {label: `${owner}[][] (columnar rows)`, namedList: false};
     }
     if (
       (ref.type === 'hidden' || ref.type === 'internal') &&
       fromName &&
       fromName !== 'Object'
     ) {
-      return `${fromName}[]`;
+      return {label: `${fromName}[]`, namedList: false};
     }
   }
-  return arrayNode.name && arrayNode.name !== 'Object'
-    ? `${arrayNode.name}[]`
-    : 'Array[]';
+  return {
+    label:
+      arrayNode.name && arrayNode.name !== 'Object'
+        ? `${arrayNode.name}[]`
+        : 'Array[]',
+    namedList: false,
+  };
 }
 
 interface InternGroup {
@@ -130,6 +187,9 @@ interface InternGroup {
   // folded into the within-load headline, since interning at the array-
   // construction (parse) site collapses them (sweep feedback §2).
   arrayElement?: boolean;
+  // For a list held by a property (`[*]`): the lowest and highest index
+  // sampled, all of them one group.
+  indexSpan?: IndexSpan | null;
   // True when the group shows the partial-interning signature (each string
   // duplicated a consistent ~N×) — its savings are CROSS-load and cannot be
   // captured by a per-load/per-request intern pool (Feedback round 3 §1c).
@@ -257,7 +317,7 @@ function isFrameworkOwned(
 export function registerInternOpportunities(server: McpServer): void {
   server.tool(
     'memlab_intern_opportunities',
-    'Identify string interning opportunities by grouping duplicated strings by the property name and parent object shape that holds them. Shows total savings per (property × shape) combination — the key metric for deciding where to add a string interning pool. Also surfaces ARRAY-ELEMENT / columnar duplication (strings held as elements of a rowsAsArray / string[][] result buffer — a common Nest mysql2/Drizzle shape) as first-class groups keyed by column index and array-owner shape, folded into the within-load headline; these are marked with a filled square and fixed by interning at the array-construction/parse site. The within-load figure is split at the canonical 128-char intern cap into cappable (<=128 chars, what the recommended fix reclaims) vs over-cap (longer strings the cap skips), so the headline matches what a compliant fix actually reclaims. Replaces the manual workflow of: duplicated_strings → retainer_summary → codebase grep. ' +
+    'Identify string interning opportunities by grouping duplicated strings by the property name and parent object shape that holds them. Shows total savings per (property × shape) combination — the key metric for deciding where to add a string interning pool. Also surfaces ARRAY-ELEMENT / columnar duplication (strings held as elements of a rowsAsArray / string[][] result buffer — a common Nest mysql2/Drizzle shape) as first-class groups keyed by column index and array-owner shape (a list held by a property, such as `Run.job_ids[]`, is one group over all its indexes, shown as `[0..8]`), folded into the within-load headline; these are marked with a filled square and fixed by interning at the array-construction/parse site. The within-load figure is split at the canonical 128-char intern cap into cappable (<=128 chars, what the recommended fix reclaims) vs over-cap (longer strings the cap skips), so the headline matches what a compliant fix actually reclaims. Replaces the manual workflow of: duplicated_strings → retainer_summary → codebase grep. ' +
       'Retention-aware: flags groups whose duplicated instances are ALSO held by another structure (e.g. a raw array/matrix) as "co-retained" — interning the property there reclaims ~0, so the savings are reported separately and you must dedupe the shared source instead. ' +
       'The headline "within-load capturable" figure also excludes framework/infra-owned strings (HTTP headers, cookies, auth tokens, Next.js URL/cache context), measurement-harness content (the CDP/devtools bridge injected to drive the session — an injected bundle can be the single largest "opportunity" in a driven snapshot while reclaiming nothing in production), and low-ROI groups (high-cardinality + long strings, where the intern pool costs more than it saves), reporting each in its own bucket; and it flags concatenated-string (rope) buildup, which is accumulation rather than duplication and cannot be interned. ' +
       '⚠ Full-heap scan (builds string-duplication groups) — slow and memory-heavy on very large heaps (millions of nodes); raise min_copies / min_savings to bound it.',
@@ -342,6 +402,7 @@ export function registerInternOpportunities(server: McpServer): void {
             coRetainedSamples: number;
             coRetainedVia?: string;
             arrayElement: boolean;
+            indexSpan: IndexSpan | null;
           }
         >();
 
@@ -363,6 +424,7 @@ export function registerInternOpportunities(server: McpServer): void {
               coRetainedCount: number;
               coRetainedVia?: string;
               arrayElement: boolean;
+              indexSpan: IndexSpan | null;
             }
           >();
           let samplesProcessed = 0;
@@ -418,12 +480,6 @@ export function registerInternOpportunities(server: McpServer): void {
             }
             if (!primary) continue;
             const parent = primary.fromNode;
-            // For array elements, key the "property" by the column index so a
-            // fixed column across rows groups together (e.g. `[3]`); named props
-            // key by their name as before.
-            const propName = isArrayElement
-              ? `[${String(primary.name_or_index)}]`
-              : String(primary.name_or_index);
 
             // Co-retained ONLY if a referrer comes from a genuinely independent
             // structure. A referrer that is the same object's own V8 backing
@@ -462,10 +518,11 @@ export function registerInternOpportunities(server: McpServer): void {
             // an absolute visit cap as a backstop.
             const parentProps: string[] = [];
             let shapeKey: string;
+            let namedList = false;
             if (isArrayElement) {
               // Arrays carry element edges, not a property shape — label by the
               // array's owner (one level up) so columnar rows group by owner.
-              shapeKey = arrayOwnerLabel(parent);
+              ({label: shapeKey, namedList} = arrayOwner(parent));
             } else {
               const PARENT_EDGE_GUARD = 1024;
               const PARENT_SCAN_CAP = 256;
@@ -488,11 +545,25 @@ export function registerInternOpportunities(server: McpServer): void {
                     : 'Object';
             }
 
+            // For array elements, key the "property" by the column index so a
+            // fixed column across rows groups together (e.g. `[3]`). A list
+            // held by a property (`Run.job_ids[]`) has no columns: its
+            // indexes are one field, so they are one group (`[*]`) instead of
+            // one row per index.
+            const elementIndex = isArrayElement
+              ? Number(primary.name_or_index)
+              : NaN;
+            const propName = isArrayElement
+              ? namedList
+                ? ANY_INDEX
+                : `[${String(primary.name_or_index)}]`
+              : String(primary.name_or_index);
             const groupKey = `${propName}::${shapeKey}`;
             const dist = groupDist.get(groupKey);
             if (dist) {
               dist.sampledCount++;
               dist.sampleRetained += node.retainedSize;
+              dist.indexSpan = widenSpan(dist.indexSpan, elementIndex);
               if (coRetainedVia) {
                 dist.coRetainedCount++;
                 if (!dist.coRetainedVia) dist.coRetainedVia = coRetainedVia;
@@ -508,6 +579,7 @@ export function registerInternOpportunities(server: McpServer): void {
                 coRetainedCount: coRetainedVia ? 1 : 0,
                 coRetainedVia,
                 arrayElement: isArrayElement,
+                indexSpan: widenSpan(null, elementIndex),
               });
             }
             samplesProcessed++;
@@ -552,6 +624,10 @@ export function registerInternOpportunities(server: McpServer): void {
               // consistent.
               existing.arrayElement =
                 existing.arrayElement || dist.arrayElement;
+              existing.indexSpan = mergeSpans(
+                existing.indexSpan,
+                dist.indexSpan,
+              );
             } else {
               groupMap.set(groupKey, {
                 propertyName: dist.propName,
@@ -566,6 +642,7 @@ export function registerInternOpportunities(server: McpServer): void {
                 coRetainedSamples: dist.coRetainedCount,
                 coRetainedVia: dist.coRetainedVia,
                 arrayElement: dist.arrayElement,
+                indexSpan: dist.indexSpan,
               });
             }
           }
@@ -653,6 +730,7 @@ export function registerInternOpportunities(server: McpServer): void {
             topStrings: topStrings.slice(0, 3),
             exampleParentId: g.exampleParentId,
             arrayElement: g.arrayElement,
+            indexSpan: g.indexSpan,
             coRetained,
             coRetainedVia: coRetained ? g.coRetainedVia : undefined,
             lowRoi: isLowRoiGroup(g.strings.size, g.totalCopies, g.totalSize),
@@ -744,7 +822,7 @@ export function registerInternOpportunities(server: McpServer): void {
           g.crossLoad = true;
           const perPoolSavings = g.savingsIfInterned;
           partialInternAlerts.push(
-            `⚠️ **\`.${g.propertyName}\` on \`${g.parentShape.length > 50 ? g.parentShape.slice(0, 47) + '…}' : g.parentShape}\`:** ` +
+            `⚠️ **\`${groupLabel(g)}\` on \`${g.parentShape.length > 50 ? g.parentShape.slice(0, 47) + '…}' : g.parentShape}\`:** ` +
               `${formatNumber(g.uniqueStrings)} unique strings each duplicated ~${median}× — ` +
               `suggests **${median} independent intern pools** instead of one shared pool. ` +
               `Consolidating into a single shared pool would save ~${formatBytes(perPoolSavings)}.`,
@@ -883,7 +961,7 @@ export function registerInternOpportunities(server: McpServer): void {
               : '-';
           // Array-element groups already read as `[3]`; a leading dot would
           // produce a malformed label, so only prefix `.` for named properties.
-          const label = g.arrayElement ? g.propertyName : `.${g.propertyName}`;
+          const label = groupLabel(g);
           return [
             `${label}${g.arrayElement ? ' ▦' : ''}${g.coRetained ? ' ⚠' : ''}${g.crossLoad ? ' ⤫' : ''}${g.devOnly ? ' 🛠' : ''}${g.harness ? ' 🧪' : ''}${g.frameworkOwned ? ' ▤' : ''}${g.lowRoi ? ' ▽' : ''}`,
             shape,
@@ -1093,7 +1171,7 @@ export function registerInternOpportunities(server: McpServer): void {
           hasArrayElement
         ) {
           lines.push(
-            "▦ = array element (columnar / rowsAsArray — intern at the parse site); ⚠ = co-retained (interning won't reclaim); ⤫ = cross-load (high Dup ×, needs shared pool); ▤ = framework/infra-owned (not app data); 🛠 = dev/automation-retained (inspector console — reclaims nothing in production); 🧪 = measurement-harness content (injected automation/devtools bridge — not app memory); ▽ = low-ROI (high-cardinality + long; usually skip).",
+            "▦ = array element (columnar / rowsAsArray — intern at the parse site; `[i..j]` = every index of one list held by a property, one group); ⚠ = co-retained (interning won't reclaim); ⤫ = cross-load (high Dup ×, needs shared pool); ▤ = framework/infra-owned (not app data); 🛠 = dev/automation-retained (inspector console — reclaims nothing in production); 🧪 = measurement-harness content (injected automation/devtools bridge — not app memory); ▽ = low-ROI (high-cardinality + long; usually skip).",
             '',
           );
         }
@@ -1114,7 +1192,7 @@ export function registerInternOpportunities(server: McpServer): void {
                 ? g.parentShape.slice(0, 47) + '…}'
                 : g.parentShape;
             lines.push(
-              `- ⚠ \`.${g.propertyName}\` on \`${shape}\` — ${formatBytes(g.savingsIfInterned)} co-retained via **${g.coRetainedVia ?? 'another structure'}**`,
+              `- ⚠ \`${groupLabel(g)}\` on \`${shape}\` — ${formatBytes(g.savingsIfInterned)} co-retained via **${g.coRetainedVia ?? 'another structure'}**`,
             );
           }
           return toolResult(withAnonymizedBanner(snapshot, lines.join('\n')));
@@ -1134,7 +1212,7 @@ export function registerInternOpportunities(server: McpServer): void {
                 ? g.parentShape.slice(0, 47) + '…}'
                 : g.parentShape;
             lines.push(
-              `- \`.${g.propertyName}\` on \`${shape}\` — ${formatBytes(g.savingsIfInterned)}; each instance also retained via **${g.coRetainedVia ?? 'another structure'}**`,
+              `- \`${groupLabel(g)}\` on \`${shape}\` — ${formatBytes(g.savingsIfInterned)}; each instance also retained via **${g.coRetainedVia ?? 'another structure'}**`,
             );
           }
           lines.push('');
@@ -1143,7 +1221,7 @@ export function registerInternOpportunities(server: McpServer): void {
         // Show top strings for the top 5 groups
         for (const g of shown.slice(0, 5)) {
           lines.push(
-            `### \`.${g.propertyName}\` on \`${g.parentShape.length > 60 ? g.parentShape.slice(0, 57) + '…}' : g.parentShape}\` — ${formatBytes(g.savingsIfInterned)} savings`,
+            `### \`${groupLabel(g)}\` on \`${g.parentShape.length > 60 ? g.parentShape.slice(0, 57) + '…}' : g.parentShape}\` — ${formatBytes(g.savingsIfInterned)} savings`,
           );
           for (const s of g.topStrings) {
             const text = identityKeyText(s.value);
