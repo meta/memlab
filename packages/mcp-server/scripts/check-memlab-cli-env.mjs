@@ -142,3 +142,34 @@ test('an unreadable defaults file is named, not passed over in silence', () => {
     /cannot read env defaults .*typo\/memlab-cli\.env \(ENOENT\)/,
   );
 });
+
+test('NODE_PATH defaults to the installed server modules when unset', () => {
+  const nodePathServer = path.join(tmp, 'node-path-server.mjs');
+  fs.writeFileSync(
+    nodePathServer,
+    fs
+      .readFileSync(fake, 'utf8')
+      .replace(
+        'const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^MEMLAB_(FAMILIES_DIR|FRAMEWORK_BUFFERS|RECORD_FILE)$/.test(k)));',
+        'const env = {NODE_PATH: process.env.NODE_PATH ?? null};',
+      ),
+  );
+  const modules = path.join(os.homedir(), '.memlab-mcp', 'node_modules');
+  fs.mkdirSync(modules, {recursive: true});
+  const run = extra => {
+    const env = {...process.env, MEMLAB_MCP_SERVER: nodePathServer, ...extra};
+    if (extra.NODE_PATH === undefined) delete env.NODE_PATH;
+    const res = spawnSync(
+      process.execPath,
+      [cli, 'call', '--json', 'env', '{}'],
+      {
+        env,
+        encoding: 'utf8',
+      },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    return JSON.parse(JSON.parse(res.stdout)[0].text).NODE_PATH;
+  };
+  assert.equal(run({NODE_PATH: undefined}), modules);
+  assert.equal(run({NODE_PATH: '/mine'}), '/mine');
+});
