@@ -149,6 +149,33 @@ const {lockedRequestPath, requestSeries} = await import(
   pathToFileURL(path.join(dist, 'request-locks.js')).href
 );
 
+test('request series: a moved round of archives, and no window before the first driven rung', () => {
+  const round = fs.mkdtempSync(path.join(os.tmpdir(), 'request-series-'));
+  try {
+    const name = i => `rung_0${i}_c${i * 10}.heapsnapshot.gz`;
+    fs.writeFileSync(
+      path.join(round, 'run.json'),
+      JSON.stringify({
+        rungs: [0, 1, 2, 3].map(i => ({
+          index: i,
+          path: `/orig/${name(i)}`,
+          requests:
+            i === 0
+              ? {error: 'capture failed'}
+              : {top: [{path: '/ajax/bz', count: i * 10}]},
+        })),
+      }),
+    );
+    const driven = [0, 1, 2, 3].map(i => path.join(round, name(i)));
+    assert.deepEqual(
+      requestSeries(round, driven)?.get('/ajax/bz'),
+      [0, 10, 30, 60],
+    );
+  } finally {
+    fs.rmSync(round, {recursive: true, force: true});
+  }
+});
+
 class PerRequestRecordFixture {}
 class PerRequestHolderFixture {}
 class SteadyRowFixture {}

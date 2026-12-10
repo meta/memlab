@@ -33,7 +33,9 @@ type Rung = {
 /**
  * Requests per exact path, summed up to each driven rung, from run.json's
  * per-rung request windows (each counts the requests since the previous
- * rung). Null when run.json has no readable window for every driven rung.
+ * rung). Null when a window after the first driven rung is unreadable:
+ * the lock reads only differences between driven rungs, which the windows
+ * up to the first one do not change.
  */
 export function requestSeries(
   runDir: string,
@@ -53,17 +55,25 @@ export function requestSeries(
     if (exact >= 0) return exact;
     const base = path.basename(p).replace(/\.gz$/, '');
     return rungs.findIndex(
-      r => typeof r.path === 'string' && path.basename(r.path) === base,
+      r =>
+        typeof r.path === 'string' &&
+        path.basename(r.path).replace(/\.gz$/, '') === base,
     );
   };
   const at = driven.map(indexOf);
   if (at.length === 0 || at.some(i => i < 0)) return null;
+  const first = Math.min(...at);
   const last = Math.max(...at);
   const running = new Map<string, number>();
   const byRung: Array<Map<string, number>> = [];
   for (let i = 0; i <= last; i++) {
     const req = rungs[i].requests;
     if (req == null || req.error != null || !Array.isArray(req.top)) {
+      // Up to the first driven rung a window adds the same to every one.
+      if (i <= first) {
+        byRung.push(new Map(running));
+        continue;
+      }
       return null;
     }
     for (const row of req.top) {
