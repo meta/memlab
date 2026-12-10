@@ -372,6 +372,14 @@ export function documentSlotChain(node: IHeapNode): string | null {
   return null;
 }
 
+/**
+ * The note over the document-slot rows. Only one instance's shortest path is
+ * read, so it says that, not that nothing in JS holds the population.
+ */
+export function documentSlotNote(count: number): string {
+  return `⚠ **${count} growing native population(s) whose sampled instance's shortest path runs only through the document's internal slots** (no JS object on that path): likely Blink loader or stream state that a request left behind. Longer paths are not checked, so run \`memlab_retainer_trace\` on the node before concluding no JS object holds it; if none does, tie it to requests with a network trace of the round.`;
+}
+
 function proseName(row: {name: string; type: string}): string {
   const flat = displayName(row).replace(/\s+/g, ' ').trim();
   return flat.length > PROSE_NAME_MAX
@@ -2332,7 +2340,7 @@ export function registerLeakReport(server: McpServer): void {
         if (documentSlotRows.length > 0) {
           lines.push(
             '',
-            `⚠ **${documentSlotRows.length} growing native population(s) held only through the document's internal slots** (no JS object on the path): Blink loader or stream state that a request left behind. The heap has no URL for it, so a retainer trace stops here; tie it to requests with a network trace of the round.`,
+            documentSlotNote(documentSlotRows.length),
             ...documentSlotRows.map(s => `- ${s}`),
           );
         }

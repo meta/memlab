@@ -97,7 +97,7 @@ test('a class an LRU holds is bounded by design, not a leak candidate', async ()
   assert.match(text, /1 BOUNDED BY DESIGN/);
 });
 
-const {documentSlotChain} = await import(
+const {documentSlotChain, documentSlotNote} = await import(
   pathToFileURL(path.join(dist, 'tools/leak-report.js')).href
 );
 
@@ -138,6 +138,11 @@ test("a native node held only through the document's internal slots is named so"
   );
   assert.equal(documentSlotChain(owned), null);
   assert.equal(documentSlotChain(chainOf(['Object', 'object'], [])), null);
+  // One shortest path is read: the note claims no more than that.
+  const note = documentSlotNote(2);
+  assert.match(note, /sampled instance's shortest path runs only through/);
+  assert.match(note, /Longer paths are not checked/);
+  assert.doesNotMatch(note, /held only through/);
 });
 
 const {lockedRequestPath, requestSeries} = await import(

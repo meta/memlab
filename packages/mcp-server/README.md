@@ -263,7 +263,7 @@ The browser's performance-timeline buffers (`PerformanceEventTiming`, `LayoutShi
 
 In `memlab_leak_report`, a row that grew at every step and survived settle is checked with `memlab_bound_evidence` on its newest instance before it is called a LEAK candidate: when the collection holding it has a cap at or above its size, an LRU shape (a Map beside a linked list) or a per-entry expiry timer, the row reads `📏 bounded by design` with what bounds it, and is a leak only once it grows past that.
 
-A growing native population whose newest instance the document holds only through its internal slots (`HTMLDocument → InternalNode[26] → … → ReadableByteStreamController`, no JS object on the path) is listed under its own note: Blink loader or stream state with no URL in the heap, to be tied to requests with a network trace.
+A growing native population whose newest instance's shortest path runs from the document only through its internal slots (`HTMLDocument → InternalNode[26] → … → ReadableByteStreamController`, no JS object on that path) is listed under its own note: likely Blink loader or stream state with no URL in the heap. Only that one path is read, so the note asks for a `memlab_retainer_trace` of the node before concluding no JS object holds it, and then a network trace to tie it to requests.
 
 When run.json has per-rung request windows, rows whose growth is the same multiple of one request path's count at every interval (and that path's own rate varies) are grouped under that path: likely one per-request cause, to be traced once and reported as one finding. Each such record row carries `request_lock: {path, per_request}`.
 
