@@ -394,3 +394,17 @@ test('a traced round where most media requests failed is caveated as environment
   // No trace, no row.
   assert.equal(status(auditManifest(base()), 'media requests'), undefined);
 });
+
+test('an app that declares no gates has nothing to verify', () => {
+  const m = base();
+  delete m.gating_summary;
+  assert.equal(status(auditManifest(m), 'gating'), 'caveat');
+  m.gating_registry_empty = true;
+  const audit = auditManifest(m);
+  assert.equal(status(audit, 'gating'), 'ok');
+  assert.match(
+    audit.checks.find(c => c.name === 'gating').detail,
+    /declares no gates/,
+  );
+  assert.equal(audit.verdict, 'TRUSTWORTHY');
+});

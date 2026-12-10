@@ -79,6 +79,11 @@ interface RunManifest {
    * so an empty `gating_verified` is correct rather than a gap.
    */
   gating_mechanism?: string;
+  /**
+   * The app declares no gates at all (its preset's `gates: []`): there is
+   * nothing to verify, so an empty `gating_verified` is not a gap.
+   */
+  gating_registry_empty?: boolean;
   /** {declared, verified, absent, absent_props} written by hunt_runner. */
   gating_summary?: {
     declared?: number;
@@ -442,6 +447,13 @@ export function auditManifest(
                 : '.'),
           },
     );
+  } else if (m.gating_registry_empty === true && gateKeys.length === 0) {
+    checks.push({
+      name: 'gating',
+      status: 'ok',
+      detail:
+        'This app declares no gates (run.json `gating_registry_empty`), so there is nothing to verify.',
+    });
   } else {
     checks.push(
       gateKeys.length === 0
