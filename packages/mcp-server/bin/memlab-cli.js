@@ -43,6 +43,10 @@
  * refuse any tool whose `readOnlyHint` annotation is not true. `--record
  * <file>` has the server append one JSON line per recording tool to <file>
  * (see src/session-record.ts); answers, output and exit status are unchanged.
+ *
+ * The server gets the `MEMLAB_*` defaults of a `memlab-cli.env` file a
+ * launcher wrote (see envDefaultsFile), for each variable the environment
+ * does not set.
  */
 
 import {spawn} from 'child_process';
@@ -250,6 +254,66 @@ function resolveMaxOldSpaceMB() {
   return Math.round(n);
 }
 
+/**
+ * The file of server environment defaults a launcher wrote for this CLI:
+ * `MEMLAB_CLI_ENV_FILE` (empty: none), else `memlab-cli.env` next to this
+ * script, else in `~/.memlab-mcp`. Null when there is none.
+ *
+ * A launcher that configures the server (an app families directory, a
+ * framework buffers file) does so in the environment of the server IT starts.
+ * memlab-cli starts its own, from a shell that never saw those variables, so
+ * the same question answered differently from the CLI: a finding a seed in
+ * the families directory marks fixed read as new.
+ */
+function envDefaultsFile() {
+  const named = process.env.MEMLAB_CLI_ENV_FILE;
+  if (named != null) {
+    return named === '' ? null : named;
+  }
+  return (
+    [
+      path.join(HERE, 'memlab-cli.env'),
+      path.join(os.homedir(), '.memlab-mcp', 'memlab-cli.env'),
+    ].find(f => fs.existsSync(f)) ?? null
+  );
+}
+
+/**
+ * `MEMLAB_*` variables from the defaults file, as `KEY=VALUE` lines (`#`
+ * starts a comment). The environment wins: a variable it sets, even to an
+ * empty value, is not taken from the file.
+ */
+function envDefaults() {
+  const file = envDefaultsFile();
+  const out = {};
+  if (file == null) {
+    return {file: null, vars: out};
+  }
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return {file: null, vars: out};
+  }
+  for (const line of text.split('\n')) {
+    const m = /^\s*(MEMLAB_[A-Z0-9_]+)=(.*)$/.exec(line);
+    // A session record file belongs to one server process, never a default.
+    if (m == null || m[1] === 'MEMLAB_RECORD_FILE' || m[1] in process.env) {
+      continue;
+    }
+    out[m[1]] = m[2].trim();
+  }
+  return {file, vars: out};
+}
+
+function serverEnv(recordFile) {
+  return {
+    ...envDefaults().vars,
+    ...process.env,
+    ...(recordFile != null ? {MEMLAB_RECORD_FILE: recordFile} : {}),
+  };
+}
+
 class Client {
   /** `recordFile`: where the server appends session records (`--record`). */
   constructor(serverPath, recordFile = null) {
@@ -258,10 +322,7 @@ class Client {
       [`--max-old-space-size=${resolveMaxOldSpaceMB()}`, serverPath],
       {
         stdio: ['pipe', 'pipe', 'pipe'],
-        env:
-          recordFile != null
-            ? {...process.env, MEMLAB_RECORD_FILE: recordFile}
-            : process.env,
+        env: serverEnv(recordFile),
       },
     );
     this.nextId = 0;
@@ -405,8 +466,13 @@ async function doctor(serverPath, json) {
     server_version: null,
     tools_registered: null,
     uploads: await uploadsReport(serverPath),
+    env_defaults: null,
     fix: null,
   };
+  const defaults = envDefaults();
+  if (defaults.file != null) {
+    report.env_defaults = {file: defaults.file, applied: defaults.vars};
+  }
   const print = () => {
     if (json) {
       console.log(JSON.stringify(report));
@@ -427,6 +493,12 @@ async function doctor(serverPath, json) {
     }
     if (report.uploads != null) {
       lines.push(`session-record uploads: ${report.uploads.summary}`);
+    }
+    if (report.env_defaults != null) {
+      const keys = Object.keys(report.env_defaults.applied);
+      lines.push(
+        `env defaults: ${report.env_defaults.file} (${keys.length > 0 ? keys.join(', ') : 'none applied: the environment sets them'})`,
+      );
     }
     if (report.fix != null) {
       lines.push(`Fix: ${report.fix}`);

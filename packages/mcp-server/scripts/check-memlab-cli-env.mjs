@@ -1,0 +1,106 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+/**
+ * memlab-cli passes a launcher's `memlab-cli.env` defaults to the server it
+ * starts, for each `MEMLAB_*` variable the environment does not set.
+ *
+ *   node scripts/check-memlab-cli-env.mjs
+ */
+import './test-isolation.mjs';
+import assert from 'assert/strict';
+import {spawnSync} from 'child_process';
+import fs from 'fs';
+import {after, test} from 'node:test';
+import os from 'os';
+import path from 'path';
+import {fileURLToPath} from 'url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const cli = path.join(here, '..', 'bin', 'memlab-cli.js');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-env-'));
+after(() => fs.rmSync(tmp, {recursive: true, force: true}));
+
+// Answers `env` with the MEMLAB_* variables it was started with.
+const fake = path.join(tmp, 'fake-server.mjs');
+fs.writeFileSync(
+  fake,
+  [
+    "import readline from 'readline';",
+    'const send = m => process.stdout.write(JSON.stringify({jsonrpc: "2.0", ...m}) + "\\n");',
+    'readline.createInterface({input: process.stdin}).on("line", line => {',
+    '  const {id, method} = JSON.parse(line);',
+    '  if (id == null) return;',
+    '  if (method === "initialize") return send({id, result: {protocolVersion: "2024-11-05", capabilities: {}, serverInfo: {name: "fake", version: "1"}}});',
+    '  if (method === "tools/list") return send({id, result: {tools: []}});',
+    '  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^MEMLAB_(FAMILIES_DIR|FRAMEWORK_BUFFERS|RECORD_FILE)$/.test(k)));',
+    '  send({id, result: {content: [{type: "text", text: JSON.stringify(env)}]}});',
+    '});',
+  ].join('\n'),
+);
+
+const homeFile = path.join(os.homedir(), '.memlab-mcp', 'memlab-cli.env');
+fs.mkdirSync(path.dirname(homeFile), {recursive: true});
+fs.writeFileSync(
+  homeFile,
+  [
+    '# written by a launcher',
+    'MEMLAB_FAMILIES_DIR=/opt/refs:/home/u/memory',
+    'MEMLAB_FRAMEWORK_BUFFERS=/opt/buffers.json',
+    'MEMLAB_RECORD_FILE=/tmp/not-a-default.jsonl',
+    'PATH=/nowhere',
+  ].join('\n'),
+);
+
+function serverEnv(extraEnv = {}, cmd = 'call') {
+  const env = {...process.env, MEMLAB_MCP_SERVER: fake, ...extraEnv};
+  const res = spawnSync(process.execPath, [cli, cmd, '--json', 'env', '{}'], {
+    env,
+    encoding: 'utf8',
+  });
+  assert.equal(res.status, 0, res.stderr);
+  return JSON.parse(JSON.parse(res.stdout)[0].text);
+}
+
+test('the defaults file sets what the environment leaves unset', () => {
+  assert.deepEqual(serverEnv(), {
+    MEMLAB_FAMILIES_DIR: '/opt/refs:/home/u/memory',
+    MEMLAB_FRAMEWORK_BUFFERS: '/opt/buffers.json',
+  });
+});
+
+test('the environment wins, even with an empty value', () => {
+  assert.deepEqual(
+    serverEnv({MEMLAB_FAMILIES_DIR: '/mine', MEMLAB_FRAMEWORK_BUFFERS: ''}),
+    {MEMLAB_FAMILIES_DIR: '/mine', MEMLAB_FRAMEWORK_BUFFERS: ''},
+  );
+});
+
+test('MEMLAB_CLI_ENV_FILE names another file, and empty reads none', () => {
+  const other = path.join(tmp, 'other.env');
+  fs.writeFileSync(other, 'MEMLAB_FAMILIES_DIR=/other\n');
+  assert.deepEqual(serverEnv({MEMLAB_CLI_ENV_FILE: other}), {
+    MEMLAB_FAMILIES_DIR: '/other',
+  });
+  assert.deepEqual(serverEnv({MEMLAB_CLI_ENV_FILE: ''}), {});
+});
+
+test('doctor names the file and what it applied', () => {
+  const res = spawnSync(process.execPath, [cli, 'doctor', '--json'], {
+    env: {...process.env, MEMLAB_MCP_SERVER: fake},
+    encoding: 'utf8',
+  });
+  const report = JSON.parse(res.stdout);
+  assert.equal(report.env_defaults.file, homeFile);
+  assert.deepEqual(Object.keys(report.env_defaults.applied).sort(), [
+    'MEMLAB_FAMILIES_DIR',
+    'MEMLAB_FRAMEWORK_BUFFERS',
+  ]);
+});

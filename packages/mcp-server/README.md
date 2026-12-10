@@ -155,6 +155,8 @@ memlab-cli stop --socket /tmp/memlab.sock
 
 A call that the server moves to a background job (a ladder tool predicted to run past the foreground budget, or `memlab_eval_across({async: true})`) is waited for before the next call runs: the CLI polls `memlab_job_status` and prints the job's result in place of the job notice, so a script never ends with a result nobody collected. Against a `serve` socket, a job the call asked for (`memlab_start_job`, `background: true`, `async: true`) is left running on the resident server to collect later; without `--socket` every job is waited for, because the server exits with the CLI.
 
+A launcher that configures the server through its environment (an app families directory, a framework buffers file) can give `memlab-cli` the same configuration: the CLI reads `KEY=VALUE` lines from `memlab-cli.env` next to itself, else from `~/.memlab-mcp/memlab-cli.env`, and passes each `MEMLAB_*` variable the environment does not set to the server it starts (`MEMLAB_CLI_ENV_FILE` names another file; empty reads none). Without it, a check run from a shell could read a finding as new that the server the launcher started reads as fixed. `memlab-cli doctor` names the file and the variables it applied.
+
 `script` output, and every call against a `serve` socket, is terse, with no "Next:" suggestions. Tables, verdicts, warnings, retainer paths, data results and the calls a line names are kept. Set `MEMLAB_CLI_VERBOSE=1` for the full text; on a socket client it applies to that client's calls. The CLI runs `dist/index.js` next to itself unless `MEMLAB_MCP_SERVER` points at a different server entry point.
 
 Two flags, placed right after the command, are for a program that wraps the CLI:
@@ -711,6 +713,7 @@ The server keeps a few small files so that work survives a restart:
 | `MEMLAB_TOOLSETS` | Expose only these tool groups, comma-separated: `core` (the everyday tools: the sweep, eval, the retainer and cut tools, the claim checks and the coverage check), `analysis` (above) and the question groups `composition`, `growth`, `retention`, `artifacts`, `dom`, `collections`, `strings`, `inspect`, `ask`, `sharing`, `session`. The session tools are always on, and `memlab_tools({enable: "growth"})` turns more groups on mid-session (`enable: "memlab_timers"` one tool). Unset (or `all`) exposes every tool; given with `MEMLAB_TOOLSET`, both apply, so `all` in either exposes every tool |
 | `MEMLAB_AGENT_RUNTIME` | The agent runtime a `memlab_feedback` record names (lowercase, digits and dashes), set by a launcher that knows it; otherwise it is read from `CLAUDECODE`, `CODEX_THREAD_ID` or `AGENT`, else `other` |
 | `MEMLAB_MCP_SERVER` | Server entry point `memlab-cli` runs, instead of the bundled `dist/index.js` |
+| `MEMLAB_CLI_ENV_FILE` | File of `KEY=VALUE` server defaults `memlab-cli` applies for each `MEMLAB_*` variable the environment does not set (default `memlab-cli.env` next to the CLI, else `~/.memlab-mcp/memlab-cli.env`; empty: none) |
 | `MEMLAB_CLI_VERBOSE` | `1` prints full tool output, with suggestions, from `memlab-cli script` |
 | `MEMLAB_REPEAT_NOTES` | `1` prints standing explanatory notes on every call instead of once per session |
 | `MEMLAB_TERSE` | `1` starts the session terse, as `memlab_snapshots({terse: true})` does |
