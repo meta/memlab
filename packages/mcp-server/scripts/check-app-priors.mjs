@@ -31,9 +31,8 @@ if (!fs.existsSync(path.join(dist, 'app-priors.js'))) {
 const {appPriorsEnabled, appPriorsNote} = await import(
   pathToFileURL(path.join(dist, 'app-priors.js')).href
 );
-const {classifyModuleName} = await import(
-  pathToFileURL(path.join(dist, 'dev-modules.js')).href
-);
+const {classifyModuleName, debugShortcutReason, moduleProvenanceOf} =
+  await import(pathToFileURL(path.join(dist, 'dev-modules.js')).href);
 
 test('on by default; MEMLAB_NO_APP_PRIORS=1 turns them off', () => {
   delete process.env.MEMLAB_NO_APP_PRIORS;
@@ -56,4 +55,46 @@ test('app-named dev modules are classified only with the priors on', () => {
   assert.equal(classifyModuleName('ReactDevToolsBackend').dev, true);
   assert.equal(classifyModuleName('SomeDebugConsole').gated, true);
   delete process.env.MEMLAB_NO_APP_PRIORS;
+});
+
+/** A fake node with `refs` ([edge name, target, edge type]) and a path edge. */
+function fakeNode(name, type, refs = [], pathEdge = null) {
+  return {
+    id: 10,
+    name,
+    type,
+    references: refs.map(([n, to, t]) => ({
+      name_or_index: n,
+      toNode: to,
+      type: t ?? 'property',
+    })),
+    pathEdge,
+    hasPathEdge: pathEdge != null,
+  };
+}
+
+test("a debug overlay's shortcut layer is flag-gated, not production", () => {
+  const cb = fakeNode('onKey', 'closure');
+  const registry = fakeNode('KeyboardShortcuts', 'object');
+  const layer = fakeNode(
+    'Object',
+    'object',
+    ['d', 'e', 'f', 'm', 'p', 'LEFT', 'RIGHT'].map(k => [k, cb]),
+    {name_or_index: '_tokenLayers', fromNode: registry, type: 'property'},
+  );
+  assert.match(debugShortcutReason(layer), /debug overlay shortcuts/);
+  assert.equal(moduleProvenanceOf(layer).prodReachable, 'gated');
+  // The same keys under another registry say nothing.
+  const other = fakeNode(
+    'Object',
+    'object',
+    ['d', 'e', 'f', 'm', 'p', 'LEFT', 'RIGHT'].map(k => [k, cb]),
+    {name_or_index: 'bindings', fromNode: registry, type: 'property'},
+  );
+  assert.equal(debugShortcutReason(other), null);
+  // A token whose callback is the overlay's own closure.
+  const token = fakeNode('Object', 'object', [
+    ['callback', fakeNode('VideoDebugOverlay', 'closure')],
+  ]);
+  assert.match(debugShortcutReason(token), /VideoDebugOverlay/);
 });

@@ -171,6 +171,51 @@ export function classifyModuleName(name: string): {
 }
 
 /**
+ * Test-only state a feature gate turns on for test users and that sits in a
+ * production registry, so neither its module name nor its root is on the
+ * path. A video debug overlay registers its keyboard shortcuts (d, e, f, m,
+ * p, LEFT, RIGHT) in the shortcut registry's `_tokenLayers` on every player
+ * mount and never removes them: one measured session grew 6-8 MB per cycle,
+ * attributed to the registry.
+ */
+const DEBUG_SHORTCUT_KEYS = ['d', 'e', 'f', 'm', 'p', 'LEFT', 'RIGHT'];
+const DEBUG_SHORTCUT_EDGE = '_tokenLayers';
+const DEBUG_OWNER_RE = /DebugOverlay/;
+
+/**
+ * Why a node is a debug overlay's shortcut layer, or null: a layer under
+ * `_tokenLayers` keyed by every one of the overlay's keys, or a token whose
+ * callback is a debug overlay's closure.
+ */
+export function debugShortcutReason(node: IHeapNode): string | null {
+  let names: Set<string> | null = null;
+  for (const e of node.references) {
+    if (
+      e.toNode.type === 'closure' &&
+      DEBUG_OWNER_RE.test(e.toNode.name ?? '')
+    ) {
+      return `debug overlay shortcut (${e.toNode.name}; test-user gated)`;
+    }
+    if (e.type === 'property' || e.type === 'element') {
+      (names ??= new Set()).add(String(e.name_or_index));
+    }
+  }
+  if (names == null || !DEBUG_SHORTCUT_KEYS.every(k => names?.has(k))) {
+    return null;
+  }
+  let cur: IHeapNode | null = node;
+  for (let hop = 0; hop < 3 && cur != null; hop++) {
+    const edge: IHeapEdge | null = cur.pathEdge ?? null;
+    if (edge == null) return null;
+    if (edge.name_or_index === DEBUG_SHORTCUT_EDGE) {
+      return `debug overlay shortcuts (${DEBUG_SHORTCUT_KEYS.join(', ')} under ${DEBUG_SHORTCUT_EDGE}; test-user gated)`;
+    }
+    cur = edge.fromNode ?? null;
+  }
+  return null;
+}
+
+/**
  * What a module identifier looks like as an edge name: a CamelCase-ish token,
  * which is what a Haste module registry key is. Filters out ordinary property
  * names so the walk does not classify `timeout` or `data` as a module.
@@ -202,6 +247,12 @@ export function moduleProvenanceOf(
     }
     if (byName.gated === true) {
       return {module: current.name, prodReachable: 'gated', why: byName.why};
+    }
+    // Near the node only: a holder higher up that also references a debug
+    // overlay's closure says nothing about this node.
+    const signature = hop <= 2 ? debugShortcutReason(current) : null;
+    if (signature != null) {
+      return {module: current.name, prodReachable: 'gated', why: signature};
     }
 
     // `pathEdge` is the edge that reached this node on its shortest path from a
