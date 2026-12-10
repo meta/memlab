@@ -433,3 +433,53 @@ test('detached-DOM evidence counts only the pinned production members', () => {
   assert.match(lines, /\(2\/10 dev-only\)/, lines);
   assert.match(lines, /The row also holds 1 production-reachable node\(s\)/);
 });
+
+test("a WeakMap value is not reached through its key's copy of the edge while the table is dev-only", () => {
+  const g = graph();
+  const root = g.node(1, '(GC roots)', 'synthetic');
+  const win = g.node(5, 'Window / https://example.test');
+  const scope = g.node(7, 'system / Context');
+  const map = g.node(9, 'WeakMap');
+  const table = g.node(11, 'system / EphemeronHashTable', 'array');
+  const type = g.node(13, 'ChatRowFixture', 'closure');
+  const record = g.node(15, 'Object');
+  g.edge(root, win, '1', 'element');
+  g.edge(win, scope, 'refresh');
+  g.edge(scope, map, 'allSignaturesByType', 'context');
+  g.edge(map, table, 'table', 'internal');
+  g.edge(win, type, 'ChatRowFixture');
+  g.edge(table, type, '0', 'weak');
+  const pair =
+    'part of key (ChatRowFixture @13) -> value (Object @15) pair in WeakMap (table @11)';
+  g.edge(table, record, pair, 'internal');
+  g.edge(type, record, pair, 'internal');
+  g.finish();
+  const {reached} = buildDevCutGraph(g.snapshot, {byId: new Map()});
+  assert.equal(reached[type.nodeIndex], 1, 'the component is production');
+  assert.equal(reached[table.nodeIndex], 0, 'the table is dev-only');
+  assert.equal(reached[record.nodeIndex], 0, 'so is its value');
+  assert.equal(devRouteOf(g.snapshot, record).kind, 'dev-only');
+});
+
+test('a scope holding a Fast Refresh signature function (`_sN`) is cut there', () => {
+  const g = graph();
+  const root = g.node(1, '(GC roots)', 'synthetic');
+  const win = g.node(5, 'Window / https://example.test');
+  const scope = g.node(7, 'system / Context');
+  const sig = g.node(9, '', 'closure');
+  const sigScope = g.node(11, 'system / Context');
+  const signed = g.node(13, 'InlineRowFixture', 'closure');
+  const plain = g.node(15, 'helper', 'closure');
+  g.edge(root, win, '1', 'element');
+  g.edge(win, scope, 'app');
+  g.edge(scope, sig, '_s3', 'context');
+  g.edge(sig, sigScope, 'context', 'internal');
+  g.edge(sigScope, signed, 'savedType', 'context');
+  // A `_s` variable that is not a signature function stays a production edge.
+  g.edge(scope, plain, '_s', 'context');
+  g.finish();
+  const {reached} = buildDevCutGraph(g.snapshot, {byId: new Map()});
+  assert.equal(reached[sig.nodeIndex], 0);
+  assert.equal(reached[signed.nodeIndex], 0);
+  assert.equal(reached[plain.nodeIndex], 1);
+});

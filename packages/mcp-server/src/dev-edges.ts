@@ -273,6 +273,33 @@ function hookGuardLinkReason(
     : null;
 }
 
+const REFRESH_SIGNATURE_VAR = /^_s\d*$/;
+
+/**
+ * A Fast Refresh signature function a scope holds: `var _s = $RefreshSig$()`,
+ * which the refresh transform adds to a dev build only. Its own scope keeps
+ * `savedType`, the component it signed, so a scope holding `_sN` chains to
+ * another signed component; through each signature's `getCustomHooks`
+ * closure, the WeakMap entries of `allSignaturesByType` keep one another
+ * alive with no production root.
+ */
+function refreshSignatureLinkReason(edge: IHeapEdge): string | null {
+  if (edge.type !== 'context') return null;
+  if (!REFRESH_SIGNATURE_VAR.test(String(edge.name_or_index))) return null;
+  const fn = edge.toNode;
+  if (fn.type !== 'closure') return null;
+  for (const e of fn.references) {
+    if (e.name_or_index !== 'context') continue;
+    for (const v of e.toNode.references) {
+      if (v.type === 'context' && v.name_or_index === 'savedType') {
+        return `React Fast Refresh signature (${String(edge.name_or_index)} = $RefreshSig$())`;
+      }
+    }
+    return null;
+  }
+  return null;
+}
+
 const PROPERTY_STORE_NAMES = new Set([
   'system / PropertyArray',
   '(object properties)',
@@ -331,6 +358,7 @@ export function devStepReason(
     devModules.get(edge.toNode.nodeIndex) ??
     propertyCellReason(edge, holder) ??
     hookGuardLinkReason(edge, holder) ??
+    refreshSignatureLinkReason(edge) ??
     propertyStoreShadowReason(edge, holder) ??
     null
   );
@@ -459,13 +487,22 @@ function moduleScopeSeeds(
 
 const EPHEMERON_MARK = ' pair in WeakMap';
 const EPHEMERON_KEY_RE = /part of key \([^@()]*@(\d+)\)/;
+const EPHEMERON_TABLE_RE = /pair in WeakMap \(table @(\d+)\)/;
 
-/** The key id of a WeakMap ephemeron edge, or null for an ordinary edge. */
-function ephemeronKeyId(edge: IHeapEdge): number | null {
+/**
+ * The key and table ids of a WeakMap ephemeron edge, or null for an ordinary
+ * edge. V8 emits the edge twice, from the table and from the key, so the key's
+ * copy alone does not say the WeakMap is alive.
+ */
+function ephemeronIds(
+  edge: IHeapEdge,
+): {key: number; table: number | null} | null {
   const name = edge.name_or_index;
   if (typeof name !== 'string' || !name.includes(EPHEMERON_MARK)) return null;
   const m = EPHEMERON_KEY_RE.exec(name);
-  return m == null ? null : Number(m[1]);
+  if (m == null) return null;
+  const t = EPHEMERON_TABLE_RE.exec(name);
+  return {key: Number(m[1]), table: t == null ? null : Number(t[1])};
 }
 
 /**
@@ -542,11 +579,17 @@ export function buildDevCutGraph(
       weak.push(from.nodeIndex, to.nodeIndex);
       return;
     }
-    const keyId = edge.type === 'internal' ? ephemeronKeyId(edge) : null;
-    if (keyId != null) {
-      const key = snapshot.getNodeById(keyId);
-      if (key != null && reached[key.nodeIndex] === 0) {
-        deferred.push(from.nodeIndex, to.nodeIndex, key.nodeIndex);
+    const eph = edge.type === 'internal' ? ephemeronIds(edge) : null;
+    if (eph != null) {
+      // A WeakMap value is live while its key AND its table are: the copy of
+      // the edge from a production key does not keep a dev-only WeakMap's
+      // value (a Fast Refresh signature) alive.
+      const key = snapshot.getNodeById(eph.key);
+      const table = eph.table != null ? snapshot.getNodeById(eph.table) : null;
+      const k = key?.nodeIndex ?? -1;
+      const tb = table?.nodeIndex ?? -1;
+      if ((k >= 0 && reached[k] === 0) || (tb >= 0 && reached[tb] === 0)) {
+        deferred.push(from.nodeIndex, to.nodeIndex, k, tb);
         return;
       }
     }
@@ -558,15 +601,20 @@ export function buildDevCutGraph(
         const from = snapshot.nodes.get(queue[head++]);
         if (from != null) from.forEachReference(e => visit(from, e));
       }
-      // A WeakMap value is live once its key is: replay the deferred
-      // entries whose key the walk has reached since.
+      // A WeakMap value is live once its key and table are: replay the
+      // deferred entries whose key and table the walk has reached since.
       const pending = deferred;
       deferred = [];
-      for (let i = 0; i < pending.length; i += 3) {
-        const [f, t, k] = [pending[i], pending[i + 1], pending[i + 2]];
+      for (let i = 0; i < pending.length; i += 4) {
+        const [f, t, k, tb] = [
+          pending[i],
+          pending[i + 1],
+          pending[i + 2],
+          pending[i + 3],
+        ];
         if (reached[t] !== 0) continue;
-        if (reached[k] === 0) {
-          deferred.push(f, t, k);
+        if ((k >= 0 && reached[k] === 0) || (tb >= 0 && reached[tb] === 0)) {
+          deferred.push(f, t, k, tb);
           continue;
         }
         const to = snapshot.nodes.get(t);
