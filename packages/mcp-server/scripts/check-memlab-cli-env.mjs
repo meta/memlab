@@ -104,3 +104,41 @@ test('doctor names the file and what it applied', () => {
     'MEMLAB_FRAMEWORK_BUFFERS',
   ]);
 });
+
+test('an unreadable defaults file is named, not passed over in silence', () => {
+  const missing = path.join(tmp, 'typo', 'memlab-cli.env');
+  const env = {
+    ...process.env,
+    MEMLAB_MCP_SERVER: fake,
+    MEMLAB_CLI_ENV_FILE: missing,
+  };
+  const res = spawnSync(process.execPath, [cli, 'doctor', '--json'], {
+    env,
+    encoding: 'utf8',
+  });
+  const report = JSON.parse(res.stdout);
+  assert.equal(report.env_defaults.file, missing);
+  assert.equal(report.env_defaults.error, 'ENOENT');
+  assert.deepEqual(report.env_defaults.applied, {});
+  const text = spawnSync(process.execPath, [cli, 'doctor'], {
+    env,
+    encoding: 'utf8',
+  }).stdout;
+  assert.match(
+    text,
+    /^env defaults: .*typo\/memlab-cli\.env — UNREADABLE \(ENOENT\); none applied$/m,
+  );
+  const call = spawnSync(
+    process.execPath,
+    [cli, 'call', '--json', 'env', '{}'],
+    {
+      env,
+      encoding: 'utf8',
+    },
+  );
+  assert.equal(call.status, 0, call.stderr);
+  assert.match(
+    call.stderr,
+    /cannot read env defaults .*typo\/memlab-cli\.env \(ENOENT\)/,
+  );
+});

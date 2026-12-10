@@ -281,7 +281,8 @@ function envDefaultsFile() {
 /**
  * `MEMLAB_*` variables from the defaults file, as `KEY=VALUE` lines (`#`
  * starts a comment). The environment wins: a variable it sets, even to an
- * empty value, is not taken from the file.
+ * empty value, is not taken from the file. `error` says why a file that was
+ * named or found could not be read.
  */
 function envDefaults() {
   const file = envDefaultsFile();
@@ -292,8 +293,8 @@ function envDefaults() {
   let text;
   try {
     text = fs.readFileSync(file, 'utf8');
-  } catch {
-    return {file: null, vars: out};
+  } catch (e) {
+    return {file, vars: out, error: e.code ?? e.message};
   }
   for (const line of text.split('\n')) {
     const m = /^\s*(MEMLAB_[A-Z0-9_]+)=(.*)$/.exec(line);
@@ -307,8 +308,14 @@ function envDefaults() {
 }
 
 function serverEnv(recordFile) {
+  const defaults = envDefaults();
+  if (defaults.error != null) {
+    process.stderr.write(
+      `memlab-cli: cannot read env defaults ${defaults.file} (${defaults.error}); starting the server without them\n`,
+    );
+  }
   return {
-    ...envDefaults().vars,
+    ...defaults.vars,
     ...process.env,
     ...(recordFile != null ? {MEMLAB_RECORD_FILE: recordFile} : {}),
   };
@@ -471,7 +478,11 @@ async function doctor(serverPath, json) {
   };
   const defaults = envDefaults();
   if (defaults.file != null) {
-    report.env_defaults = {file: defaults.file, applied: defaults.vars};
+    report.env_defaults = {
+      file: defaults.file,
+      applied: defaults.vars,
+      ...(defaults.error != null ? {error: defaults.error} : {}),
+    };
   }
   const print = () => {
     if (json) {
@@ -494,7 +505,11 @@ async function doctor(serverPath, json) {
     if (report.uploads != null) {
       lines.push(`session-record uploads: ${report.uploads.summary}`);
     }
-    if (report.env_defaults != null) {
+    if (report.env_defaults?.error != null) {
+      lines.push(
+        `env defaults: ${report.env_defaults.file} — UNREADABLE (${report.env_defaults.error}); none applied`,
+      );
+    } else if (report.env_defaults != null) {
       const keys = Object.keys(report.env_defaults.applied);
       lines.push(
         `env defaults: ${report.env_defaults.file} (${keys.length > 0 ? keys.join(', ') : 'none applied: the environment sets them'})`,
