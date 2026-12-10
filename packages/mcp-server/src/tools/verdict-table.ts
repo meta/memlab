@@ -813,10 +813,26 @@ export function readCensusFile(localPath: string): RungCensus | null {
   }
 }
 
-function writeCensusFile(localPath: string, c: RungCensus): void {
+/**
+ * Keep a rung's census beside it, stamped with the rung's size and mtime as
+ * `before` (a stat taken before the scan) saw them: a rung rewritten during
+ * the scan is not stamped with its new identity.
+ */
+export function writeCensusFile(
+  localPath: string,
+  c: RungCensus,
+  before: {size: number; mtimeMs: number},
+): void {
   if (!indexCacheEnabled()) return;
+  let tmp: string | null = null;
   try {
     const st = fs.statSync(localPath);
+    if (
+      st.size !== before.size ||
+      Math.round(st.mtimeMs) !== Math.round(before.mtimeMs)
+    ) {
+      return;
+    }
     const census = (x: Census) => ({counts: [...x.counts], total: x.total});
     const body = JSON.stringify({
       version: CENSUS_FILE_VERSION,
@@ -834,11 +850,13 @@ function writeCensusFile(localPath: string, c: RungCensus): void {
       pending: [...c.pending],
     });
     const file = censusFileFor(localPath);
-    const tmp = `${file}.${process.pid}.tmp`;
+    tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, zlib.gzipSync(body), {mode: 0o600});
     fs.renameSync(tmp, file);
+    tmp = null;
   } catch {
     // A rung directory that cannot be written only costs the next scan.
+    if (tmp != null) fs.rmSync(tmp, {force: true});
   }
 }
 
@@ -865,12 +883,13 @@ async function rungCensus(
     return copyCensus(saved);
   }
   armScanBudgetFor(scaledTimeoutMs(sizeMB, timeoutMs));
+  const before = fs.statSync(localPath);
   const sidecar = await readSidecarAsync(localPath);
   const census = await withSnapshotAt(localPath, snap => ({
     classes: sidecar != null ? classMapOf(sidecar) : buildHistogram(snap).hist,
     ...scanCensus(snap, localPath),
   }));
-  writeCensusFile(localPath, census);
+  writeCensusFile(localPath, census, before);
   if (key != null) {
     censusCache.set(key, census);
     while (censusCache.size > censusCacheMax) {

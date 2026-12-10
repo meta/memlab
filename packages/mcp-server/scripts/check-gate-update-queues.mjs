@@ -126,3 +126,32 @@ test('each rung census is kept beside the rung for the next gate', async () => {
   fs.utimesSync(files[3], later, later);
   assert.equal(readCensusFile(files[3]), null);
 });
+
+test('a census is not stamped with a rung that changed during its scan', async () => {
+  const {readCensusFile, writeCensusFile} = await load(
+    'tools/verdict-table.js',
+  );
+  const {censusFileFor} = await load('snapshot-index.js');
+  const census = readCensusFile(files[0]);
+  assert.ok(census != null);
+  const st = fs.statSync(files[2]);
+  fs.rmSync(censusFileFor(files[2]), {force: true});
+  writeCensusFile(files[2], census, {
+    size: st.size,
+    mtimeMs: st.mtimeMs - 5000,
+  });
+  assert.equal(fs.existsSync(censusFileFor(files[2])), false);
+  writeCensusFile(files[2], census, st);
+  assert.ok(fs.existsSync(censusFileFor(files[2])));
+  // A write that fails leaves no temp file behind.
+  const target = censusFileFor(files[1]);
+  fs.rmSync(target, {force: true});
+  fs.mkdirSync(target);
+  fs.writeFileSync(path.join(target, 'keep'), '');
+  writeCensusFile(files[1], census, fs.statSync(files[1]));
+  assert.deepEqual(
+    fs.readdirSync(dir).filter(f => f.endsWith('.tmp')),
+    [],
+  );
+  fs.rmSync(target, {recursive: true, force: true});
+});
