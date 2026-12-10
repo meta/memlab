@@ -38,11 +38,21 @@ export function caveatId(caveat: string): string {
  * A condition of the whole round's measurement (the page, account or session
  * was in one state at every rung), not of one counter or step: every figure
  * of the round is read with it. Marked by an `ENV:` prefix, or worded as
- * spanning the round (`throughout`, `throughout the rungs`, but not
- * `throughout rung 3` or `throughout rungs 2-4`).
+ * spanning the round (`throughout`, `throughout the measured rungs`, but not
+ * `throughout rung 3`, `throughout rungs 2-4`, `throughout rungs two to four`
+ * or `throughout the later rungs`).
  */
-const ENVIRONMENT_CAVEAT_RE =
-  /^(env|environment)\s*:|\b(at|on|in) every (driven |measured )?rung\b|\bthroughout\b(?!\s+(the\s+)?(?!(every|all|each)\b)([\w-]+\s+)?((rung|step|cycle|interval|pass|segment|scenario)\b|(rungs|steps|cycles|intervals|passes|segments|scenarios)\s+\d))|\b(the )?(whole|entire) (round|session)\b|\ball round\b/i;
+const UNIT = '(rung|step|cycle|interval|pass|segment|scenario)';
+const UNITS = '(rungs|steps|cycles|intervals|passes|segments|scenarios)';
+const NUMBER_WORD =
+  '(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)';
+const NUMBER = `(\\d|${NUMBER_WORD}\\b)`;
+const SUBSET = `((first|last|later|latter|final|early|earlier|initial|middle|remaining|odd|even|other|some|few|several|\\d+|${NUMBER_WORD})\\s+)+`;
+const STEP_SCOPED = `\\s+(the\\s+)?(?!(every|all|each)\\b)(([\\w-]+\\s+)?${UNIT}\\b|${SUBSET}${UNITS}\\b|([\\w-]+\\s+)?${UNITS}\\s+${NUMBER})`;
+const ENVIRONMENT_CAVEAT_RE = new RegExp(
+  `^(env|environment)\\s*:|\\b(at|on|in) every (driven |measured )?rung\\b|\\bthroughout\\b(?!${STEP_SCOPED})|\\b(the )?(whole|entire) (round|session)\\b|\\ball round\\b`,
+  'i',
+);
 
 export function isEnvironmentCaveat(caveat: string): boolean {
   return ENVIRONMENT_CAVEAT_RE.test(caveat);
