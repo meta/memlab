@@ -175,3 +175,60 @@ test('a segment header counts from 1 and names the `segment` to pass', async () 
     /^_\*\*Segment 2 of 2\*\* \(`segment: 1`, rungs 2-3\)\./,
   );
 });
+
+test('a settle rung on a new document is not comparable, in settle_check and the audit', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'segsettle-newdoc-'));
+  const snap = n => path.join(dir, 'snapshots', n);
+  const run = {
+    rungs: [0, 1, 2].map(i => ({
+      index: i,
+      path: snap(`rung_0${i}_c${i * 10}.heapsnapshot`),
+      cycles: i * 10,
+    })),
+    settle_rung: {
+      path: snap('rung_99_settle.heapsnapshot'),
+      after_rung_index: 2,
+      new_document: {
+        time_origin_last_rung: 1765400000000.5,
+        time_origin_settle: 1765400099999,
+      },
+    },
+  };
+  fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify(run));
+  assert.deepEqual(loadRunManifest(dir).settleNewDocument, {
+    time_origin_last_rung: 1765400000000.5,
+    time_origin_settle: 1765400099999,
+  });
+  let handler;
+  registerSettleCheck({
+    tool: (_name, _description, _schema, cb) => {
+      handler = cb;
+    },
+  });
+  const result = await handler({
+    run_dir: dir,
+    limit: 25,
+    min_growth: 100,
+    trace_held: false,
+    trace_sample: 40,
+  });
+  assert.notEqual(result.isError, true);
+  const text = result.content.map(c => c.text ?? '').join('\n');
+  assert.match(text, /^## Settle check: not comparable$/m);
+  assert.match(text, /settle rung is a new document .*; reclaim not measured/);
+  assert.doesNotMatch(text, /reclaimed by settling/);
+  const {auditManifest} = await import(
+    pathToFileURL(path.join(dist, 'tools', 'round-audit.js')).href
+  );
+  const audit = auditManifest(run);
+  const check = audit.checks.find(c => c.name === 'settle on a new document');
+  assert.equal(check?.status, 'caveat');
+  assert.match(check.detail, /reclaim not measured/);
+  // Without the mark, there is no such check.
+  delete run.settle_rung.new_document;
+  assert.equal(
+    auditManifest(run).checks.some(c => c.name === 'settle on a new document'),
+    false,
+  );
+  fs.rmSync(dir, {recursive: true, force: true});
+});

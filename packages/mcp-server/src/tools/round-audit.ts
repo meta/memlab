@@ -28,6 +28,7 @@ import {
 import {readSidecar} from '../snapshot-index.js';
 import {noteRecord} from '../session-record.js';
 import {loadFindingIndex, workstreamFromRun} from './finding-index.js';
+import {settleNewDocumentNote, settleNewDocumentOf} from '../run-manifest.js';
 
 /**
  * `info` does NOT move the verdict.
@@ -670,6 +671,15 @@ export function auditManifest(
         'and the read-back verifies it anyway; judge a mitigation by its effect. Class and closure-variable ' +
         'names are mangled, so a name-based probe that reads 0 is unresolved, not clean — use ' +
         '`helpers.module(...)` in eval.',
+    });
+  }
+
+  const newDocument = settleNewDocumentOf(m.settle_rung);
+  if (newDocument != null) {
+    checks.push({
+      name: 'settle on a new document',
+      status: 'caveat',
+      detail: `The ${settleNewDocumentNote(newDocument)}: no settle figure of this round (reclaimed, held, drained) can be read.`,
     });
   }
 

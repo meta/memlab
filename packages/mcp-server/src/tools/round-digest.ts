@@ -25,6 +25,7 @@ import {
 } from '../run-samples.js';
 import {readToolSidecars} from '../tool-sidecar.js';
 import {isEnvironmentCaveat} from '../caveat-id.js';
+import {settleNewDocumentOf} from '../run-manifest.js';
 import {rungMetricsSection} from '../rung-metrics.js';
 import {
   AUTO_COMPACT_NOTE,
@@ -1197,9 +1198,11 @@ export function registerSweepDigest(server: McpServer): void {
               : '—',
             m.settle_void != null
               ? 'VOID'
-              : m.settle_rung != null
-                ? 'yes'
-                : 'no',
+              : settleNewDocumentOf(m.settle_rung) != null
+                ? 'new document'
+                : m.settle_rung != null
+                  ? 'yes'
+                  : 'no',
             control,
             candidatesNote !== '' ? '?' : String(candidates.length),
             candidatesNote !== ''

@@ -380,7 +380,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_settle_check',
-        'Backlog or leak? Compares a busy rung against one captured after idle + GC — growth that comes back was work in flight. With `run_dir`, also prints how long the idle ran and whether it stopped early once post-GC heap went quiet.',
+        'Backlog or leak? Compares a busy rung against one captured after idle + GC — growth that comes back was work in flight. With `run_dir`, also prints how long the idle ran and whether it stopped early once post-GC heap went quiet; a settle rung run.json marks as taken on a new document (the page reloaded) is reported not comparable, with no reclaim.',
       ],
       [
         'memlab_growth_signals',

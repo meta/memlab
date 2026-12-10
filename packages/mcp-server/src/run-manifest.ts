@@ -138,6 +138,12 @@ export interface RunManifest {
    */
   settleRungPath: string | null;
   /**
+   * The settle rung was captured on a new document (the page reloaded after
+   * the last driven rung): both `performance.timeOrigin` values. Its heap is
+   * not the ladder's, so no reclaim can be read from it. Null otherwise.
+   */
+  settleNewDocument: SettleNewDocument | null;
+  /**
    * Every settle rung of the run with the driven rung it followed: the run's
    * own (`settle_rung`) and, in an A/B round, each arm's (`ab.<arm>.settle_rung`,
    * or `rung_98_settle_off` on disk). A split run settles each isolate on its
@@ -486,6 +492,30 @@ function collectSettleRungs(
  * different heaps and reported "11 HELD / 3 DRAINED" for an A/B's OFF arm whose
  * own isolate was never settled.
  */
+export interface SettleNewDocument {
+  time_origin_last_rung: number;
+  time_origin_settle: number;
+}
+
+/** run.json `settle_rung.new_document`, when the runner set it. */
+export function settleNewDocumentOf(
+  settleRung: unknown,
+): SettleNewDocument | null {
+  const nd = (settleRung as {new_document?: unknown} | null | undefined)
+    ?.new_document as Record<string, unknown> | null | undefined;
+  if (nd == null || typeof nd !== 'object') return null;
+  const a = nd.time_origin_last_rung;
+  const b = nd.time_origin_settle;
+  return typeof a === 'number' && typeof b === 'number'
+    ? {time_origin_last_rung: a, time_origin_settle: b}
+    : null;
+}
+
+/** What every report says in place of a reclaim figure. */
+export function settleNewDocumentNote(nd: SettleNewDocument): string {
+  return `settle rung is a new document (the page reloaded after the last driven rung: time origin ${new Date(nd.time_origin_last_rung).toISOString()} → ${new Date(nd.time_origin_settle).toISOString()}); reclaim not measured`;
+}
+
 export function settleRungForSegment(
   manifest: RunManifest,
   segment: LadderSegment | null,
@@ -676,6 +706,7 @@ export function loadRunManifest(runDir: string): RunManifest {
       (raw.config as Record<string, unknown> | undefined)?.combos,
     ),
     settleRungPath,
+    settleNewDocument: settleNewDocumentOf(settleRaw),
     settleRungs,
     runaway: parseRunaway(raw.samples),
     familiesFile:

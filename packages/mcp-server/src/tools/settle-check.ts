@@ -31,8 +31,10 @@ import {normalizeClassName, splitClassKey} from './sequence-analysis.js';
 import {
   ladderSegments,
   loadRunManifest,
+  settleNewDocumentNote,
   settleRungForSegment,
   type SettleIdle,
+  type SettleNewDocument,
 } from '../run-manifest.js';
 import {readArms} from './ab-compare.js';
 
@@ -827,6 +829,23 @@ export function registerSettleCheck(server: McpServer): void {
               : '';
 
         if (run_dir != null) {
+          let newDocument: SettleNewDocument | null = null;
+          try {
+            newDocument = loadRunManifest(run_dir).settleNewDocument;
+          } catch {
+            // An unreadable run.json fails below with its own message.
+          }
+          if (newDocument != null) {
+            return toolResult(
+              [
+                '## Settle check: not comparable',
+                '',
+                `run_dir ${run_dir}`,
+                '',
+                `**The ${settleNewDocumentNote(newDocument)}.** The settle rung's heap is another document's, so comparing it with the busy rung reads the reload as reclaim. No class is called held or drained; re-run the round so its settle rung is taken on the page the ladder drove.`,
+              ].join('\n'),
+            );
+          }
           const plan = segmentSettlePlan(run_dir);
           if (plan != null) {
             const out: string[] = [
