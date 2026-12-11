@@ -36,7 +36,7 @@ in a session. Try them in the order listed.
 | `memlab_quick_diagnosis` | One call for summary + biggest objects + class histogram + duplicated strings + string families (≥1 MB). `detail: "rows"` prints one verdict row per finding, without the prose. |
 | `memlab_snapshot_summary` | Node/edge counts, totals and the standard statistics split (V8 heap: code, strings, JS arrays, system; native: typed arrays), including native memory with no node (`extra_native_bytes`). |
 | `memlab_class_histogram` | Counts and sizes per class; `name_pattern` answers "is class X present?" in one row. |
-| `memlab_largest_objects` | The single biggest retainers, ranked. |
+| `memlab_largest_objects` | The single biggest retainers, ranked. A row inside another row's subtree reads `inside #k (NN%)`: count it once. |
 | `memlab_shape_histogram` | Groups plain objects by their property set — finds record types the class name hides behind `Object`. |
 | `memlab_identify` | Name a minified structure from its property shape — listener record, LRU node, React update record, undo entry. |
 | `memlab_object_cost_breakdown` | Where one class’s bytes actually go (self vs properties vs elements). |

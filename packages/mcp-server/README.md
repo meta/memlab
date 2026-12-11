@@ -352,6 +352,8 @@ When the samples also carry object counts read over the DevTools protocol withou
 
 The main list and lookup tools (`memlab_query_objects`, `memlab_class_histogram`, `memlab_largest_objects`, `memlab_find_nodes_by_class`, `memlab_search_nodes`, `memlab_get_references`, `memlab_get_referrers`, `memlab_get_node`, `memlab_retainer_trace`, `memlab_diff_snapshots`, `memlab_shape_histogram`, `memlab_duplicated_strings`, `memlab_snapshot_summary`, `memlab_native_contexts`, `memlab_retained_by`, `memlab_dead_context_variables`) also return `structuredContent`: the same rows as JSON, with node ids scoped by a `snapshot` handle, raw byte counts, the filters that applied and a `pagination` object. A client can chain results without parsing the tables.
 
+Retained sizes nest: an object's retained size includes everything it dominates. `memlab_largest_objects` marks a row that sits inside an earlier row's dominator subtree as `inside #k (NN%)`, where NN is its share of row k's retained size, and its `structuredContent` row carries `contained_in: {rank, id, pct}` (null for a top-level row). Count such a row once, as part of row k. `dedupe_nested: true` drops the nested rows and lists them in a footer, each with the top-level row that holds it, so the rows left are separate parts of the heap.
+
 ### What is this heap actually made of?
 
 | Tool | Use it when |
@@ -379,7 +381,7 @@ The main list and lookup tools (`memlab_query_objects`, `memlab_class_histogram`
 | `memlab_quick_diagnosis` | One call for summary + biggest objects + class histogram + duplicated strings + string families (≥1 MB). `detail: "rows"` prints one verdict row per finding, without the prose. |
 | `memlab_snapshot_summary` | Node/edge counts, totals and the standard statistics split (V8 heap: code, strings, JS arrays, system; native: typed arrays), including native memory with no node (`extra_native_bytes`). |
 | `memlab_class_histogram` | Counts and sizes per class; `name_pattern` answers "is class X present?" in one row. |
-| `memlab_largest_objects` | The single biggest retainers, ranked. |
+| `memlab_largest_objects` | The single biggest retainers, ranked. A row inside another row's subtree reads `inside #k (NN%)`: count it once. |
 | `memlab_shape_histogram` | Groups plain objects by their property set — finds record types the class name hides behind `Object`. |
 | `memlab_identify` | Name a minified structure from its property shape — listener record, LRU node, React update record, undo entry. |
 | `memlab_object_cost_breakdown` | Where one class’s bytes actually go (self vs properties vs elements). |

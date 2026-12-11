@@ -147,7 +147,10 @@ const GROUPS: Group[] = [
         'memlab_class_histogram',
         'Counts and sizes per class; `name_pattern` answers "is class X present?" in one row.',
       ],
-      ['memlab_largest_objects', 'The single biggest retainers, ranked.'],
+      [
+        'memlab_largest_objects',
+        "The single biggest retainers, ranked. A row inside another row's subtree reads `inside #k (NN%)`: count it once.",
+      ],
       [
         'memlab_shape_histogram',
         'Groups plain objects by their property set — finds record types the class name hides behind `Object`.',

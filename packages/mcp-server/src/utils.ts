@@ -754,6 +754,63 @@ export class SubtreeCollapser {
   }
 }
 
+/** A list row that sits inside another row's dominator subtree. */
+export interface RowContainment {
+  /** 1-based position of the containing row in the list. */
+  rank: number;
+  /** Containing row's node id. */
+  id: number;
+  /** This row's retained size as a whole percentage of the container's. */
+  pct: number;
+}
+
+/**
+ * For each row of a retained-size list, the row whose dominator subtree holds
+ * it, or null. A nested row's retained size is already part of its
+ * container's, so the two must not be added up. `nearest` is the innermost
+ * containing row, `outermost` the containing row that is itself not nested.
+ *
+ * Each row walks its own dominator chain and stops once an ancestor is larger
+ * than every row (no row can be above that), so the cost is bounded by the
+ * chain lengths, not by the number of row pairs.
+ */
+export function nestedRowContainment(
+  nodes: readonly IHeapNode[],
+  maxWalk = 100_000,
+): Array<{nearest: RowContainment; outermost: RowContainment} | null> {
+  const rankOf = new Map<number, number>();
+  let largest = 0;
+  nodes.forEach((n, i) => {
+    if (!rankOf.has(n.id)) rankOf.set(n.id, i);
+    largest = Math.max(largest, n.retainedSize);
+  });
+  const at = (n: IHeapNode, i: number, container: IHeapNode) => ({
+    rank: i + 1,
+    id: container.id,
+    pct:
+      container.retainedSize > 0
+        ? Math.floor((n.retainedSize / container.retainedSize) * 100)
+        : 0,
+  });
+  return nodes.map(n => {
+    let nearest: RowContainment | null = null;
+    let outermost: RowContainment | null = null;
+    let cur = n.dominatorNode ?? null;
+    for (let steps = 0; cur != null && steps < maxWalk; steps++) {
+      if (cur.id === n.id || cur.retainedSize > largest) break;
+      const i = rankOf.get(cur.id);
+      if (i != null) {
+        outermost = at(n, i, cur);
+        nearest ??= outermost;
+      }
+      const up: IHeapNode | null = cur.dominatorNode ?? null;
+      if (up == null || up.id === cur.id) break;
+      cur = up;
+    }
+    return nearest != null && outermost != null ? {nearest, outermost} : null;
+  });
+}
+
 export type OutputMode = 'full' | 'count' | 'ids';
 
 export interface QueryNodesResult {

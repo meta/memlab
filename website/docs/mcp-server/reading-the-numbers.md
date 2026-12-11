@@ -21,6 +21,13 @@ them.
 By default, memlab's lists leave out engine-internal node types (arrays,
 code, native and synthetic nodes). Ask for them by `node_type`.
 
+Retained sizes nest: an object's retained size includes everything it
+dominates. `memlab_largest_objects` marks a row that sits inside an earlier
+row's dominator subtree as `inside #k (NN%)` (NN is its share of row k), and
+its structured row carries `contained_in: {rank, id, pct}`. Count such a row
+once, as part of row k. `dedupe_nested: true` drops the nested rows and lists
+them in a footer, so the rows left are separate parts of the heap.
+
 ## How Growth Is Classified
 
 Every ladder table (`memlab_eval_across` with `compare: "growth"`,

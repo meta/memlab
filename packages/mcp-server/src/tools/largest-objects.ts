@@ -27,13 +27,14 @@ import {
   errorResult,
   getContentPreview,
   heldByLabel,
+  nestedRowContainment,
 } from '../utils.js';
 import {noteRecord, recordLabel} from '../session-record.js';
 
 export function registerLargestObjects(server: McpServer): void {
   server.tool(
     'memlab_largest_objects',
-    'Find the top N objects by retained size in the loaded heap snapshot. Filters out internal/meta objects. Use node_type to filter to a specific type (e.g., "object", "closure") or exclude_types to remove noisy types (e.g., "string"). Shows what holds each node (`Held by`: the edge from its dominator, e.g. `Object.modulesTimeMap`) and a content preview. By default it collapses multiple views of the SAME dominator subtree (e.g. Client → Request → … → Map all at one retained size on a single in-flight request) into one representative row so the list is not dominated by ~20 duplicate rows; pass collapse_subtrees:false to see every node.',
+    'Find the top N objects by retained size in the loaded heap snapshot. Filters out internal/meta objects. Use node_type to filter to a specific type (e.g., "object", "closure") or exclude_types to remove noisy types (e.g., "string"). Shows what holds each node (`Held by`: the edge from its dominator, e.g. `Object.modulesTimeMap`) and a content preview. By default it collapses multiple views of the SAME dominator subtree (e.g. Client → Request → … → Map all at one retained size on a single in-flight request) into one representative row so the list is not dominated by ~20 duplicate rows; pass collapse_subtrees:false to see every node. A row that sits inside an earlier row\'s dominator subtree is marked `inside #k (NN%)` (`contained_in: {rank, id, pct}` in the structured result): its bytes are already part of row k, so do not add the two up; `dedupe_nested: true` drops such rows and lists them in a footer.',
     {
       limit: z
         .number()
@@ -60,8 +61,22 @@ export function registerLargestObjects(server: McpServer): void {
         .describe(
           'Collapse nodes that are different views of the same dominator subtree (same retained size + one dominates the other) into a single representative row, annotated with how many views were folded in (default true). Set false to see every node, including all internal nodes of one big subtree.',
         ),
+      dedupe_nested: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe(
+          "Drop rows that sit inside an earlier row's dominator subtree (the ones marked `inside #k (NN%)`) and list them in a footer instead, so every row left is a separate share of the heap (default false).",
+        ),
     },
-    async ({limit, offset, node_type, exclude_types, collapse_subtrees}) => {
+    async ({
+      limit,
+      offset,
+      node_type,
+      exclude_types,
+      collapse_subtrees,
+      dedupe_nested,
+    }) => {
       try {
         const snapshot = getSnapshot();
 
@@ -157,7 +172,23 @@ export function registerLargestObjects(server: McpServer): void {
           all = collapser.rows.slice(0, want + 1);
         }
         const groups = all.slice(start, want);
-        for (const {node} of groups) {
+        // Containment is read over every row up to this page, so a row can
+        // point at one on an earlier page.
+        const containment = nestedRowContainment(
+          all.slice(0, want).map(g => g.node),
+        ).slice(start, want);
+        const page = groups.map((g, i) => ({
+          ...g,
+          rank: start + i + 1,
+          inside: containment[i],
+        }));
+        const shown = dedupe_nested ? page.filter(g => g.inside == null) : page;
+        const dropped = dedupe_nested
+          ? page.flatMap(g =>
+              g.inside != null ? [{...g, inside: g.inside}] : [],
+            )
+          : [];
+        for (const {node} of shown) {
           recordLead(snapshot, {
             node,
             kind: 'large',
@@ -183,10 +214,14 @@ export function registerLargestObjects(server: McpServer): void {
           'Preview',
         ];
         const rightCols = new Set([3, 4]);
-        const rows = groups.map(({node: n, mergedCount}) => {
+        const rows = shown.map(({node: n, mergedCount, inside}) => {
           const mergeNote =
             mergedCount > 0
               ? `(+${mergedCount} more view${mergedCount > 1 ? 's' : ''} of this subtree) `
+              : '';
+          const insideNote =
+            inside != null
+              ? `inside #${inside.nearest.rank} (${inside.nearest.pct}%) · `
               : '';
           return [
             `@${n.id}`,
@@ -200,7 +235,7 @@ export function registerLargestObjects(server: McpServer): void {
             formatBytes(n.self_size),
             formatBytes(n.retainedSize),
             heldByLabel(n),
-            mergeNote + getContentPreview(n, 60, 4),
+            insideNote + mergeNote + getContentPreview(n, 60, 4),
           ];
         });
 
@@ -209,7 +244,22 @@ export function registerLargestObjects(server: McpServer): void {
         if (exclude_types) filterParts.push(`excluding ${exclude_types}`);
         const filterNote =
           filterParts.length > 0 ? ` (${filterParts.join(', ')})` : '';
-        const collapsed = groups.reduce((s, g) => s + g.mergedCount, 0);
+        const collapsed = shown.reduce((s, g) => s + g.mergedCount, 0);
+        const nestedShown = shown.filter(g => g.inside != null).length;
+        const nestedNote =
+          nestedShown > 0
+            ? `\n_${nestedShown} row(s) marked \`inside #k (NN%)\` sit in row k's dominator subtree and are NN% of its retained size: count them once, as part of row k. \`dedupe_nested: true\` lists them in a footer instead._`
+            : '';
+        const droppedNote =
+          dropped.length > 0
+            ? `\n\n_Dropped ${dropped.length} nested row(s) (\`dedupe_nested\`), each already counted in the row named:_ ` +
+              dropped
+                .map(
+                  g =>
+                    `\`@${g.node.id}\` ${truncateNodeName(g.node.name, g.node.type, g.node.self_size, 40)} ${formatBytes(g.node.retainedSize)} inside #${g.inside.outermost.rank} \`@${g.inside.outermost.id}\` (${g.inside.outermost.pct}%)`,
+                )
+                .join('; ')
+            : '';
         const collapseNote =
           (collapse_subtrees && collapsed > 0
             ? `\n_Collapsed ${collapsed} same-subtree view(s) into their representative rows; pass collapse_subtrees:false to see every node._`
@@ -220,27 +270,27 @@ export function registerLargestObjects(server: McpServer): void {
           (pastDepth
             ? `\n_Collapse mode pages to offset ${MAX_COLLAPSE_OFFSET}; pass \`collapse_subtrees: false\` to continue past it._`
             : '');
-        if (rows.length === 0 && start > 0 && stoppedAtCap) {
+        if (groups.length === 0 && start > 0 && stoppedAtCap) {
           return errorResult(
             new Error(
               `\`offset\` ${start} is past the ${formatNumber(all.length)} group(s) collapse mode made from the largest ${formatNumber(read)} objects${filterNote}. Pass \`collapse_subtrees: false\` to page further.`,
             ),
           );
         }
-        if (rows.length === 0 && start > 0) {
+        if (groups.length === 0 && start > 0) {
           return errorResult(
             new Error(
               `\`offset\` ${start} is past the last object${filterNote}; use a smaller offset.`,
             ),
           );
         }
-        const footer = openPageFooter(start, rows.length, hasMore);
+        const footer = openPageFooter(start, groups.length, hasMore);
         noteRecord('memlab_largest_objects', 'optimization', {
           source: 'largest_objects',
           // Retained sizes overlap (a holder's includes what it dominates),
           // so they have no meaningful sum.
           total_bytes: null,
-          items: groups.map(g => ({
+          items: shown.map(g => ({
             label: recordLabel(g.node.name, g.node.type),
             type: g.node.type,
             count: null,
@@ -249,18 +299,29 @@ export function registerLargestObjects(server: McpServer): void {
           })),
         });
         return structuredResult(
-          `Top ${rows.length} objects by retained size${filterNote}\n\n${markdownTable(headers, rows, rightCols)}${collapseNote}` +
+          `Top ${rows.length} objects by retained size${filterNote}\n\n${markdownTable(headers, rows, rightCols)}${nestedNote}${collapseNote}${droppedNote}` +
             (footer ? `\n\n${footer}` : ''),
           {
-            objects: groups.map(g => ({
+            objects: shown.map(g => ({
+              rank: g.rank,
               ...nodeRef(g.node),
               held_by: heldByLabel(g.node, 200),
               merged_views: g.mergedCount,
+              contained_in: g.inside?.nearest ?? null,
             })),
+            ...(dedupe_nested
+              ? {
+                  nested_dropped: dropped.map(g => ({
+                    rank: g.rank,
+                    ...nodeRef(g.node),
+                    contained_in: g.inside.outermost,
+                  })),
+                }
+              : {}),
             pagination: {
               offset: start,
               page_size: limit,
-              next_offset: hasMore ? start + rows.length : null,
+              next_offset: hasMore ? start + groups.length : null,
             },
           },
         );
