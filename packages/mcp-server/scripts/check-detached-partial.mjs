@@ -1,0 +1,217 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+/**
+ * A `memlab_detached_dom` census that runs out of budget keeps its work
+ * (tools/detached-dom.ts): the groups or nodes found so far, the fraction of
+ * the heap scanned, and a PARTIAL label saying it is a lower bound. An
+ * explicit `timeout_ms` is the budget of the whole call, so the ladder and
+ * `baseline` paths no longer re-arm a fresh budget per rung.
+ *
+ *   npm run build-pkg && node scripts/check-detached-partial.mjs
+ *
+ * Runs against the BUILT dist/, on hand-written browser heap snapshots.
+ */
+import './test-isolation.mjs';
+import assert from 'assert/strict';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import {after, test} from 'node:test';
+import {fileURLToPath, pathToFileURL} from 'url';
+import {writeDetachedSnapshot} from './fixtures/detached-snapshots.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const dist = path.join(here, '..', 'dist');
+if (!fs.existsSync(path.join(dist, 'tools', 'detached-dom.js'))) {
+  console.error(
+    'check-detached-partial: dist/tools/detached-dom.js is missing; build first.',
+  );
+  process.exit(1);
+}
+const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
+const {registerDetachedDom, budgetBanner} = await load('tools/detached-dom.js');
+const {withSnapshotAt} = await load('snapshot-borrow.js');
+const {beginAnalysisBudget, endAnalysisBudget, activeTimeoutMs_} =
+  await load('analysis-budget.js');
+const {z} = await import('zod');
+const core = (await import('@memlab/core')).default;
+core.config.errorHandling = core.ErrorHandling.Throw;
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'detached-partial-'));
+after(() => fs.rmSync(dir, {recursive: true, force: true}));
+
+// The first island sits before 60,000 filler objects and the second after
+// them, so a scan that stops at its first budget check (16,384 nodes) has
+// seen one and not the other.
+const big = writeDetachedSnapshot(path.join(dir, 'big.heapsnapshot'), {
+  islands: [
+    {nodes: 40, holder: 'EarlyPanelFixture'},
+    {nodes: 80, holder: 'LatePanelFixture', fillerBefore: 60000},
+  ],
+  fillerAfter: 1000,
+});
+const rungs = [5, 10, 15].map((n, i) =>
+  writeDetachedSnapshot(path.join(dir, `rung_0${i}.heapsnapshot`), {
+    islands: [{nodes: n, holder: 'EarlyPanelFixture'}],
+  }),
+);
+
+let shape;
+let handler;
+registerDetachedDom({
+  tool: (...a) => {
+    shape = a[2];
+    handler = a.at(-1);
+  },
+});
+
+async function call(args, {file = big, budgetMs = 0} = {}) {
+  const run = async () => {
+    // What the guardrail does before every call.
+    beginAnalysisBudget(budgetMs);
+    try {
+      const r = await handler(z.object(shape).parse(args), {});
+      return {
+        text: r.content.map(c => c.text).join('\n'),
+        isError: r.isError === true,
+        timeoutAfter: activeTimeoutMs_(),
+      };
+    } finally {
+      endAnalysisBudget();
+    }
+  };
+  return file != null ? withSnapshotAt(file, run) : run();
+}
+
+/**
+ * Run `fn` on a clock that jumps 5 ms at every read, so each budget check
+ * trips at its first sample, after exactly 16,384 nodes.
+ */
+async function onFastClock(fn) {
+  const realNow = Date.now;
+  let skew = 0;
+  Date.now = () => realNow() + (skew += 5);
+  try {
+    return await fn();
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+test('a full census is not labelled partial', async () => {
+  const {text, isError} = await call({group_by: 'dominator'});
+  assert.equal(isError, false, text);
+  assert.doesNotMatch(text, /PARTIAL/);
+  assert.match(text, /^\*\*Actionable/m);
+  assert.match(text, /EarlyPanelFixture/);
+  assert.match(text, /LatePanelFixture/);
+});
+
+test('a grouped census that runs out returns the groups found so far, labelled PARTIAL', async () => {
+  const {text, isError} = await onFastClock(() =>
+    call(
+      {group_by: 'dominator', classify_dev_only: false, timeout_ms: 8},
+      {budgetMs: 8},
+    ),
+  );
+  assert.equal(isError, false, text);
+  assert.doesNotMatch(text, /No complete result/);
+  assert.match(
+    text,
+    /\*\*PARTIAL — a lower bound, not the total\.\*\* The census ran out of its \d+ ms budget after scanning 16,38\d of 61,\d{3} nodes \(26\.\d%\)/,
+  );
+  assert.match(text, /EarlyPanelFixture/, 'the island scanned is reported');
+  assert.doesNotMatch(text, /LatePanelFixture/, 'the one past the stop is not');
+  assert.match(text, /40 total nodes/);
+  // A digest lifts the headline without the banner, so it says so itself.
+  assert.match(text, /^\*\*PARTIAL, at least — Actionable/m);
+});
+
+test('a flat census that runs out lists the nodes found so far', async () => {
+  const {text, isError} = await onFastClock(() =>
+    call({classify_dev_only: false, timeout_ms: 8, limit: 5}, {budgetMs: 8}),
+  );
+  assert.equal(isError, false, text);
+  assert.match(text, /PARTIAL — a lower bound, not the total/);
+  assert.match(
+    text,
+    /\*\*Detached DOM nodes\*\* \(5 of 40 found, largest retained first\)/,
+  );
+  const ids = await onFastClock(() =>
+    call(
+      {classify_dev_only: false, timeout_ms: 8, output_mode: 'ids'},
+      {budgetMs: 8},
+    ),
+  );
+  assert.match(ids.text, /Detached DOM node IDs \(20 of 40 found/);
+});
+
+test('a dev-only pass that runs out is skipped and said so, and the census still runs', async () => {
+  const {text, isError} = await onFastClock(() =>
+    call({group_by: 'element', timeout_ms: 8}, {budgetMs: 8}),
+  );
+  assert.equal(isError, false, text);
+  assert.match(text, /\*\*Skipped to stay within the budget:\*\*/);
+});
+
+test('an explicit timeout_ms governs the ladder: no fresh budget per rung', async () => {
+  const explicit = await call(
+    {paths: rungs, timeout_ms: 123456},
+    {file: null, budgetMs: 123456},
+  );
+  assert.equal(explicit.isError, false, explicit.text);
+  assert.match(explicit.text, /Detached DOM across the ladder/);
+  assert.equal(explicit.timeoutAfter, 123456);
+  // Without one, each rung still gets a budget sized to its file.
+  const scaled = await call({paths: rungs}, {file: null, budgetMs: 90000});
+  assert.equal(scaled.timeoutAfter, 60000);
+});
+
+test('an explicit timeout_ms governs the baseline read too', async () => {
+  const r = await call(
+    {group_by: 'dominator', baseline: rungs[0], timeout_ms: 123456},
+    {budgetMs: 123456},
+  );
+  assert.equal(r.isError, false, r.text);
+  assert.match(r.text, /detached node\(s\) at the baseline/);
+  // Still the call's own deadline, not the 60 s a baseline rung of this size
+  // is given without `timeout_ms`.
+  assert.ok(
+    r.timeoutAfter > 100000 && r.timeoutAfter <= 123456,
+    String(r.timeoutAfter),
+  );
+});
+
+test('the banner says partial, how much was scanned, and what was skipped', () => {
+  assert.deepEqual(
+    budgetBanner({
+      partial: false,
+      scanned: 10,
+      totalNodes: 10,
+      budgetMs: 90000,
+      skipped: [],
+    }),
+    [],
+  );
+  const lines = budgetBanner({
+    partial: true,
+    scanned: 250,
+    totalNodes: 1000,
+    budgetMs: 90000,
+    skipped: ['x'],
+  });
+  assert.match(lines[0], /PARTIAL — a lower bound, not the total/);
+  assert.match(
+    lines[0],
+    /90s budget after scanning 250 of 1,000 nodes \(25\.0%\)/,
+  );
+  assert.match(lines[1], /Skipped to stay within the budget:\*\* x\./);
+});

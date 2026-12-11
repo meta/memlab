@@ -201,6 +201,12 @@ leave it out:
   every reference from the app into them (`memlab_island_doors`), because a
   fix that closes only the shortest path frees nothing while another holder
   remains. `island_doors: false` skips that step.
+- **A partial census is a lower bound.** When `memlab_detached_dom` runs out
+  of time part-way through the heap, it still prints the groups and nodes it
+  found, under a PARTIAL line that gives the share of the heap scanned. Every
+  count and byte figure in that reply covers only the scanned part, so quote
+  it as "at least", never as the total. Steps it skipped to stay within the
+  time limit, such as the dev-only check, are listed on their own line.
 
 ### Other Groupings
 

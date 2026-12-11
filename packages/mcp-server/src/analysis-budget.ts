@@ -161,6 +161,49 @@ export function scaleBudgetToHeap(nodeCount: number): void {
   a.budget = makeScanBudget(want, a.start);
 }
 
+/**
+ * The active call's deadline, split across the phases of one tool.
+ *
+ * Re-arming a fresh budget per phase lets one call run several budgets long,
+ * past an explicit `timeout_ms`; one deadline shared by every phase does not.
+ * `reserveMs` holds time back so a tool whose scan runs out can still report
+ * what it found before the deadline.
+ */
+export interface PhaseBudget {
+  /** The call's budget in ms; 0 = no limit (every `arm` is then a no-op). */
+  readonly totalMs: number;
+  /** Ms left before the call's deadline (Infinity with no limit). */
+  remainingMs(): number;
+  /** Arm the active budget with `share` of what is left after `reserveMs`. */
+  arm(share?: number, reserveMs?: number): void;
+}
+
+export function phaseBudget(): PhaseBudget {
+  const a = active();
+  const totalMs = a.budget != null ? a.timeoutMs : 0;
+  const deadline = totalMs > 0 ? a.start + totalMs : null;
+  return {
+    totalMs,
+    remainingMs: () =>
+      deadline == null ? Infinity : Math.max(0, deadline - Date.now()),
+    arm(share = 1, reserveMs = 0) {
+      if (deadline == null) return;
+      const left = deadline - Date.now() - reserveMs;
+      beginAnalysisBudget(Math.max(1, Math.floor(left * share)));
+    },
+  };
+}
+
+/**
+ * Time a phased scan holds back to report a partial result: a tenth of the
+ * budget, 1-20 s, and never more than half of it.
+ */
+export function partialReserveMs(totalMs: number): number {
+  return totalMs > 0
+    ? Math.min(20_000, totalMs / 2, Math.max(1_000, totalMs * 0.1))
+    : 0;
+}
+
 /** Disarm the global budget at the end of a tool call. */
 export function endAnalysisBudget(): void {
   const a = active();

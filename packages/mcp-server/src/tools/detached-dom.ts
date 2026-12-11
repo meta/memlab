@@ -65,7 +65,13 @@ import {
 } from '../dev-edges.js';
 import {getRegisteredTool} from '../tool-registry.js';
 import {fixPatternPointer, pathFixPattern} from '../fix-knowledge.js';
-import {sourceOfNode} from './module-attribution.js';
+import {cachedModuleScopes, sourceOfNode} from './module-attribution.js';
+import {
+  beginAnalysisBudget,
+  partialReserveMs,
+  phaseBudget,
+  ScanTimeoutError,
+} from '../analysis-budget.js';
 const {NumericSet} = memlabCore;
 
 /**
@@ -161,14 +167,32 @@ function makeGroupLabeler(
   };
 }
 
+/**
+ * Re-arm the scan budget for one more snapshot file, unless the caller passed
+ * `timeout_ms`: that is the budget of the whole call, and a fresh budget per
+ * rung would let a ladder run several of them long.
+ */
+function armRungBudget(largestMB: number, explicitTimeout: boolean): void {
+  if (!explicitTimeout) armScanBudgetFor(scaledTimeoutMs(largestMB));
+}
+
+/** Why a rung could not be read, naming the call's budget when it ran out. */
+function rungFailure(err: unknown, explicitTimeout: boolean): string {
+  if (err instanceof ScanTimeoutError) {
+    return `ran out of ${explicitTimeout ? "the call's `timeout_ms`" : 'its'} ${Math.round(err.timeoutMs / 1000)}s budget`;
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
 /** Detached nodes per group label in the snapshot at `filePath`. */
 async function detachedGroupCountsAt(
   filePath: string,
   groupBy: GroupBy,
   onlyPinned: boolean,
+  explicitTimeout: boolean,
 ): Promise<Map<string, number>> {
   const {rungs, largestMB} = resolveRungs([filePath]);
-  armScanBudgetFor(scaledTimeoutMs(largestMB));
+  armRungBudget(largestMB, explicitTimeout);
   return withSnapshotAt(rungs[0].localPath, snap => {
     const resolveOwner = makeDominatorResolver();
     const labelOf = makeGroupLabeler(groupBy);
@@ -190,6 +214,7 @@ async function detachedLadder(args: {
   segment?: number | 'all';
   limit: number;
   includeSettle?: boolean;
+  explicitTimeout: boolean;
 }): Promise<ReturnType<typeof toolResult>> {
   const inputs = resolveLadderInputs({
     run_dir: args.run_dir,
@@ -236,7 +261,7 @@ async function detachedLadder(args: {
       return {total, elements, byClass};
     });
   for (const [index, rung] of rungs.entries()) {
-    armScanBudgetFor(scaledTimeoutMs(largestMB));
+    armRungBudget(largestMB, args.explicitTimeout);
     try {
       const counts = await countAt(rung.localPath);
       totals.push(counts.total);
@@ -244,7 +269,7 @@ async function detachedLadder(args: {
     } catch (err) {
       totals.push(null);
       failures.push(
-        `${rung.label.replace(/^.*\//, '')}: ${err instanceof Error ? err.message : String(err)}`,
+        `${rung.label.replace(/^.*\//, '')}: ${rungFailure(err, args.explicitTimeout)}`,
       );
     }
   }
@@ -286,11 +311,11 @@ async function detachedLadder(args: {
           if (resolved.length === 0) {
             throw new Error('it did not resolve');
           }
-          armScanBudgetFor(scaledTimeoutMs(settleMB));
+          armRungBudget(settleMB, args.explicitTimeout);
           settle = await countAt(resolved[0].localPath);
           settleLabel = resolved[0].label.replace(/^.*\//, '');
         } catch (err) {
-          settleNote = `the settle rung could not be read (${err instanceof Error ? err.message : String(err)}), so no row is adjudicated.`;
+          settleNote = `the settle rung could not be read (${rungFailure(err, args.explicitTimeout)}), so no row is adjudicated.`;
         }
       }
     }
@@ -668,6 +693,7 @@ function emptySplit(): ReachabilitySplit {
 function formatReachabilitySplit(
   split: ReachabilitySplit,
   snapshot: IHeapSnapshot,
+  opts: {partial?: boolean} = {},
 ): string[] {
   // The headline is what a production build would still hold: a pinned node
   // reached only through a dev root (React `_debugStack`, Fast Refresh) or
@@ -686,10 +712,12 @@ function formatReachabilitySplit(
     formatBytes(
       boundedDominatorRetainedSize(new NumericSet(ids), snapshot).retained,
     );
+  // On the headline itself: a digest lifts this line without the banner.
+  const lowerBound = opts.partial === true ? 'PARTIAL, at least — ' : '';
   return [
     excluded.size > 0
-      ? `**Actionable (pinned, production): ${formatNumber(productionIds.length)} nodes, ${formatBytes(deduped.retained)} reclaimable**${bound} (dominator-deduped), of ${formatNumber(split.pinnedCount)} pinned`
-      : `**Actionable (pinned: retainer path to a GC root): ${formatNumber(productionIds.length)} nodes, ${formatBytes(deduped.retained)} reclaimable**${bound} (dominator-deduped)`,
+      ? `**${lowerBound}Actionable (pinned, production): ${formatNumber(productionIds.length)} nodes, ${formatBytes(deduped.retained)} reclaimable**${bound} (dominator-deduped), of ${formatNumber(split.pinnedCount)} pinned`
+      : `**${lowerBound}Actionable (pinned: retainer path to a GC root): ${formatNumber(productionIds.length)} nodes, ${formatBytes(deduped.retained)} reclaimable**${bound} (dominator-deduped)`,
     ...(devOnly.size > 0
       ? [
           `- also pinned, but only through dev roots (React \`_debugStack\`, Fast Refresh, DevTools; absent in production): ${formatNumber(devOnly.size)} nodes, ${dedupe([...devOnly])}`,
@@ -964,6 +992,71 @@ export function devOnlyEvidence(
       ];
 }
 
+/**
+ * The lines that say a census is not the whole answer: it ran out of budget
+ * part-way (PARTIAL, a lower bound), or skipped a phase to stay within it.
+ */
+export function budgetBanner(args: {
+  partial: boolean;
+  scanned: number;
+  totalNodes: number;
+  budgetMs: number;
+  skipped: string[];
+}): string[] {
+  const out: string[] = [];
+  if (args.partial) {
+    const pct =
+      args.totalNodes > 0
+        ? ((args.scanned / args.totalNodes) * 100).toFixed(1)
+        : '0';
+    out.push(
+      `> ⚠️ **PARTIAL — a lower bound, not the total.** The census ran out of its ${args.budgetMs >= 1000 ? `${Math.round(args.budgetMs / 1000)}s` : `${args.budgetMs} ms`} budget after scanning ${formatNumber(args.scanned)} of ${formatNumber(args.totalNodes)} nodes (${pct}%), so every count, group and byte figure below covers only that part of the heap. Pass a larger \`timeout_ms\` (0 = no limit) for the full census.`,
+    );
+  }
+  if (args.skipped.length > 0) {
+    out.push(
+      `> ⚠️ **Skipped to stay within the budget:** ${args.skipped.join('; ')}.`,
+    );
+  }
+  return out.length > 0 ? [...out, ''] : out;
+}
+
+/** Detached nodes a census saw, largest retained first, in an output mode. */
+function listFoundNodes(
+  snapshot: IHeapSnapshot,
+  seen: Array<[number, number]>,
+  opts: {outputMode: OutputMode; offset: number; limit: number},
+): string {
+  if (opts.outputMode === 'count') {
+    return `Detached DOM nodes found: ${formatNumber(seen.length)}`;
+  }
+  const page = [...seen]
+    .sort((a, b) => b[1] - a[1] || a[0] - b[0])
+    .slice(opts.offset, opts.offset + opts.limit);
+  const range = `${formatNumber(page.length)} of ${formatNumber(seen.length)} found, largest retained first`;
+  if (opts.outputMode === 'ids') {
+    return `Detached DOM node IDs (${range}): ${page.map(([id]) => id).join(', ')}`;
+  }
+  const rows = page.flatMap(([id]) => {
+    const n = snapshot.getNodeById(id);
+    return n == null
+      ? []
+      : [
+          [
+            `@${n.id}`,
+            truncateNodeName(n.name, n.type, n.self_size, 60),
+            formatBytes(n.self_size),
+            formatBytes(n.retainedSize),
+          ],
+        ];
+  });
+  return [
+    `**Detached DOM nodes** (${range}):`,
+    '',
+    markdownTable(['ID', 'Name', 'Self', 'Retained'], rows, new Set([2, 3])),
+  ].join('\n');
+}
+
 export function registerDetachedDom(server: McpServer): void {
   server.tool(
     'memlab_detached_dom',
@@ -971,7 +1064,7 @@ export function registerDetachedDom(server: McpServer): void {
       'Prefer group_by: "dominator" when you intend to act on the result: it groups by the nearest non-detached DOMINATOR, so releasing the owner provably frees the whole group; owners of one class (a scope by its closures) and module share a row, marked ×N. The other groupings key on a shortest retainer path, which need not dominate the nodes — they report an "Owners" column (distinct accountable dominators) so a group split across many owners is not mistaken for a single fix. ' +
       'Reports a pinned-vs-GC-eligible split: detached nodes with a retainer path to a GC root are actual leaks, while nodes with no retainer path found are typically GC-eligible (transient / weak-only) and should be excluded from leak totals — set only_with_retainer_path to list/aggregate just the pinned ones. ' +
       "Pass `run_dir` (or `paths`) for a LADDER: the detached population per rung with a per-cycle rate and the per-element breakdown of what grew. A single census is a working-set number; the rate is what makes it a leak. With `run_dir`, the round's settle rung is read too and every grown row is marked HELD or DRAINED at settle. " +
-      '⚠ Full-heap scan — slow on very large heaps (millions of nodes); use count-only / ids-only modes and group_by to bound output.',
+      '⚠ Full-heap scan — slow on very large heaps (millions of nodes); use count-only / ids-only modes and group_by to bound output. A census that runs out of its budget returns the groups or nodes found so far, labelled PARTIAL with the fraction of the heap scanned: a lower bound, not the total. `timeout_ms` is the budget of the whole call, ladder rungs and `baseline` included.',
     {
       output_mode: z
         .enum(['full', 'count', 'ids'])
@@ -1047,6 +1140,12 @@ export function registerDetachedDom(server: McpServer): void {
           `With \`group_by: "dominator"\`: when the top owner's group has at least ${ISLAND_DOORS_MIN_NODES.toLocaleString('en-US')} detached nodes, also list every application-side reference into it (\`memlab_island_doors\`), so a fix is sized against all of them (default true). It costs one walk of the heap.`,
         ),
       format: jsonFormatParam,
+      timeout_ms: z
+        .number()
+        .optional()
+        .describe(
+          "Wall-clock budget for the WHOLE call in ms, a ladder's rungs and a `baseline` read included (default: 90 s for a census, more on heaps over 10M nodes; a ladder or baseline rung gets a budget scaled to its file size; 0 disables). A census that runs out returns what it found so far, labelled PARTIAL: a lower bound, not the total.",
+        ),
     },
     async ({
       output_mode,
@@ -1062,7 +1161,12 @@ export function registerDetachedDom(server: McpServer): void {
       baseline,
       island_doors,
       raw_paths,
+      timeout_ms,
     }) => {
+      const explicitTimeout = typeof timeout_ms === 'number';
+      // Set once the census has data: what to print if the report itself
+      // then runs out of budget, instead of an error that drops the scan.
+      let fallback: (() => string) | null = null;
       try {
         // Ladder mode. A single detached census is a population; the RATE is
         // what says whether it is a leak, and assembling that meant one call
@@ -1078,6 +1182,7 @@ export function registerDetachedDom(server: McpServer): void {
             segment: segment === 'each' ? undefined : segment,
             limit,
             includeSettle: include_settle,
+            explicitTimeout,
           });
         }
         const env = getSnapshotEnv();
@@ -1092,12 +1197,42 @@ export function registerDetachedDom(server: McpServer): void {
           );
         }
         const snapshot = getSnapshot();
+        // One deadline for every phase below, with a reserve held back so a
+        // scan that runs out still reports what it found.
+        let budget = phaseBudget();
+        let reserveMs = partialReserveMs(budget.totalMs);
+        const skipped: string[] = [];
         // Reachability pass (dev roots as sinks) so co-retention via multiple
         // dev roots — e.g. detached DOM held by BOTH the DevTools console and
         // the a11y cache — is correctly counted as a dev/automation artifact.
-        const devReach = classify_dev_only ? detachedDevReach(snapshot) : null;
+        // Capped at 60% of the budget: past that, there would be no census.
+        let devReach: ReturnType<typeof detachedDevReach> | null = null;
+        if (classify_dev_only) {
+          budget.arm(0.6, reserveMs);
+          try {
+            devReach = detachedDevReach(snapshot);
+          } catch (err) {
+            if (!(err instanceof ScanTimeoutError)) throw err;
+            skipped.push(
+              'dev-only classification (its reachability pass did not finish in 60% of the budget), so dev-held nodes count as production here',
+            );
+          }
+        }
         const devRoots = devReach?.devRoots ?? null;
         const reached = devReach?.reached ?? undefined;
+        const browserContextsOf = (): Set<number> => {
+          budget.arm(0.25, reserveMs);
+          try {
+            return findBrowserOwnedContexts(snapshot);
+          } catch (err) {
+            if (!(err instanceof ScanTimeoutError)) throw err;
+            skipped.push(
+              'the detached-browsing-context split (it did not finish in its share of the budget)',
+            );
+            return new Set();
+          }
+        };
+        const totalNodes = snapshot.nodes.length;
 
         if (group_by) {
           // Without this the header names only the baseline, as if the
@@ -1106,14 +1241,30 @@ export function registerDetachedDom(server: McpServer): void {
           if (baseline != null && baseline !== '' && active != null) {
             noteSnapshotRead(active);
           }
-          const baselineCounts =
-            baseline != null && baseline !== ''
-              ? await detachedGroupCountsAt(
-                  baseline,
-                  group_by,
-                  only_with_retainer_path,
-                )
-              : null;
+          let baselineCounts: Map<string, number> | null = null;
+          if (baseline != null && baseline !== '') {
+            if (explicitTimeout) budget.arm(0.5, reserveMs);
+            try {
+              baselineCounts = await detachedGroupCountsAt(
+                baseline,
+                group_by,
+                only_with_retainer_path,
+                explicitTimeout,
+              );
+            } catch (err) {
+              if (!(err instanceof ScanTimeoutError)) throw err;
+              skipped.push(
+                `the \`baseline\` comparison (${rungFailure(err, explicitTimeout)} reading it), so no group is compared with it`,
+              );
+            }
+            if (!explicitTimeout && budget.totalMs > 0) {
+              // The baseline read had a budget sized to its file; the census
+              // gets the call's own, not what the baseline left of it.
+              beginAnalysisBudget(budget.totalMs);
+              budget = phaseBudget();
+              reserveMs = partialReserveMs(budget.totalMs);
+            }
+          }
           const groups = new Map<string, GroupStats>();
           const resolveOwner = makeDominatorResolver();
           const labelOf = makeGroupLabeler(group_by);
@@ -1122,13 +1273,30 @@ export function registerDetachedDom(server: McpServer): void {
           // mount has one owner per mount, and listing each printed the same
           // row 19 times.
           const ownerGroupKey = new Map<number, string>();
+          // The module index is a whole-heap pass of its own. Built lazily
+          // inside the census, it spent the census's budget on its first row.
+          let moduleLabels = group_by === 'dominator';
+          if (moduleLabels) {
+            budget.arm(0.25, reserveMs);
+            try {
+              cachedModuleScopes(snapshot);
+            } catch (err) {
+              if (!(err instanceof ScanTimeoutError)) throw err;
+              moduleLabels = false;
+              skipped.push(
+                "the owner rows' module labels (the module index did not finish in its share of the budget)",
+              );
+            }
+          }
           const keyFor = (node: IHeapNode, owner: IHeapNode | null): string => {
             if (group_by !== 'dominator' || owner == null) {
               return groupKeyOf(group_by, node, owner);
             }
             let k = ownerGroupKey.get(owner.id);
             if (k == null) {
-              const module = sourceOfNode(snapshot, owner).module;
+              const module = moduleLabels
+                ? sourceOfNode(snapshot, owner).module
+                : null;
               k = `${stableOwnerLabel(owner)}${module != null ? ` · ${module}` : ''}`;
               ownerGroupKey.set(owner.id, k);
             }
@@ -1138,108 +1306,153 @@ export function registerDetachedDom(server: McpServer): void {
           let totalRetainedAll = 0;
           let devOnlyRetained = 0;
           const split: ReachabilitySplit = emptySplit();
-          const browserContexts = findBrowserOwnedContexts(snapshot);
+          const browserContexts = browserContextsOf();
 
-          snapshot.nodes.forEach(node => {
-            if (!isDetachedDOMNode(node)) return;
-            totalDetached++;
-            totalRetainedAll += node.retainedSize;
-            const pinned = isPinned(node);
-            // No retainer path at all is GC-eligible, not dev-only.
-            const nodeIsDevOnly =
-              devRoots != null && pinned
-                ? classifyDevOnly(node, devRoots, reached).devOnly
-                : false;
-            if (pinned) {
-              split.pinnedCount++;
-              split.pinnedRetained += node.retainedSize;
-              split.pinnedIds.push(node.id);
-              if (nodeIsDevOnly) split.devOnlyIds.push(node.id);
-              if (isBrowserOwned(node, browserContexts)) {
-                split.browserOwnedCount++;
-                split.browserOwnedIds.push(node.id);
-              }
-            } else {
-              split.noPathCount++;
-              split.noPathRetained += node.retainedSize;
-            }
-            if (nodeIsDevOnly) {
-              devOnlyRetained += node.retainedSize;
-            }
-
-            // With only_with_retainer_path, exclude GC-eligible (no-path) nodes
-            // from the group aggregation — they are still counted in the split.
-            if (only_with_retainer_path && !pinned) return;
-
-            // Resolved for every grouping, not just 'dominator': the other keys
-            // need it to report how many distinct owners they span.
-            const owner = resolveOwner(node);
-
-            const key = keyFor(node, owner);
-            const label = baselineCounts != null ? labelOf(key, owner) : key;
-
-            const existing = groups.get(key);
-            if (existing) {
-              existing.count++;
-              existing.totalRetained += node.retainedSize;
-              if (nodeIsDevOnly) {
-                existing.devOnlyCount++;
-                existing.devExampleId ??= node.id;
-              } else if (pinned) {
-                existing.prodPinnedCount++;
-                existing.prodExampleId ??= node.id;
-              }
-              if (owner) {
-                if (!existing.ownerIds.has(owner.id)) {
-                  if (existing.ownerIds.size < MAX_TRACKED_OWNERS) {
-                    existing.ownerIds.add(owner.id);
-                    existing.ownerRetained += owner.retainedSize;
-                  } else {
-                    existing.ownersTruncated = true;
-                  }
+          budget.arm(1, reserveMs);
+          let scanned = 0;
+          let partial = false;
+          try {
+            snapshot.nodes.forEach(node => {
+              scanned++;
+              if (!isDetachedDOMNode(node)) return;
+              totalDetached++;
+              totalRetainedAll += node.retainedSize;
+              const pinned = isPinned(node);
+              // No retainer path at all is GC-eligible, not dev-only.
+              const nodeIsDevOnly =
+                devRoots != null && pinned
+                  ? classifyDevOnly(node, devRoots, reached).devOnly
+                  : false;
+              if (pinned) {
+                split.pinnedCount++;
+                split.pinnedRetained += node.retainedSize;
+                split.pinnedIds.push(node.id);
+                if (nodeIsDevOnly) split.devOnlyIds.push(node.id);
+                if (isBrowserOwned(node, browserContexts)) {
+                  split.browserOwnedCount++;
+                  split.browserOwnedIds.push(node.id);
                 }
               } else {
-                existing.ownerlessCount++;
+                split.noPathCount++;
+                split.noPathRetained += node.retainedSize;
               }
-              if (node.retainedSize > existing.maxRetainedSize) {
-                existing.exampleId = node.id;
-                existing.maxRetainedSize = node.retainedSize;
+              if (nodeIsDevOnly) {
+                devOnlyRetained += node.retainedSize;
               }
-            } else {
-              groups.set(key, {
-                count: 1,
-                totalRetained: node.retainedSize,
-                exampleId: node.id,
-                maxRetainedSize: node.retainedSize,
-                devOnlyCount: nodeIsDevOnly ? 1 : 0,
-                prodPinnedCount: !nodeIsDevOnly && pinned ? 1 : 0,
-                devExampleId: nodeIsDevOnly ? node.id : null,
-                prodExampleId: !nodeIsDevOnly && pinned ? node.id : null,
-                ownerIds: new Set(owner ? [owner.id] : []),
-                ownersTruncated: false,
-                ownerlessCount: owner ? 0 : 1,
-                // The owner's own retained size, not the sum of the group's
-                // detached nodes: releasing it frees everything it dominates.
-                ownerRetained: owner ? owner.retainedSize : 0,
-                label,
-                provenance: owner ? moduleProvenanceOf(owner) : null,
-              });
-            }
+
+              // With only_with_retainer_path, exclude GC-eligible (no-path) nodes
+              // from the group aggregation — they are still counted in the split.
+              if (only_with_retainer_path && !pinned) return;
+
+              // Resolved for every grouping, not just 'dominator': the other keys
+              // need it to report how many distinct owners they span.
+              const owner = resolveOwner(node);
+
+              const key = keyFor(node, owner);
+              const label = baselineCounts != null ? labelOf(key, owner) : key;
+
+              const existing = groups.get(key);
+              if (existing) {
+                existing.count++;
+                existing.totalRetained += node.retainedSize;
+                if (nodeIsDevOnly) {
+                  existing.devOnlyCount++;
+                  existing.devExampleId ??= node.id;
+                } else if (pinned) {
+                  existing.prodPinnedCount++;
+                  existing.prodExampleId ??= node.id;
+                }
+                if (owner) {
+                  if (!existing.ownerIds.has(owner.id)) {
+                    if (existing.ownerIds.size < MAX_TRACKED_OWNERS) {
+                      existing.ownerIds.add(owner.id);
+                      existing.ownerRetained += owner.retainedSize;
+                    } else {
+                      existing.ownersTruncated = true;
+                    }
+                  }
+                } else {
+                  existing.ownerlessCount++;
+                }
+                if (node.retainedSize > existing.maxRetainedSize) {
+                  existing.exampleId = node.id;
+                  existing.maxRetainedSize = node.retainedSize;
+                }
+              } else {
+                groups.set(key, {
+                  count: 1,
+                  totalRetained: node.retainedSize,
+                  exampleId: node.id,
+                  maxRetainedSize: node.retainedSize,
+                  devOnlyCount: nodeIsDevOnly ? 1 : 0,
+                  prodPinnedCount: !nodeIsDevOnly && pinned ? 1 : 0,
+                  devExampleId: nodeIsDevOnly ? node.id : null,
+                  prodExampleId: !nodeIsDevOnly && pinned ? node.id : null,
+                  ownerIds: new Set(owner ? [owner.id] : []),
+                  ownersTruncated: false,
+                  ownerlessCount: owner ? 0 : 1,
+                  // The owner's own retained size, not the sum of the group's
+                  // detached nodes: releasing it frees everything it dominates.
+                  ownerRetained: owner ? owner.retainedSize : 0,
+                  label,
+                  provenance: owner ? moduleProvenanceOf(owner) : null,
+                });
+              }
+            });
+          } catch (err) {
+            if (!(err instanceof ScanTimeoutError)) throw err;
+            partial = true;
+          }
+          budget.arm(1);
+          const banner = budgetBanner({
+            partial,
+            scanned,
+            totalNodes,
+            budgetMs: budget.totalMs,
+            skipped,
           });
+          fallback = () =>
+            [
+              ...banner,
+              '> ⚠️ The report itself ran out of budget, so only the raw group counts are shown.',
+              '',
+              `Detached DOM grouped by ${group_by}: ${formatNumber(totalDetached)} nodes${partial ? ' found so far' : ''}, ${formatNumber(split.pinnedCount)} pinned`,
+              '',
+              markdownTable(
+                ['Group', 'Count', 'Example ID'],
+                [...groups.entries()]
+                  .sort((a, b) => b[1].count - a[1].count)
+                  .slice(0, limit)
+                  .map(([k, st]) => [
+                    clampLabel(k, 60),
+                    formatNumber(st.count),
+                    `@${st.exampleId}`,
+                  ]),
+                new Set([1]),
+              ),
+            ].join('\n');
 
           if (groups.size === 0) {
             if (totalDetached > 0) {
               return toolResult(
                 [
+                  ...banner,
                   `Detached DOM grouped by ${group_by}: ${formatNumber(totalDetached)} total nodes, ${formatBytes(totalRetainedAll)} total retained`,
-                  ...formatReachabilitySplit(split, snapshot),
+                  ...formatReachabilitySplit(split, snapshot, {partial}),
                   only_with_retainer_path
                     ? '_No pinned (retainer-path) detached nodes — all detached DOM is GC-eligible / weak-only, not a leak._'
                     : '',
                 ].join('\n'),
               );
             }
-            return toolResult('No detached DOM nodes found.');
+            return toolResult(
+              [
+                ...banner,
+                partial
+                  ? 'No detached DOM nodes in the part of the heap scanned.'
+                  : 'No detached DOM nodes found.',
+              ].join('\n'),
+            );
           }
 
           // Per label, not per row: two owners of one class (two `Object`s)
@@ -1404,6 +1617,7 @@ export function registerDetachedDom(server: McpServer): void {
           const devOnlyPct =
             totalDetached > 0 ? (devOnlyTotal / totalDetached) * 100 : 0;
           const lines = [
+            ...banner,
             `Detached DOM grouped by ${group_by}: ${formatNumber(totalDetached)} total nodes, ${formatBytes(totalRetainedAll)} total retained`,
             ...(devOnlyTotal > 0
               ? [
@@ -1415,7 +1629,7 @@ export function registerDetachedDom(server: McpServer): void {
                     'an "artifact" verdict covers only the dev-only part.',
                 ]
               : []),
-            ...formatReachabilitySplit(split, snapshot),
+            ...formatReachabilitySplit(split, snapshot, {partial}),
             ...(baselineCounts != null
               ? (() => {
                   const base = [...baselineCounts.values()].reduce(
@@ -1501,8 +1715,9 @@ export function registerDetachedDom(server: McpServer): void {
               const path =
                 ownerNode != null ? shortestPathSteps(ownerNode) : [];
               if (path.length > 1) {
+                // The minified-build check is a whole-heap pass of its own.
                 const head =
-                  raw_paths === true
+                  raw_paths === true || partial
                     ? null
                     : moduleHeadOf(
                         snapshot,
@@ -1516,8 +1731,9 @@ export function registerDetachedDom(server: McpServer): void {
                   '',
                   `**Top row's largest owner, shortest path:** ${shown}`,
                 );
+                // A route walk is a graph search: not on a scan's leftover.
                 const route =
-                  ownerNode != null
+                  ownerNode != null && !partial
                     ? formatDevRoute(snapshot, ownerNode)
                     : null;
                 if (route != null) lines.push('', route);
@@ -1533,7 +1749,11 @@ export function registerDetachedDom(server: McpServer): void {
                       `An object with several independent retainers RE-ATTRIBUTES rather than reclaims: cutting one edge moves the bytes to the next holder and the A/B measures zero.`
                     : ' — it reports whether cutting one edge frees the object or merely re-attributes it.'),
               );
-              if (island_doors && topOwner[1].count >= ISLAND_DOORS_MIN_NODES) {
+              if (
+                island_doors &&
+                !partial &&
+                topOwner[1].count >= ISLAND_DOORS_MIN_NODES
+              ) {
                 lines.push(...(await doorsInto(topOwner[1].exampleId)));
               }
             }
@@ -1554,7 +1774,7 @@ export function registerDetachedDom(server: McpServer): void {
             );
           }
 
-          lines.push(...devOnlyEvidence(snapshot, sorted));
+          if (!partial) lines.push(...devOnlyEvidence(snapshot, sorted));
 
           if (devRoots != null && devOnlyRetained > 0) {
             const pct =
@@ -1588,32 +1808,81 @@ export function registerDetachedDom(server: McpServer): void {
         }
 
         const split: ReachabilitySplit = emptySplit();
-        const browserContexts2 = findBrowserOwnedContexts(snapshot);
-        snapshot.nodes.forEach(node => {
-          if (!isDetachedDOMNode(node)) return;
-          if (isPinned(node)) {
-            split.pinnedCount++;
-            split.pinnedRetained += node.retainedSize;
-            split.pinnedIds.push(node.id);
-            if (devRoots && classifyDevOnly(node, devRoots, reached).devOnly) {
-              split.devOnlyIds.push(node.id);
+        const browserContexts2 = browserContextsOf();
+        const effectiveLimit =
+          output_mode === 'ids' ? Math.min(limit, 10000) : Math.min(limit, 500);
+        // [id, retained] of each listed node the census sees: the listing when
+        // the census, or the listing pass after it, runs out of budget.
+        const seen: Array<[number, number]> = [];
+        budget.arm(1, reserveMs);
+        let scanned = 0;
+        let partial = false;
+        try {
+          snapshot.nodes.forEach(node => {
+            scanned++;
+            if (!isDetachedDOMNode(node)) return;
+            if (!only_with_retainer_path || isPinned(node)) {
+              seen.push([node.id, node.retainedSize]);
             }
-            if (isBrowserOwned(node, browserContexts2)) {
-              split.browserOwnedCount++;
-              split.browserOwnedIds.push(node.id);
+            if (isPinned(node)) {
+              split.pinnedCount++;
+              split.pinnedRetained += node.retainedSize;
+              split.pinnedIds.push(node.id);
+              if (
+                devRoots &&
+                classifyDevOnly(node, devRoots, reached).devOnly
+              ) {
+                split.devOnlyIds.push(node.id);
+              }
+              if (isBrowserOwned(node, browserContexts2)) {
+                split.browserOwnedCount++;
+                split.browserOwnedIds.push(node.id);
+              }
+            } else {
+              split.noPathCount++;
+              split.noPathRetained += node.retainedSize;
             }
-          } else {
-            split.noPathCount++;
-            split.noPathRetained += node.retainedSize;
-          }
+          });
+        } catch (err) {
+          if (!(err instanceof ScanTimeoutError)) throw err;
+          partial = true;
+        }
+        budget.arm(1);
+        const banner = budgetBanner({
+          partial,
+          scanned,
+          totalNodes,
+          budgetMs: budget.totalMs,
+          skipped,
         });
+        const listSeen = (): string =>
+          listFoundNodes(snapshot, seen, {
+            outputMode: output_mode as OutputMode,
+            offset,
+            limit: effectiveLimit,
+          });
+        if (partial) {
+          return toolResult(
+            [
+              ...banner,
+              ...(output_mode === 'ids'
+                ? []
+                : [...formatReachabilitySplit(split, snapshot, {partial}), '']),
+              listSeen(),
+            ].join('\n'),
+          );
+        }
+        fallback = () =>
+          [
+            ...banner,
+            `> ⚠️ The census finished but the listing ran out of budget: ${formatNumber(split.pinnedCount)} pinned and ${formatNumber(split.noPathCount)} no-path detached node(s), listed below from the census.`,
+            '',
+            listSeen(),
+          ].join('\n');
 
         const predicate = only_with_retainer_path
           ? (n: IHeapNode): boolean => isDetachedDOMNode(n) && isPinned(n)
           : isDetachedDOMNode;
-
-        const effectiveLimit =
-          output_mode === 'ids' ? Math.min(limit, 10000) : Math.min(limit, 500);
 
         const result = queryNodes(snapshot, predicate, {
           limit: effectiveLimit,
@@ -1626,7 +1895,9 @@ export function registerDetachedDom(server: McpServer): void {
             ? ''
             : formatReachabilitySplit(split, snapshot).join('\n') + '\n\n';
         const output =
-          splitBlock + formatQueryNodesResult(result, offset, effectiveLimit);
+          (banner.length > 0 ? banner.join('\n') + '\n\n' : '') +
+          splitBlock +
+          formatQueryNodesResult(result, offset, effectiveLimit);
         if (result.total_count > 0 && output_mode === 'full') {
           const devNote =
             devRoots && devRoots.byId.size > 0
@@ -1649,6 +1920,9 @@ export function registerDetachedDom(server: McpServer): void {
         }
         return toolResult(output);
       } catch (err) {
+        if (err instanceof ScanTimeoutError && fallback != null) {
+          return toolResult(fallback());
+        }
         return errorResult(err);
       }
     },

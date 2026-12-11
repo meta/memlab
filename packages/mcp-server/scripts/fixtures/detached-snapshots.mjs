@@ -1,0 +1,179 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+/**
+ * Hand-built browser heap snapshots holding detached DOM islands, for the
+ * detached-DOM checks. Each island is a root detached `HTMLDivElement` with
+ * `nodes - 1` child `HTMLSpanElement`s (each pointing back at it), held by an
+ * application object on the window; `extraDoor` adds a second holder.
+ * `filler` plain objects sit between the islands, in node order, so a scan
+ * that stops early has seen some islands and not others.
+ */
+import fs from 'fs';
+
+const NODE_TYPES = [
+  'hidden',
+  'array',
+  'string',
+  'object',
+  'code',
+  'closure',
+  'regexp',
+  'number',
+  'native',
+  'synthetic',
+  'concatenated string',
+  'sliced string',
+  'symbol',
+  'bigint',
+  'object shape',
+];
+const EDGE_TYPES = [
+  'context',
+  'element',
+  'property',
+  'internal',
+  'hidden',
+  'shortcut',
+  'weak',
+];
+
+/**
+ * @param {string} file
+ * @param {{islands: Array<{nodes: number, holder: string, self?: number,
+ *   extraDoor?: string, fillerBefore?: number}>, fillerAfter?: number}} plan
+ * @returns {string} the file written
+ */
+export function writeDetachedSnapshot(file, plan) {
+  const strings = [''];
+  const sidx = new Map([['', 0]]);
+  const s = str => {
+    if (!sidx.has(str)) {
+      sidx.set(str, strings.length);
+      strings.push(str);
+    }
+    return sidx.get(str);
+  };
+  const nodes = [];
+  const mk = (type, name, self, detached = 0) => {
+    const n = {
+      type,
+      name,
+      id: nodes.length === 0 ? 1 : nodes.length * 2 + 1,
+      self,
+      detached,
+      edges: [],
+    };
+    nodes.push(n);
+    return n;
+  };
+  const link = (from, to, etype, name) => from.edges.push({etype, name, to});
+
+  const url = 'https://app.example.test';
+  const root = mk('synthetic', '', 0);
+  const win = mk('native', `Window / ${url}`, 32);
+  const global = mk('object', `Window [JSGlobalObject] / ${url}`, 64);
+  link(root, win, 'element', 1);
+  link(root, global, 'element', 2);
+  link(win, global, 'property', 'global');
+  const filler = n => {
+    for (let i = 0; i < n; i++) {
+      link(global, mk('object', 'FillerObject', 24), 'property', `f${i}`);
+    }
+  };
+  plan.islands.forEach((island, k) => {
+    filler(island.fillerBefore ?? 0);
+    const holder = mk('object', island.holder, 40);
+    link(global, holder, 'property', `holder${k}`);
+    const self = island.self ?? 100;
+    const top = mk('native', 'HTMLDivElement', self, 2);
+    link(holder, top, 'property', 'element');
+    const kids = [];
+    for (let i = 1; i < island.nodes; i++) {
+      const kid = mk('native', 'HTMLSpanElement', self, 2);
+      link(top, kid, 'element', i);
+      link(kid, top, 'property', 'parentNode');
+      kids.push(kid);
+    }
+    if (island.extraDoor != null) {
+      const cache = mk('object', island.extraDoor, 40);
+      link(global, cache, 'property', `cache${k}`);
+      link(cache, kids[0] ?? top, 'property', 'lastNode');
+    }
+  });
+  filler(plan.fillerAfter ?? 0);
+
+  const index = new Map(nodes.map((n, i) => [n, i]));
+  const flatNodes = [];
+  const flatEdges = [];
+  for (const n of nodes) {
+    flatNodes.push(
+      NODE_TYPES.indexOf(n.type),
+      s(n.name),
+      n.id,
+      n.self,
+      n.edges.length,
+      0,
+      n.detached,
+    );
+    for (const e of n.edges) {
+      flatEdges.push(
+        EDGE_TYPES.indexOf(e.etype),
+        e.etype === 'element' || e.etype === 'hidden' ? e.name : s(e.name),
+        index.get(e.to) * 7,
+      );
+    }
+  }
+  const meta = {
+    node_fields: [
+      'type',
+      'name',
+      'id',
+      'self_size',
+      'edge_count',
+      'trace_node_id',
+      'detachedness',
+    ],
+    node_types: [
+      NODE_TYPES,
+      'string',
+      'number',
+      'number',
+      'number',
+      'number',
+      'number',
+    ],
+    edge_fields: ['type', 'name_or_index', 'to_node'],
+    edge_types: [EDGE_TYPES, 'string_or_number', 'node'],
+    trace_function_info_fields: [],
+    trace_node_fields: [],
+    sample_fields: [],
+    location_fields: [],
+  };
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      snapshot: {
+        meta,
+        node_count: nodes.length,
+        edge_count: flatEdges.length / 3,
+        trace_function_count: 0,
+      },
+      nodes: flatNodes,
+      edges: flatEdges,
+      trace_function_infos: [],
+      trace_tree: [],
+      samples: [],
+      locations: [],
+      strings,
+    }),
+  );
+  return file;
+}
