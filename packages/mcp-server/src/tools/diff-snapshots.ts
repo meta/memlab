@@ -345,6 +345,8 @@ async function diffRowsText(o: {
   after: IHeapSnapshot;
   head: string[];
   total: number;
+  /** Byte leaders to name when they are not the count leaders. */
+  byteLeaders: ReadonlyArray<{name: string; size_delta: number}>;
 }): Promise<string> {
   const annotator = await annotatorFor({snapshot: o.after});
   const churnOf = new Map((o.churn ?? []).map(c => [c.key, c]));
@@ -378,6 +380,12 @@ async function diffRowsText(o: {
     '',
     rows.length > 0 ? compactTable(rows) : 'No class or shape grew.',
     '',
+    ...(o.byteLeaders.length > 0
+      ? [
+          `Top byte growth: ${o.byteLeaders.map(d => `\`${clampLabelTo(d.name, CLASS_COLUMN_WIDTH)}\` +${formatBytes(d.size_delta)}`).join(', ')} (\`sort_by: "delta_bytes"\` orders by bytes).`,
+          '',
+        ]
+      : []),
     rowsFooter('memlab_diff_snapshots', rows.length, o.total),
   ].join('\n');
 }
@@ -385,7 +393,7 @@ async function diffRowsText(o: {
 export function registerDiffSnapshots(server: McpServer): void {
   server.tool(
     'memlab_diff_snapshots',
-    'Compare two heap snapshots: classes that grew, shrunk, appeared or disappeared between "before" and "after", and the object shapes (constructor + property set) that grew most by count, which is where many small records hidden in one `Object` row show up. When both captures come from the SAME isolate (one tab session, no reload; detected automatically), objects are also matched by V8 object id, which V8 keeps stable for an object across every snapshot of one isolate: per class, how many objects are NEW (allocated after "before" and still alive), how many were DELETED, and their allocated and freed bytes — so churn shows as N new + N deleted rather than as Δ0. Pass `class_name` with `detail` to list the new or deleted objects themselves, largest first and paged, as ids ready for memlab_retainer_trace. Each side accepts either a resident snapshot handle (from memlab_snapshots) or a file path — resident handles are reused in place, so diffing a ladder you already loaded never re-parses a file. By default the "after" snapshot becomes the active snapshot (set set_active:false to leave your active snapshot unchanged). For an ordered sequence of 3+ snapshots, use memlab_sequence_analysis instead.',
+    'Compare two heap snapshots: classes that grew, shrunk, appeared or disappeared between "before" and "after", and the object shapes (constructor + property set) that grew most by count, which is where many small records hidden in one `Object` row show up. When both captures come from the SAME isolate (one tab session, no reload; detected automatically), objects are also matched by V8 object id, which V8 keeps stable for an object across every snapshot of one isolate: per class, how many objects are NEW (allocated after "before" and still alive), how many were DELETED, and their allocated and freed bytes — so churn shows as N new + N deleted rather than as Δ0. Pass `class_name` with `detail` to list the new or deleted objects themselves, largest first and paged, as ids ready for memlab_retainer_trace. Each side accepts either a resident snapshot handle (from memlab_snapshots) or a file path — resident handles are reused in place, so diffing a ladder you already loaded never re-parses a file. By default the "after" snapshot becomes the active snapshot (set set_active:false to leave your active snapshot unchanged). Classes are ordered by count growth by default (a class whose bytes grew at a flat count is listed after them); `sort_by: "delta_bytes"` orders by byte growth instead, and whenever the top byte growers are not the top count growers a short "Top byte growth" section follows the table, so a few large buffers are not buried under many small objects. For an ordered sequence of 3+ snapshots, use memlab_sequence_analysis instead.',
     {
       before_path: z
         .string()
@@ -429,6 +437,13 @@ export function registerDiffSnapshots(server: McpServer): void {
         .default(false)
         .describe(
           'Include anonymous value-named string "classes" (e.g. "554", literal values used as names). Default false: they are filtered and rolled up into a single "(string literals)" row to cut noise (§10).',
+        ),
+      sort_by: z
+        .enum(['count', 'delta_bytes'])
+        .optional()
+        .default('count')
+        .describe(
+          'Order of the grew/shrunk tables. "count" (default): by instance-count change, with classes whose bytes grew at a flat count listed after the count growers. "delta_bytes": by self-size change, so "grew" is every class whose bytes grew (even at a flat or falling count) and "shrunk" every class whose bytes fell.',
         ),
       hide_zero_size_delta: z
         .boolean()
@@ -489,6 +504,7 @@ export function registerDiffSnapshots(server: McpServer): void {
       min_count_delta,
       min_size_delta,
       include_value_classes,
+      sort_by,
       hide_zero_size_delta,
       identity,
       class_name,
@@ -671,12 +687,43 @@ export function registerDiffSnapshots(server: McpServer): void {
           });
         }
 
-        const grew = diffs
-          .filter(d => d.count_delta > 0)
-          .sort((a, b) => b.count_delta - a.count_delta);
-        const shrunk = diffs
-          .filter(d => d.count_delta < 0)
-          .sort((a, b) => a.count_delta - b.count_delta);
+        const byBytes = sort_by === 'delta_bytes';
+        // By count, a class whose bytes grew at a flat count (buffers that
+        // got bigger) is still a grower: it sorts after the count growers.
+        const grew = byBytes
+          ? diffs
+              .filter(d => d.size_delta > 0)
+              .sort((a, b) => b.size_delta - a.size_delta)
+          : diffs
+              .filter(
+                d =>
+                  d.count_delta > 0 ||
+                  (d.count_delta === 0 && d.size_delta > 0),
+              )
+              .sort(
+                (a, b) =>
+                  b.count_delta - a.count_delta || b.size_delta - a.size_delta,
+              );
+        const shrunk = byBytes
+          ? diffs
+              .filter(d => d.size_delta < 0)
+              .sort((a, b) => a.size_delta - b.size_delta)
+          : diffs
+              .filter(d => d.count_delta < 0)
+              .sort((a, b) => a.count_delta - b.count_delta);
+        // The count order buries a few large objects (media buffers) under
+        // many small ones; name the byte leaders when they are not the count
+        // leaders.
+        const TOP_BYTES = 5;
+        const byteLeaders = diffs
+          .filter(d => d.size_delta > 0)
+          .sort((a, b) => b.size_delta - a.size_delta)
+          .slice(0, TOP_BYTES);
+        const countLeaders = new Set(
+          grew.slice(0, Math.min(TOP_BYTES, limit)).map(d => d.key),
+        );
+        const showByteLeaders =
+          !byBytes && byteLeaders.some(d => !countLeaders.has(d.key));
 
         const lines: string[] = [];
 
@@ -697,6 +744,8 @@ export function registerDiffSnapshots(server: McpServer): void {
         const nodeDelta = totalAfterNodes - totalBeforeNodes;
         const sizeDelta = totalAfterSize - totalBeforeSize;
         const sign = (n: number) => (n >= 0 ? '+' : '-');
+        const signedCount = (n: number) =>
+          `${sign(n)}${formatNumber(Math.abs(n))}`;
 
         lines.push('## Snapshot Comparison');
         lines.push('');
@@ -785,12 +834,12 @@ export function registerDiffSnapshots(server: McpServer): void {
               d.type,
               formatNumber(d.before_count),
               formatNumber(d.after_count),
-              `+${formatNumber(d.count_delta)}`,
+              signedCount(d.count_delta),
               `${sign(d.size_delta)}${formatBytes(Math.abs(d.size_delta))}`,
             ]);
           const clipped = clipTableColumn(rows, 0, CLASS_COLUMN_WIDTH);
           lines.push(
-            `### Classes that grew (${formatNumber(grew.length)} total, showing ${rows.length})`,
+            `### Classes that grew${byBytes ? ' (by bytes)' : ''} (${formatNumber(grew.length)} total, showing ${rows.length})`,
           );
           lines.push('');
           lines.push(markdownTable(headers, clipped.rows, rightCols));
@@ -802,6 +851,36 @@ export function registerDiffSnapshots(server: McpServer): void {
             );
           }
           lines.push('');
+        }
+
+        if (showByteLeaders) {
+          const clipped = clipTableColumn(
+            byteLeaders.map(d => [
+              d.name,
+              d.type,
+              formatNumber(d.before_count),
+              formatNumber(d.after_count),
+              signedCount(d.count_delta),
+              `+${formatBytes(d.size_delta)}`,
+            ]),
+            0,
+            CLASS_COLUMN_WIDTH,
+          );
+          lines.push(
+            '### Top byte growth (largest Δ Size first)',
+            '',
+            markdownTable(
+              ['Class', 'Type', 'Before', 'After', 'Δ Count', 'Δ Size'],
+              clipped.rows,
+              new Set([2, 3, 4, 5]),
+            ),
+            ...(clipped.footnotes.length > 0
+              ? ['', 'Full class names of clipped rows:', ...clipped.footnotes]
+              : []),
+            '',
+            '_The table above is ordered by count; these classes grew most in bytes. `sort_by: "delta_bytes"` orders the whole table by bytes._',
+            '',
+          );
         }
 
         const shapeRows = shapeGrowth(beforeSnapshot, afterSnapshot);
@@ -857,6 +936,7 @@ export function registerDiffSnapshots(server: McpServer): void {
                   `Nodes ${formatNumber(totalBeforeNodes)} → ${formatNumber(totalAfterNodes)} · self size ${formatBytes(totalBeforeSize)} → ${formatBytes(totalAfterSize)}${iso != null ? ` · ${iso.sameIsolate ? 'one isolate (ids matched)' : 'not one isolate (ids not matched)'}` : ''}. Two snapshots: no Shape; a ladder tool (memlab_verdict_table) reads the rate.`,
                 ],
                 total: grew.length + shapeRows.length,
+                byteLeaders: showByteLeaders ? byteLeaders : [],
               })
             : null;
 
@@ -878,7 +958,7 @@ export function registerDiffSnapshots(server: McpServer): void {
               d.type,
               formatNumber(d.before_count),
               formatNumber(d.after_count),
-              formatNumber(d.count_delta),
+              signedCount(d.count_delta),
               `${sign(d.size_delta)}${formatBytes(Math.abs(d.size_delta))}`,
             ]);
           const clipped = clipTableColumn(rows, 0, CLASS_COLUMN_WIDTH);
@@ -960,8 +1040,10 @@ export function registerDiffSnapshots(server: McpServer): void {
               after_self_size: totalAfterSize,
             },
             same_isolate: iso?.sameIsolate ?? null,
+            sort_by,
             grew: grew.slice(0, limit).map(row),
             shrunk: shrunk.slice(0, limit).map(row),
+            top_byte_growth: byteLeaders.map(row),
             ...(churnRows != null
               ? {
                   churn: churnRows.map(r => ({

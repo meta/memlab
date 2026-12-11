@@ -85,6 +85,13 @@ object across snapshots of one JavaScript isolate (one tab session without a
 reload), and nowhere else. `memlab_diff_snapshots` detects that case and lists
 the objects allocated between two snapshots that are still alive.
 
+`memlab_diff_snapshots` orders classes by how much their instance count
+changed, so a few objects that grew by megabytes (media buffers) can sit
+below many small ones. When the largest byte growers are not the largest
+count growers, a short **Top byte growth** section follows the table, and
+`sort_by: "delta_bytes"` orders the whole table by bytes. A class whose
+bytes grew at a flat count is always listed.
+
 Within one isolate, an id also says when V8 first saw the object: heap objects
 get odd ids in increasing order. In `memlab_eval`,
 `helpers.newest(ids, n)` and `helpers.ageRank(id)` order objects by age, and
