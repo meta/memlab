@@ -619,7 +619,7 @@ const BROWSING_CONTEXT_NAMES = [
   'Detached system / NativeContext',
 ];
 
-function findBrowserOwnedContexts(snapshot: IHeapSnapshot): Set<number> {
+export function findBrowserOwnedContexts(snapshot: IHeapSnapshot): Set<number> {
   const roots = new Set<number>();
   snapshot.nodes.forEach(node => {
     if (!BROWSING_CONTEXT_NAMES.some(n => node.name.startsWith(n))) return;
@@ -646,7 +646,7 @@ function findBrowserOwnedContexts(snapshot: IHeapSnapshot): Set<number> {
 }
 
 /** Is this node inside one of those contexts? Bounded dominator walk. */
-function isBrowserOwned(node: IHeapNode, roots: Set<number>): boolean {
+export function isBrowserOwned(node: IHeapNode, roots: Set<number>): boolean {
   if (roots.size === 0) return false;
   let cur: IHeapNode | null = node;
   for (let i = 0; i < 30 && cur; i++) {

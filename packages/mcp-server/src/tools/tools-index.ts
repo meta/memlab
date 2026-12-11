@@ -584,6 +584,10 @@ const GROUPS: Group[] = [
         'memlab_check_health',
         'Prioritized triage that separates likely-real from likely-noise.',
       ],
+      [
+        'memlab_report_lint',
+        "Verify a claim before it goes in a report: pass the draft as `text` with `file_path` (or `before` / `after`), and each numeric claim (the heap grew or shrank, a class's bytes or count, the detached total) comes back confirmed, refuted with the measured number, or unverifiable.",
+      ],
     ],
   },
   {
@@ -837,7 +841,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_report_lint',
-        'Before filing a ladder report: reads its claims (a population in backticks with "production leak", "unbounded", "dev-only", "bounded", "transient" or "not a leak"), recomputes each with the leak gate on the ladder, and flags every contradiction — "claims unbounded, but the last-interval Δ is 0", "claims dev-only, but a production path survives the dev cut", "claims a production leak, but the gate FAILs one-time".',
+        'Before finalizing any write-up: with snapshots (`file_path`, or `before` / `after`) it checks the numeric claims (heap grew or shrank and by how much, a class\'s bytes or count, the deduped detached total) and returns each confirmed, refuted with the measured number, or unverifiable; with a ladder it reads the leak claims (a population in backticks with "production leak", "unbounded", "dev-only", "bounded", "transient" or "not a leak"), recomputes each with the leak gate, and flags every contradiction — "claims unbounded, but the last-interval Δ is 0", "claims a production leak, but the gate FAILs one-time". The draft can be inline (`text`).',
       ],
       ['memlab_reports', 'Render the findings.'],
       ['memlab_hunt_report', 'Render a leak-hunt run.'],

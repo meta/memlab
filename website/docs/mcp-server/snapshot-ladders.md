@@ -178,7 +178,10 @@ a clean result. The contradictions it flags:
   "transient" when most of the growth is still there at settle.
 
 Run it as the last step before filing a ladder report, and fix every
-CONTRADICTION row (or name the evidence that overturns the gate).
+CONTRADICTION row (or name the evidence that overturns the gate). The report
+can also be passed inline as `text`; with `file_path`, or `before` and
+`after`, the same call checks the report's numbers against those snapshots
+(see [Check a Draft](./investigation.md#check-a-draft-before-you-file-it)).
 
 ### A Ladder Investigation
 

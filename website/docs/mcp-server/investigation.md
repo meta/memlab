@@ -38,10 +38,39 @@ what to know when you work with more than one snapshot.
 7. **Confirm the fix.**
    Take a new series of snapshots after the fix, and ask whether the growth
    per repetition went down (`memlab_verify_fix`).
+8. **Check the write-up.**
+   Before you file it, have the assistant check its numbers against the
+   snapshots (`memlab_report_lint`, see below).
 
 Not sure what to ask? Ask the assistant to call `memlab_tools`. It lists
 every tool by the question it answers, which is the fastest way to find one
 you didn't know about. See the [Tool Reference](./tools.md).
+
+## Check a Draft Before You File It
+
+A write-up can contradict its own measurements: a draft that calls a heap
+"a growing leak" while the heap shrank between the two snapshots, or that
+quotes the detached-DOM sum that counts nested subtrees more than once.
+`memlab_report_lint` checks the numbers. Pass the draft as `text` (or a
+markdown file as `path`) with one snapshot (`file_path`) or two (`before` and
+`after`). Each numeric claim comes back **confirmed**, **refuted** with the
+measured number, or **unverifiable**:
+
+- the heap grew, shrank or stayed flat, by a size or "from A to B" (also
+  `heap_grew=yes|no`), and the heap total;
+- a class named in backticks (or a CamelCase class name) with a size (self,
+  or retained when the sentence says "retains"), an object count, or a change
+  of either;
+- the detached-DOM total, which must be the dominator-deduped figure, and the
+  detached node count.
+
+A change needs two snapshots: with one, "X grows" is unverifiable. Sizes
+match within 15% (counts within 10%), and a heap change under 1% of the heap
+(at least 256 KB) reads as flat. The check reads sentences and table rows by
+pattern, not free text, and lists what it does not check: retainer paths,
+causes, savings and what-if figures, percentages and per-cycle rates. For a
+ladder report, it also gates every leak classification (see
+[Snapshot Ladders](./snapshot-ladders.md#check-the-report)).
 
 ## Work with Several Snapshots
 

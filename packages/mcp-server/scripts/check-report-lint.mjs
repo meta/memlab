@@ -349,3 +349,412 @@ test('a report with no named claim says nothing was checked', async () => {
   assert.match(text, /wrap each population name in backticks/);
   assert.deepEqual(res.structuredContent.unchecked_lines, [1]);
 });
+
+// ---------------------------------------------------------------------------
+// Numeric claims against one or two snapshots (`text`, `file_path`,
+// `before` / `after`).
+// ---------------------------------------------------------------------------
+
+const {storeFixtureRows, writeTinySnapshot} =
+  await import('./fixtures/tiny-heap.mjs');
+const {extractNumericClaims, checkNumericClaim, measureSnapshot, resolveClass} =
+  await import(
+    pathToFileURL(path.join(dist, 'tools', 'report-claims.js')).href
+  );
+const {beginAnalysisBudget, endAnalysisBudget} = await import(
+  pathToFileURL(path.join(dist, 'analysis-budget.js')).href
+);
+
+const MB = 1024 * 1024;
+
+// before: 4 items + a 20 MB buffer; after: 10 items + a 9 MB detached tree.
+// The heap SHRINKS by exactly 5 MB while the items grow by 6 MB.
+const beforeSnap = writeTinySnapshot(
+  path.join(dir, 'claims_before.heapsnapshot'),
+  storeFixtureRows({items: 4, buffer: true, detached: false}),
+);
+const afterSnap = writeTinySnapshot(
+  path.join(dir, 'claims_after.heapsnapshot'),
+  storeFixtureRows({items: 10, buffer: false, detached: true}),
+);
+
+async function lintText(args) {
+  let shape;
+  let handler;
+  registerReportLint({
+    tool: (...a) => {
+      shape = a[2];
+      handler = a.at(-1);
+    },
+  });
+  const res = await handler(z.object(shape).parse(args), {});
+  return {res, text: res.content.map(c => c.text).join('\n')};
+}
+
+test('numeric claims: the patterns read, and what is not a claim', () => {
+  const of = md =>
+    extractNumericClaims(md, n => n === 'FiberNode').map(c => [
+      c.kind,
+      c.subject,
+      c.direction ?? null,
+      c.bytes ?? c.count ?? null,
+    ]);
+  assert.deepEqual(of('These are growing leaks.'), [
+    ['heap-change', 'heap', 'up', null],
+  ]);
+  assert.deepEqual(of('heap_grew=no'), [
+    ['heap-change', 'heap', 'not-up', null],
+  ]);
+  assert.deepEqual(of('The heap grew by 12 MB.'), [
+    ['heap-change', 'heap', 'up', 12 * MB],
+  ]);
+  assert.deepEqual(of('The JS heap is 120 MB.'), [
+    ['heap-total', 'heap', null, 120 * MB],
+  ]);
+  assert.deepEqual(of('`Foo` has 12,345 instances, 3.5 MB self.'), [
+    ['class-count', 'Foo', null, 12345],
+    ['class-bytes', 'Foo', null, 3.5 * MB],
+  ]);
+  assert.deepEqual(of('FiberNode ×68K'), [
+    ['class-count', 'FiberNode', null, 68000],
+  ]);
+  assert.deepEqual(of('`Foo` grew by +2 MB.'), [
+    ['class-change', 'Foo', 'up', 2 * MB],
+  ]);
+  assert.deepEqual(of('`Foo` grows every cycle.'), [
+    ['class-change', 'Foo', 'up', null],
+  ]);
+  // A per-cycle rate is not a change between two snapshots.
+  assert.deepEqual(of('`Foo` grows by ~2 KB per cycle.'), [
+    ['class-change', 'Foo', 'up', null],
+  ]);
+  assert.deepEqual(of('659 detached DOM subtrees (~63 MB).'), [
+    ['detached-count', 'detached DOM', null, 659],
+    ['detached-bytes', 'detached DOM', null, 63 * MB],
+  ]);
+  // Not claims: a saving, a rank, a tool name, prose.
+  assert.deepEqual(of('Interning `Foo` would save 3 MB.'), []);
+  assert.deepEqual(of('The top 30 objects are listed below.'), []);
+  assert.deepEqual(of('Run `memlab_detached_dom` with 5 MB.'), []);
+  assert.deepEqual(of('Object pooling is a good idea.'), []);
+  assert.deepEqual(of('```\nThe heap grew by 12 MB.\n```'), []);
+});
+
+test('numeric claims: a table row is read under its header', () => {
+  const claims = extractNumericClaims(
+    [
+      '| Class | Count | Self | Δ bytes |',
+      '| --- | ---: | ---: | ---: |',
+      '| `Foo` | 10 | 12 MB | +2 MB |',
+    ].join('\n'),
+  );
+  assert.deepEqual(
+    claims.map(c => [c.kind, c.subject, c.bytes ?? c.count, c.line]),
+    [
+      ['class-count', 'Foo', 10, 3],
+      ['class-bytes', 'Foo', 12 * MB, 3],
+      ['class-change', 'Foo', 2 * MB, 3],
+    ],
+  );
+});
+
+test('numeric claims: negations, heap phrases, separators and table units are not misread', () => {
+  const of = md =>
+    extractNumericClaims(md).map(c => [
+      c.kind,
+      c.subject,
+      c.direction ?? null,
+      c.bytes ?? null,
+      c.count ?? null,
+    ]);
+  const table = (h, cell) =>
+    of(
+      [`| Class | ${h} |`, '| --- | ---: |', `| \`Foo\` | ${cell} |`].join(
+        '\n',
+      ),
+    );
+  // A negated direction is not the opposite claim.
+  assert.deepEqual(of('The heap did not shrink.'), []);
+  assert.deepEqual(of("The heap hasn't grown."), [
+    ['heap-change', 'heap', 'not-up', null, null],
+  ]);
+  assert.deepEqual(of('This is not a growing leak.'), []);
+  assert.deepEqual(of("It isn't a growing leak."), []);
+  assert.deepEqual(of('`Foo` did not shrink.'), []);
+  // "did not grow" in any spelling is satisfied by a shrink; "did not
+  // change" is flat.
+  for (const s of [
+    'The heap did not grow.',
+    "The heap didn't grow.",
+    'The heap didn’t grow.',
+    'The heap does not grow.',
+  ]) {
+    assert.deepEqual(of(s), [['heap-change', 'heap', 'not-up', null, null]], s);
+  }
+  assert.deepEqual(of('The heap did not change.'), [
+    ['heap-change', 'heap', 'flat', null, null],
+  ]);
+  assert.deepEqual(of('The heap didn’t change.'), [
+    ['heap-change', 'heap', 'flat', null, null],
+  ]);
+  // "of the heap" / "Total size" next to a class is the class's figure.
+  assert.deepEqual(of('`Foo` retains 40% of the heap: 12 MB.'), [
+    ['class-bytes', 'Foo', null, 12 * MB, null],
+  ]);
+  assert.deepEqual(table('Total size', '12 MB'), [
+    ['class-bytes', 'Foo', null, 12 * MB, null],
+  ]);
+  // A separator dash is not a sign.
+  assert.deepEqual(of('`Foo` - 12 MB self'), [
+    ['class-bytes', 'Foo', null, 12 * MB, null],
+  ]);
+  // A count is the number right before its noun, not an earlier one.
+  assert.deepEqual(of('Across 3 runs 600 `Foo` objects remain.'), [
+    ['class-count', 'Foo', null, null, 600],
+  ]);
+  // `heap_grew=yes|no` in backticks, as the tool documents it.
+  assert.deepEqual(of('Summary: `heap_grew=yes`.'), [
+    ['heap-change', 'heap', 'up', null, null],
+  ]);
+  // The header's unit applies to a plain cell; a delta with no unit and no
+  // count word in its header is not read.
+  assert.deepEqual(table('Self (bytes)', '12,582,912'), [
+    ['class-bytes', 'Foo', null, 12 * MB, null],
+  ]);
+  assert.deepEqual(table('Δ self (bytes)', '+2048'), [
+    ['class-change', 'Foo', 'up', 2048, null],
+  ]);
+  assert.deepEqual(table('Δ count', '+20'), [
+    ['class-change', 'Foo', 'up', null, 20],
+  ]);
+  assert.deepEqual(table('Δ self', '+2048'), []);
+  // A saving is not a measurement, for detached DOM too.
+  assert.deepEqual(of('Freeing the detached subtrees would save 9 MB.'), []);
+  // A later heap phrase still makes the heap a subject.
+  assert.deepEqual(
+    of('`Foo` is 40% of the heap, and the heap grew by 20 MB.'),
+    [['heap-change', 'heap', 'up', 20 * MB, null]],
+  );
+  // The "s" of a contraction is not a snapshot label.
+  assert.deepEqual(of("`Foo` is large: it's 12 MB."), [
+    ['class-bytes', 'Foo', null, 12 * MB, null],
+  ]);
+  assert.deepEqual(of('Snapshot s 3 MB'), []);
+});
+
+test('numeric claims: a class name is resolved without a scan per lookup', () => {
+  class CountingMap extends Map {
+    scans = 0;
+    keys() {
+      this.scans++;
+      return super.keys();
+    }
+    entries() {
+      this.scans++;
+      return super.entries();
+    }
+    [Symbol.iterator]() {
+      this.scans++;
+      return super[Symbol.iterator]();
+    }
+  }
+  const classes = new CountingMap([
+    ['Foo', 1],
+    ['FOO', 2],
+    ['system / Context', 3],
+  ]);
+  for (let i = 0; i < 50; i++) {
+    assert.equal(resolveClass(`NoSuchClass${i}`, classes), null);
+  }
+  assert.equal(resolveClass('foo', classes), 'Foo');
+  assert.equal(resolveClass('Context', classes), 'system / Context');
+  assert.ok(classes.scans <= 1, `scanned the classes ${classes.scans} times`);
+});
+
+test('numeric claims: a retained-size scan past its budget leaves the claim unverifiable', () => {
+  const classes = new Map([['Foo', {count: 2, self: 64}]]);
+  const nodes = {
+    forEach(cb) {
+      for (let i = 0; i < 40_000; i++) cb({name: 'Foo', id: 10 + i});
+    },
+  };
+  const claims = extractNumericClaims('`Foo` retains 12 MB.');
+  assert.equal(claims[0].measure, 'retained');
+  beginAnalysisBudget(1);
+  const t0 = Date.now();
+  while (Date.now() - t0 < 5) {
+    // let the 1 ms budget run out
+  }
+  let facts;
+  try {
+    facts = measureSnapshot({nodes}, 'after', {classes, total: 64}, claims, {
+      retained: true,
+    });
+  } finally {
+    endAnalysisBudget();
+  }
+  assert.match(facts.retainedSkipped, /budget/);
+  const checked = checkNumericClaim(claims[0], facts, null);
+  assert.equal(checked.verdict, 'unverifiable');
+  assert.match(checked.why, /budget/);
+});
+
+test('numeric claims: a retained scan cut on one of two snapshots leaves the claim unverifiable', () => {
+  const cut = 'the retained-size scan ran past its budget (raise `timeout_ms`)';
+  const facts = (label, retained, skipped) => ({
+    label,
+    total: 100 * MB,
+    classes: new Map([['Foo', {count: 2, self: 64}]]),
+    retained: new Map(retained),
+    detached: null,
+    ...(skipped != null ? {retainedSkipped: skipped} : {}),
+  });
+  const [claim] = extractNumericClaims('`Foo` retains 12 MB.');
+  const measured = facts('m', [['Foo', 5 * MB]]);
+  for (const [after, before] of [
+    [facts('b', [], cut), measured],
+    [measured, facts('a', [], cut)],
+  ]) {
+    const checked = checkNumericClaim(claim, after, before);
+    assert.equal(checked.verdict, 'unverifiable', JSON.stringify(checked));
+    assert.match(checked.why, /budget/);
+  }
+  assert.equal(checkNumericClaim(claim, measured, measured).verdict, 'refuted');
+});
+
+test('numeric claims: verdicts against synthetic measurements', () => {
+  const facts = (label, total, classes, detached = null) => ({
+    label,
+    total,
+    classes: new Map(Object.entries(classes)),
+    retained: new Map(),
+    detached,
+  });
+  const before = facts('a', 100 * MB, {Foo: {count: 10, self: 10 * MB}});
+  const after = facts(
+    'b',
+    95 * MB,
+    {Foo: {count: 20, self: 12 * MB}},
+    {
+      detached: 4,
+      pinned: 4,
+      naiveSum: 15 * MB,
+      dedupedPinned: 9 * MB,
+      production: 9 * MB,
+      productionCount: 4,
+      exact: true,
+    },
+  );
+  const verdict = md =>
+    extractNumericClaims(md).map(
+      c => checkNumericClaim(c, after, before).verdict,
+    );
+  // The headline case: a growing leak in a heap that shrank.
+  assert.deepEqual(verdict('These are growing leaks.'), ['refuted']);
+  assert.deepEqual(verdict('The heap shrank by 5 MB.'), ['confirmed']);
+  assert.deepEqual(verdict("The heap hasn't grown."), ['confirmed']);
+  assert.deepEqual(verdict("The heap didn't grow."), ['confirmed']);
+  assert.deepEqual(verdict('The heap did not change.'), ['refuted']);
+  assert.deepEqual(verdict('This is not a growing leak.'), []);
+  assert.deepEqual(verdict('The heap grew from 100 MB to 95 MB.'), ['refuted']);
+  assert.deepEqual(verdict('The heap went from 100 MB to 95 MB.'), [
+    'confirmed',
+  ]);
+  assert.deepEqual(verdict('`Foo` grew by 2 MB.'), ['confirmed']);
+  assert.deepEqual(verdict('`Foo` grew by 9 MB.'), ['refuted']);
+  assert.deepEqual(verdict('`Foo` has 20 instances.'), ['confirmed']);
+  assert.deepEqual(verdict('`Bar` has 20 instances.'), ['unverifiable']);
+  assert.deepEqual(verdict('Detached DOM totals 9 MB.'), ['confirmed']);
+  const naive = extractNumericClaims('Detached DOM totals 15 MB.').map(c =>
+    checkNumericClaim(c, after, before),
+  );
+  assert.equal(naive[0].verdict, 'refuted');
+  assert.match(naive[0].why, /per-node sum/);
+  // One snapshot: a change is unverifiable, a size is checked.
+  const one = md =>
+    extractNumericClaims(md).map(
+      c => checkNumericClaim(c, after, null).verdict,
+    );
+  assert.deepEqual(one('`Foo` grows every cycle.'), ['unverifiable']);
+  assert.deepEqual(one('These are growing leaks.'), ['unverifiable']);
+  assert.deepEqual(one('`Foo` has 20 instances.'), ['confirmed']);
+});
+
+test('report says growing leak but the heap shrank: refuted, with the measured number', async () => {
+  const {res, text} = await lintText({
+    text: [
+      '# Findings',
+      '',
+      'These are growing leaks that will crash the tab.',
+      'heap_grew=no, -5 MB overall.',
+      '`ItemFixture` grew by 6 MB (+6 objects).',
+      '`ItemFixture` has 10 instances, 10 MB self.',
+      '`ItemFixture` has 25 instances.',
+      'Detached DOM: 15 MB across 4 detached nodes.',
+      'Detached DOM retains 9 MB.',
+      '',
+      '| Class | Count | Self |',
+      '| --- | ---: | ---: |',
+      '| `ItemFixture` | 10 | 12 MB |',
+    ].join('\n'),
+    before: beforeSnap,
+    after: afterSnap,
+  });
+  const rows = res.structuredContent.numeric.rows;
+  const at = (line, kind) =>
+    rows.filter(r => r.line === line && r.kind === kind);
+  assert.equal(at(3, 'heap-change')[0].verdict, 'refuted', text);
+  assert.match(at(3, 'heap-change')[0].measured, /−5\.0 MB/, text);
+  assert.match(at(3, 'heap-change')[0].why, /grew, but it shrank/, text);
+  assert.equal(at(4, 'heap-change')[0].verdict, 'confirmed', text);
+  assert.deepEqual(
+    at(5, 'class-change').map(r => r.verdict),
+    ['confirmed', 'confirmed'],
+    text,
+  );
+  assert.equal(at(6, 'class-count')[0].verdict, 'confirmed', text);
+  assert.equal(at(6, 'class-bytes')[0].verdict, 'confirmed', text);
+  assert.equal(at(7, 'class-count')[0].verdict, 'refuted', text);
+  assert.match(at(7, 'class-count')[0].measured, /^10 \(/, text);
+  assert.equal(at(8, 'detached-bytes')[0].verdict, 'refuted', text);
+  assert.match(at(8, 'detached-bytes')[0].why, /per-node sum/, text);
+  assert.equal(at(8, 'detached-count')[0].verdict, 'confirmed', text);
+  assert.equal(at(9, 'detached-bytes')[0].verdict, 'confirmed', text);
+  assert.equal(at(13, 'class-count')[0].verdict, 'confirmed', text);
+  assert.equal(at(13, 'class-bytes')[0].verdict, 'refuted', text);
+  assert.match(text, /^## Claim check: \d+ numeric claim\(s\): /);
+  assert.match(text, /\*\*Fix before finalizing:\*\* line 3 \(heap change\)/);
+  assert.match(text, /_Not checked: retainer paths/);
+});
+
+test('one snapshot: a change claim is unverifiable, and nothing found says so', async () => {
+  const {res, text} = await lintText({
+    text: '`ItemFixture` grows every cycle.\n`ItemFixture` has 10 instances.',
+    file_path: afterSnap,
+  });
+  const rows = res.structuredContent.numeric.rows;
+  assert.deepEqual(
+    rows.map(r => [r.kind, r.verdict]),
+    [
+      ['class-change', 'unverifiable'],
+      ['class-count', 'confirmed'],
+    ],
+    text,
+  );
+  assert.match(text, /a change needs two snapshots/);
+  const none = await lintText({
+    text: 'The store keeps every item.',
+    file_path: afterSnap,
+  });
+  assert.match(none.text, /^## Claim check: NO NUMERIC CLAIM FOUND/);
+  assert.equal(none.res.structuredContent.numeric.claims, 0);
+});
+
+test('inputs: text or path, and snapshots or a ladder', async () => {
+  const both = await lintText({text: 'x', path: report, file_path: afterSnap});
+  assert.match(both.text, /not both/);
+  const neither = await lintText({text: 'The heap grew.'});
+  assert.match(neither.text, /pass `file_path`/);
+  const half = await lintText({text: 'The heap grew.', before: beforeSnap});
+  assert.match(half.text, /`before` and `after` go together/);
+});

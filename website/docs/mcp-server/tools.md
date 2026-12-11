@@ -15,7 +15,7 @@ prints with `memlab_tools`.
 | [Heap composition](./tools/composition.md) | What is this heap actually made of? | 45 |
 | [Growth and leaks](./tools/growth.md) | Is anything growing — and is it a leak? | 43 |
 | [Retention](./tools/retention.md) | Who owns the growth / why is X retained? | 36 |
-| [Measurement artifacts](./tools/artifacts.md) | Is it real, or a measurement artifact? | 6 |
+| [Measurement artifacts](./tools/artifacts.md) | Is it real, or a measurement artifact? | 7 |
 | [Detached DOM and listeners](./tools/dom.md) | Detached DOM and event listeners | 6 |
 | [Collections and caches](./tools/collections.md) | Collections and caches | 15 |
 | [Strings and duplication](./tools/strings.md) | Strings and duplication | 8 |

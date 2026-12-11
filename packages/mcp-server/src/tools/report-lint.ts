@@ -9,21 +9,40 @@
  */
 
 /**
- * Check a written leak report against the ladder it is about.
+ * Check a written leak report against the ladder it is about, or a draft's
+ * numbers against the snapshots it is about.
  *
  * A report is where a wrong verdict does its damage: a row the gate failed is
  * called "a production leak", a plateau "unbounded", a path that survives the
  * dev cut "dev-only". This reads the report's claims (a population named in
  * backticks and a classification word on the same line, or under a heading
  * that names it), recomputes each population with the leak gate on the
- * ladder, and lists every claim the numbers contradict.
+ * ladder, and lists every claim the numbers contradict. With one or two
+ * snapshots it also checks the numeric claims (report-claims.ts).
  */
 
 import fs from 'fs';
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {z} from 'zod';
+import {
+  armScanBudgetFor,
+  resolveRungs,
+  scaledTimeoutMs,
+  withSnapshotAt,
+} from '../snapshot-borrow.js';
 import {structuredResult} from '../structured.js';
 import {clampLabel, errorResult, formatNumber} from '../utils.js';
+import {
+  type CheckedClaim,
+  checkNumericClaim,
+  classesOf,
+  extractNumericClaims,
+  measureSnapshot,
+  type NumericClaim,
+  renderClaimCheck,
+  resolveClass,
+  type SnapshotFacts,
+} from './report-claims.js';
 import {
   computeVerdictTable,
   type VerdictRow,
@@ -313,7 +332,8 @@ function lintTable(rows: readonly LintRow[]): string[] {
 }
 
 export interface ReportLintParams {
-  path: string;
+  /** The report's markdown (from `path` or `text`). */
+  markdown: string;
   run_dir?: string;
   paths?: string[];
   handles?: string[];
@@ -332,7 +352,7 @@ export async function lintReport(p: ReportLintParams): Promise<{
   /** Names written without backticks that no verdict row has: prose. */
   proseNames: string[];
 }> {
-  const claims = parseReportClaims(fs.readFileSync(p.path, 'utf8'));
+  const claims = parseReportClaims(p.markdown);
   const input: VerdictTableInput = {
     run_dir: p.run_dir,
     paths: p.paths,
@@ -435,12 +455,176 @@ export function unnamedClaimLines(
   return out;
 }
 
+/**
+ * The numeric claims of `markdown`, checked against one snapshot or a
+ * before/after pair (paths or resident handles).
+ */
+export async function checkClaimsAgainstSnapshots(p: {
+  markdown: string;
+  file_path?: string;
+  before?: string;
+  after?: string;
+  timeout_ms?: number;
+}): Promise<{
+  rows: CheckedClaim[];
+  after: string;
+  before: string | null;
+}> {
+  const refs =
+    p.file_path != null && p.file_path !== ''
+      ? [p.file_path]
+      : [p.before as string, p.after as string];
+  const {rungs} = resolveRungs(refs);
+  const target = rungs[rungs.length - 1];
+  const base = rungs.length > 1 ? rungs[0] : null;
+  let claims: NumericClaim[] = [];
+  let after: SnapshotFacts | null = null;
+  armScanBudgetFor(scaledTimeoutMs(target.sizeMB, p.timeout_ms));
+  await withSnapshotAt(target.localPath, s => {
+    const classes = classesOf(s);
+    claims = extractNumericClaims(
+      p.markdown,
+      n => resolveClass(n, classes.classes) != null,
+    );
+    after = measureSnapshot(s, target.label, classes, claims, {
+      retained: true,
+    });
+  });
+  let before: SnapshotFacts | null = null;
+  if (base != null && claims.length > 0) {
+    armScanBudgetFor(scaledTimeoutMs(base.sizeMB, p.timeout_ms));
+    await withSnapshotAt(base.localPath, s => {
+      before = measureSnapshot(s, base.label, classesOf(s), claims, {
+        retained: false,
+      });
+    });
+  }
+  const a = after as SnapshotFacts | null;
+  if (a == null) throw new Error(`Could not read ${target.label}.`);
+  return {
+    rows: claims.map(c => checkNumericClaim(c, a, before)),
+    after: target.label,
+    before: base?.label ?? null,
+  };
+}
+
+type LadderArgs = Omit<ReportLintParams, 'markdown'>;
+
+/** The ladder lint: each named population recomputed with the leak gate. */
+async function ladderLintSection(
+  params: LadderArgs,
+  markdown: string,
+): Promise<{text: string; data: Record<string, unknown>}> {
+  const res = await lintReport({...params, markdown});
+  const unnamed = unnamedClaimLines(markdown, res.proseNames);
+  const unnamedNote =
+    unnamed.length > 0
+      ? `**${formatNumber(unnamed.length)} line(s) state a classification but name no population, so they were NOT checked** (line ${unnamed.slice(0, 12).join(', ')}${unnamed.length > 12 ? ', …' : ''}): write the population as memlab_verdict_table prints its Key, in backticks (\`Logger.logs\`).`
+      : null;
+  if (res.claims === 0) {
+    return {
+      text:
+        '## Report lint: NOTHING WAS CHECKED\n\n' +
+        'No claims found: no line names a population (in backticks, or a dotted name such as `Logger.logs` that a verdict row has) next to a classification ("production leak", "unbounded", "dev-only", "bounded", "transient", "not a leak"). A clean result here says nothing about the report: wrap each population name in backticks as memlab_verdict_table prints its Key and run it again.' +
+        (unnamedNote != null ? `\n\n${unnamedNote}` : ''),
+      data: {claims: 0, rows: [], unchecked_lines: unnamed},
+    };
+  }
+  const bad = res.rows.filter(r => r.verdict === 'contradiction');
+  const missing = res.rows.filter(r => r.verdict === 'not-found');
+  const ambiguous = res.rows.filter(r => r.verdict === 'ambiguous');
+  const lines = [
+    `## Report lint: ${formatNumber(res.claims)} claim(s), ${formatNumber(bad.length)} contradiction(s)${ambiguous.length > 0 ? `, ${formatNumber(ambiguous.length)} ambiguous` : ''}${missing.length > 0 ? `, ${formatNumber(missing.length)} not on the ladder` : ''}`,
+    '',
+    `Ladder: ${res.labels.length} rungs (${res.labels[0] ?? '?'} → ${res.labels[res.labels.length - 1] ?? '?'})${res.settleLabel != null ? `, settle \`${res.settleLabel}\`` : ', no settle rung'}. Each claim is recomputed with the leak gate (memlab_validate_finding).`,
+    '',
+    ...lintTable(res.rows),
+    ...(unnamedNote != null ? ['', unnamedNote] : []),
+  ];
+  if (bad.length > 0) {
+    lines.push(
+      '',
+      `**Fix before filing:** ${bad.map(r => `line ${r.claim.line} \`${clampLabel(r.claim.key, 60)}\``).join(', ')}. Change the claim to the gate's class, or name the evidence (tool call and reading) that overturns it; \`memlab_counterevidence\` gives the strongest reason against a leak claim.`,
+    );
+  }
+  if (ambiguous.length > 0) {
+    lines.push(
+      '',
+      `**Name one population:** ${ambiguous.map(r => `line ${r.claim.line} \`${clampLabel(r.claim.key, 60)}\``).join(', ')} match several populations, so the claim was not checked against any one of them.`,
+    );
+  }
+  if (missing.length > 0) {
+    lines.push(
+      '',
+      '_Not on the ladder: the name matched no verdict row; copy the Key from memlab_verdict_table, or gate the population with memlab_validate_finding._',
+    );
+  }
+  return {
+    text: lines.join('\n'),
+    data: {
+      claims: res.claims,
+      contradictions: bad.length,
+      ambiguous: ambiguous.length,
+      unchecked_lines: unnamed,
+      rows: res.rows.map(r => ({
+        line: r.claim.line,
+        key: r.claim.key,
+        claims: r.claim.claims,
+        verdict: r.verdict,
+        why: r.why,
+        matched: r.row?.key ?? null,
+        shape: r.row?.shape.shape ?? null,
+        last_delta: r.row?.shape.lastDelta ?? null,
+        owner_kind: r.row?.ownerKind ?? null,
+        gate:
+          r.row == null
+            ? null
+            : r.row.gate.pass
+              ? 'PASS'
+              : `FAIL ${r.row.gate.classification}`,
+      })),
+    },
+  };
+}
+
+const given = (v: string | undefined): v is string => v != null && v !== '';
+
 export function registerReportLint(server: McpServer): void {
   server.tool(
     'memlab_report_lint',
-    'Check a written leak report (markdown) against its ladder before it is filed. Reads each claim — a population named in backticks (a class, a collection key such as `Logger.logs`, as memlab_verdict_table prints it), or a dotted name such as Logger.logs written without them when a verdict row has that name, with a classification on the same line or under a heading that names it: "production leak", "unbounded", "dev-only", "bounded" / "plateau" / "one-time", "transient", "not a leak" — recomputes that population with the leak gate on the ladder (`run_dir`, or `paths` / `handles` oldest first with the settle rung), and flags every contradiction: "claims unbounded, but the last-interval Δ is 0", "claims dev-only, but a production path survives the dev cut", "claims a production leak, but the leak gate FAILs <class>", "claims bounded, but the gate PASSes". A key that matches several populations with one of them passing is AMBIGUOUS, as in memlab_validate_finding, and is not checked against any one of them. Lines that state a classification but name no population are counted as not checked, and a report with no named claim says NOTHING WAS CHECKED. The last step of a ladder report: fix every CONTRADICTION row (or name the evidence that overturns the gate) before filing.',
+    'Check a written leak report, or a draft of findings, against the measurements before it is finalized: run it as the last step of every write-up. The report is a markdown file (`path`) or the draft inline (`text`). ' +
+      'With one or two SNAPSHOTS (`file_path`, or `before` and `after`, paths or resident handles) it checks the numeric claims and returns each as confirmed, REFUTED (with the measured number) or unverifiable: the heap grew / shrank / stayed flat, by how much or "from A to B", `heap_grew=yes|no`, and a "growing leak" when the heap shrank; the heap total; a class named in backticks (or a CamelCase class name) with a byte size (self, or dominator-deduped retained when the sentence says "retains"), an object count, or a change of either; the detached-DOM total, which must be the dominator-deduped figure (a quoted per-node sum that double-counts nested subtrees is refuted as such) or node count. A change ("X grows") with one snapshot is unverifiable. Sentences and table rows are read by pattern, not free-form: retainer paths, causes, savings and what-if figures, percentages and rates are listed as not checked. ' +
+      'With a LADDER (`run_dir`, or `paths` / `handles` oldest first with the settle rung) it reads each classification claim — a population named in backticks (a class, a collection key such as `Logger.logs`, as memlab_verdict_table prints it), or a dotted name such as Logger.logs written without them when a verdict row has that name, with "production leak", "unbounded", "dev-only", "bounded" / "plateau" / "one-time", "transient" or "not a leak" on the same line or under a heading that names it — recomputes that population with the leak gate, and flags every contradiction: "claims unbounded, but the last-interval Δ is 0", "claims dev-only, but a production path survives the dev cut", "claims a production leak, but the leak gate FAILs <class>", "claims bounded, but the gate PASSes". A key that matches several populations with one of them passing is AMBIGUOUS, as in memlab_validate_finding. Lines that state a classification but name no population are counted as not checked, and a report with no named claim says NOTHING WAS CHECKED. ' +
+      'Pass both to run both checks. Fix every REFUTED and CONTRADICTION row (or name the evidence that overturns it) before filing.',
     {
-      path: z.string().describe('The markdown report to check.'),
+      path: z
+        .string()
+        .optional()
+        .describe('The markdown report to check (or pass `text`).'),
+      text: z
+        .string()
+        .optional()
+        .describe(
+          'The draft findings inline, as markdown, instead of a `path`.',
+        ),
+      file_path: z
+        .string()
+        .optional()
+        .describe(
+          'One snapshot (path or resident handle) to check the numeric claims against. A change cannot be checked against one snapshot.',
+        ),
+      before: z
+        .string()
+        .optional()
+        .describe(
+          'The earlier snapshot (path or resident handle) for the numeric claims; pass with `after`.',
+        ),
+      after: z
+        .string()
+        .optional()
+        .describe(
+          'The later snapshot (path or resident handle) for the numeric claims; pass with `before`.',
+        ),
       run_dir: z
         .string()
         .optional()
@@ -476,94 +660,100 @@ export function registerReportLint(server: McpServer): void {
         .number()
         .int()
         .optional()
-        .describe('Scan budget per rung (default scaled from its size).'),
+        .describe(
+          'Scan budget per rung or snapshot (default scaled from its size).',
+        ),
     },
     async params => {
       try {
-        if (!fs.existsSync(params.path)) {
+        const hasPath = given(params.path);
+        const hasText = params.text != null && params.text.trim() !== '';
+        if (hasPath === hasText) {
+          return errorResult(
+            new Error(
+              hasPath
+                ? 'Pass the report as `path` or as `text`, not both.'
+                : 'Pass the report: `path` (a markdown file) or `text` (the draft inline).',
+            ),
+          );
+        }
+        if (hasPath && !fs.existsSync(params.path as string)) {
           return errorResult(
             new Error(`\`path\`: no such report: ${params.path}`),
           );
         }
-        if (
-          (params.run_dir == null || params.run_dir === '') &&
-          (params.paths ?? []).length + (params.handles ?? []).length === 0
-        ) {
+        const markdown = hasPath
+          ? fs.readFileSync(params.path as string, 'utf8')
+          : (params.text as string);
+        const ladder =
+          given(params.run_dir) ||
+          (params.paths ?? []).length + (params.handles ?? []).length > 0;
+        const single = given(params.file_path);
+        const pair = given(params.before) || given(params.after);
+        if (single && pair) {
           return errorResult(
             new Error(
-              'memlab_report_lint reads a ladder: pass `run_dir` or `paths` / `handles` (oldest first, with the settle rung).',
+              'Pass `file_path` (one snapshot) or `before` and `after` (two), not both.',
             ),
           );
         }
-        const res = await lintReport(params);
-        const unnamed = unnamedClaimLines(
-          fs.readFileSync(params.path, 'utf8'),
-          res.proseNames,
-        );
-        const unnamedNote =
-          unnamed.length > 0
-            ? `**${formatNumber(unnamed.length)} line(s) state a classification but name no population, so they were NOT checked** (line ${unnamed.slice(0, 12).join(', ')}${unnamed.length > 12 ? ', …' : ''}): write the population as memlab_verdict_table prints its Key, in backticks (\`Logger.logs\`).`
-            : null;
-        if (res.claims === 0) {
-          return structuredResult(
-            '## Report lint: NOTHING WAS CHECKED\n\n' +
-              'No claims found: no line names a population (in backticks, or a dotted name such as `Logger.logs` that a verdict row has) next to a classification ("production leak", "unbounded", "dev-only", "bounded", "transient", "not a leak"). A clean result here says nothing about the report: wrap each population name in backticks as memlab_verdict_table prints its Key and run it again.' +
-              (unnamedNote != null ? `\n\n${unnamedNote}` : ''),
-            {claims: 0, rows: [], unchecked_lines: unnamed},
+        if (pair && !(given(params.before) && given(params.after))) {
+          return errorResult(
+            new Error(
+              '`before` and `after` go together; for one snapshot pass `file_path`.',
+            ),
           );
         }
-        const bad = res.rows.filter(r => r.verdict === 'contradiction');
-        const missing = res.rows.filter(r => r.verdict === 'not-found');
-        const ambiguous = res.rows.filter(r => r.verdict === 'ambiguous');
-        const lines = [
-          `## Report lint: ${formatNumber(res.claims)} claim(s), ${formatNumber(bad.length)} contradiction(s)${ambiguous.length > 0 ? `, ${formatNumber(ambiguous.length)} ambiguous` : ''}${missing.length > 0 ? `, ${formatNumber(missing.length)} not on the ladder` : ''}`,
-          '',
-          `Ladder: ${res.labels.length} rungs (${res.labels[0] ?? '?'} → ${res.labels[res.labels.length - 1] ?? '?'})${res.settleLabel != null ? `, settle \`${res.settleLabel}\`` : ', no settle rung'}. Each claim is recomputed with the leak gate (memlab_validate_finding).`,
-          '',
-          ...lintTable(res.rows),
-          ...(unnamedNote != null ? ['', unnamedNote] : []),
-        ];
-        if (bad.length > 0) {
-          lines.push(
-            '',
-            `**Fix before filing:** ${bad.map(r => `line ${r.claim.line} \`${clampLabel(r.claim.key, 60)}\``).join(', ')}. Change the claim to the gate's class, or name the evidence (tool call and reading) that overturns it; \`memlab_counterevidence\` gives the strongest reason against a leak claim.`,
+        if (!ladder && !single && !pair) {
+          return errorResult(
+            new Error(
+              'memlab_report_lint checks against snapshots or a ladder: pass `file_path` (one snapshot) or `before` and `after` for the numeric claims, and/or `run_dir` or `paths` / `handles` (oldest first, with the settle rung) for the leak classifications.',
+            ),
           );
         }
-        if (ambiguous.length > 0) {
-          lines.push(
-            '',
-            `**Name one population:** ${ambiguous.map(r => `line ${r.claim.line} \`${clampLabel(r.claim.key, 60)}\``).join(', ')} match several populations, so the claim was not checked against any one of them.`,
+        const sections: string[] = [];
+        let data: Record<string, unknown> = {};
+        if (single || pair) {
+          const res = await checkClaimsAgainstSnapshots({
+            markdown,
+            file_path: params.file_path,
+            before: params.before,
+            after: params.after,
+            timeout_ms: params.timeout_ms,
+          });
+          sections.push(
+            renderClaimCheck(res.rows, {
+              after: res.after,
+              before: res.before,
+            }).join('\n'),
           );
+          const count = (v: string) =>
+            res.rows.filter(r => r.verdict === v).length;
+          data.numeric = {
+            claims: res.rows.length,
+            confirmed: count('confirmed'),
+            refuted: count('refuted'),
+            unverifiable: count('unverifiable'),
+            rows: res.rows.map(r => ({
+              line: r.claim.line,
+              kind: r.claim.kind,
+              subject: r.claim.subject,
+              says: r.claim.says,
+              verdict: r.verdict,
+              measured: r.measured,
+              why: r.why,
+            })),
+          };
         }
-        if (missing.length > 0) {
-          lines.push(
-            '',
-            '_Not on the ladder: the name matched no verdict row; copy the Key from memlab_verdict_table, or gate the population with memlab_validate_finding._',
+        if (ladder) {
+          const {text, data: ladderData} = await ladderLintSection(
+            params,
+            markdown,
           );
+          sections.push(text);
+          data = {...ladderData, ...data};
         }
-        return structuredResult(lines.join('\n'), {
-          claims: res.claims,
-          contradictions: bad.length,
-          ambiguous: ambiguous.length,
-          unchecked_lines: unnamed,
-          rows: res.rows.map(r => ({
-            line: r.claim.line,
-            key: r.claim.key,
-            claims: r.claim.claims,
-            verdict: r.verdict,
-            why: r.why,
-            matched: r.row?.key ?? null,
-            shape: r.row?.shape.shape ?? null,
-            last_delta: r.row?.shape.lastDelta ?? null,
-            owner_kind: r.row?.ownerKind ?? null,
-            gate:
-              r.row == null
-                ? null
-                : r.row.gate.pass
-                  ? 'PASS'
-                  : `FAIL ${r.row.gate.classification}`,
-          })),
-        });
+        return structuredResult(sections.join('\n\n'), data);
       } catch (err) {
         return errorResult(err);
       }

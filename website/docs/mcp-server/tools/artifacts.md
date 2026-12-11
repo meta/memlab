@@ -19,3 +19,4 @@ in a session. Try them in the order listed.
 | `memlab_dev_artifacts` | Memory retained ONLY by dev/automation roots — DevTools, extensions, React Fast Refresh, the a11y cache. Run before calling anything a production leak; `node_ids` splits named objects into tooling-only and app-held bytes, with a path that avoids the tooling. |
 | `memlab_explain_delta` | Sums the OTHER artifact family — V8 engine code (JIT warmup, code flushing) — in its own line; dev_artifacts does not count it. Read both. |
 | `memlab_check_health` | Prioritized triage that separates likely-real from likely-noise. |
+| `memlab_report_lint` | Verify a claim before it goes in a report: pass the draft as `text` with `file_path` (or `before` / `after`), and each numeric claim (the heap grew or shrank, a class's bytes or count, the detached total) comes back confirmed, refuted with the measured number, or unverifiable. |
