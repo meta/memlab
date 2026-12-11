@@ -275,3 +275,183 @@ test('a growth lead prints signed bytes; other leads a size', async () => {
     /^2(\.0+)? MB$/,
   );
 });
+
+test('class byte deltas: the top classes by Δ self size, growers only', () => {
+  const {classDeltaRows} = sweep;
+  const hist = entries =>
+    new Map(
+      Object.entries(entries).map(([k, [count, selfSize]]) => [
+        k,
+        {count, selfSize},
+      ]),
+    );
+  const base = hist({
+    'object::Item': [4, 400],
+    'native::system / JSArrayBufferData': [2, 1_000],
+    'object::Gone': [9, 900],
+    'closure::onTick': [1, 50],
+  });
+  const target = hist({
+    'object::Item': [10, 1_000],
+    'native::system / JSArrayBufferData': [3, 80_000],
+    'closure::onTick': [1, 50],
+    'object::New': [1, 10],
+  });
+  assert.deepEqual(
+    classDeltaRows(base, target, 10).map(r => [
+      r.name,
+      r.type,
+      r.after - r.before,
+      r.countDelta,
+    ]),
+    [
+      ['system / JSArrayBufferData', 'native', 79_000, 1],
+      ['Item', 'object', 600, 6],
+      ['New', 'object', 10, 1],
+    ],
+  );
+  assert.equal(classDeltaRows(base, target, 1).length, 1);
+});
+
+test('detached headline: the deduped figure, a partial one as a lower bound, a skipped scan with a pointer', () => {
+  const {detachedHeadline} = sweep;
+  const MB = 1024 * 1024;
+  const totals = {
+    detached: 4,
+    pinned: 4,
+    naiveSum: 15 * MB,
+    dedupedPinned: 9 * MB,
+    production: 9 * MB,
+    productionCount: 4,
+    exact: true,
+  };
+  const full = detachedHeadline(totals, 60_000);
+  assert.match(
+    full,
+    /^\*\*Detached DOM:\*\* 9\.0 MB reclaimable, dominator-deduped/,
+  );
+  assert.doesNotMatch(full, /15\.0 MB/);
+  const partial = detachedHeadline(
+    {...totals, production: 5 * MB, partial: {done: 2, of: 4}},
+    60_000,
+  );
+  assert.match(
+    partial,
+    /at least 5\.0 MB reclaimable \(PARTIAL, a lower bound/,
+  );
+  assert.match(partial, /after 2 of 4 nodes/);
+  const skipped = detachedHeadline(null, 60_000);
+  assert.match(skipped, /skipped \(the scan ran past its 60s section budget\)/);
+  assert.match(skipped, /memlab_detached_dom/);
+  assert.equal(
+    detachedHeadline(
+      {...totals, detached: 0, pinned: 0, productionCount: 0},
+      1,
+    ),
+    '**Detached DOM:** none.',
+  );
+  assert.match(
+    detachedHeadline({...totals, productionCount: 1}, 1),
+    /3 dev-only or browser-context nodes left out/,
+  );
+});
+
+test('the whole reply stays within the budget: header, notes, residual call and timings included', () => {
+  const {assembleSweepText} = sweep;
+  const header = '> Snapshots: before.heapsnapshot → after.heapsnapshot';
+  const tail = '## 12. Next step\n```\nmemlab_residual({explained: []})\n```';
+  const timings = Array.from({length: 16}, (_, i) => `s${i} 12.3s`).join(' · ');
+  const text = assembleSweepText({
+    snapshotText: 'S'.repeat(30_000),
+    ladderText: '## Class byte deltas\n' + 'L'.repeat(10_000),
+    notes: '> ⚠ **Skipped**: detached.',
+    tail,
+    timings,
+    header,
+    budget: 15_000,
+  });
+  assert.ok(
+    header.length + 2 + text.length <= 15_000,
+    `reply is ${header.length + 2 + text.length} chars`,
+  );
+  assert.ok(text.includes(tail), 'the residual call is never cut');
+  assert.ok(text.endsWith(`**Timings:** ${timings}`));
+  assert.ok(text.includes('## Class byte deltas'));
+  assert.ok(text.includes('**Skipped**'));
+});
+
+test('a before/after sweep leads with the deduped detached figure and lists class byte deltas, within 15 KB', async () => {
+  const os = await import('os');
+  const {z} = await import('zod');
+  const {storeFixtureRows, writeTinySnapshot} =
+    await import('./fixtures/tiny-heap.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sweep-delta-'));
+  try {
+    const before = writeTinySnapshot(
+      path.join(dir, 'before.heapsnapshot'),
+      storeFixtureRows({items: 4, buffer: true, detached: false}),
+    );
+    const after = writeTinySnapshot(
+      path.join(dir, 'after.heapsnapshot'),
+      storeFixtureRows({items: 10, buffer: false, detached: true}),
+    );
+    // The swept snapshot is resident, as after a load.
+    const hs = await import(
+      pathToFileURL(path.join(here, '..', 'dist', 'heap-state.js')).href
+    );
+    const heapAnalysis = (await import('@memlab/heap-analysis')).default;
+    const snap = await heapAnalysis.getFullHeapFromFile(after);
+    hs.setSnapshot(
+      snap,
+      after,
+      {
+        fileName: 'after.heapsnapshot',
+        nodeCount: snap.nodes.length,
+        edgeCount: snap.edges.length,
+        totalSize: 0,
+        env: 'browser',
+      },
+      {replace: false},
+    );
+    let shape;
+    let handler;
+    sweep.registerSweep({
+      tool: (...a) => {
+        shape = a[2];
+        handler = a.at(-1);
+      },
+    });
+    const res = await handler(
+      z.object(shape).parse({paths: [before, after]}),
+      {},
+    );
+    const text = res.content.map(c => c.text).join('\n');
+    assert.ok(!res.isError, text);
+    assert.match(
+      text,
+      /\*\*Detached DOM:\*\* 9\.0 MB reclaimable, dominator-deduped, across 4 pinned production nodes of 4 detached/,
+      text,
+    );
+    assert.doesNotMatch(text, /15\.0 MB/, text);
+    assert.match(
+      text,
+      /## Class byte deltas `before\.heapsnapshot` → `after\.heapsnapshot`/,
+      text,
+    );
+    assert.match(
+      text,
+      /- \*\*Heap:\*\* 24\.0 MB → 19\.0 MB \(−5\.0 MB total self size\)/,
+      text,
+    );
+    assert.match(
+      text,
+      /- `ItemFixture` \+6\.0 MB \(4\.0 MB → 10\.0 MB\), \+6 objects/,
+      text,
+    );
+    assert.match(text, /`Detached <div> \(native\)` \+3\.0 MB/, text);
+    assert.doesNotMatch(text, /`BufferFixture`/, text);
+    assert.ok(text.length <= 15_000, `reply is ${text.length} chars`);
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});

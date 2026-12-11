@@ -748,7 +748,8 @@ Ladder analyses can take longer than the assistant waits for a tool call.
   to change it for one call (`0` for no limit, the eval scripts included),
   and `MEMLAB_ANALYSIS_TIMEOUT_MS` changes it for all calls. A scan that runs past it returns "analysis stopped" instead of
   blocking the server. `memlab_sweep` gives each section its own limit and
-  lists the sections that ran out. `memlab_detached_dom` keeps its work: a
+  lists the sections that ran out; a skipped detached-DOM headline points to
+  `memlab_detached_dom`, and one whose dedup ran out is a lower bound. `memlab_detached_dom` keeps its work: a
   census that runs out returns the groups or nodes found so far, labelled
   PARTIAL with the share of the heap scanned (a lower bound, not the total).
   Its `timeout_ms` is the limit for the whole call, ladder rungs and

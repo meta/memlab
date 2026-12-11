@@ -8,10 +8,9 @@
  * @oncall memory_lab
  */
 
-import type {IHeapSnapshot} from '@memlab/core';
+import type {IHeapNode, IHeapSnapshot} from '@memlab/core';
 import memlabCore from '@memlab/core';
-import {tickAnalysis} from '../analysis-budget.js';
-import {boundedDominatorRetainedSize} from '../utils.js';
+import {ScanTimeoutError, tickAnalysis} from '../analysis-budget.js';
 import {classifyDevOnly} from './dev-artifacts.js';
 import {
   detachedDevReach,
@@ -41,9 +40,69 @@ export interface DetachedTotals {
   productionCount: number;
   /** False when a dominator walk was cut short (the figure is an upper bound). */
   exact: boolean;
+  /**
+   * With `partial`: the budget ran out while deduping, after `done` of `of`
+   * production nodes (largest first). Both figures are then lower bounds.
+   */
+  partial?: {done: number; of: number};
 }
 
-export function detachedTotals(s: IHeapSnapshot): DetachedTotals {
+/**
+ * Dominator-deduped retained size of `ids`: a node counts unless another of
+ * them dominates it. Largest first, so a sum cut short by the budget is as
+ * close to the whole as it can be; `partial` returns that sum instead of
+ * throwing.
+ */
+function dedupedRetained(
+  ids: readonly number[],
+  s: IHeapSnapshot,
+  partial: boolean,
+): {retained: number; exact: boolean; done: number; of: number} {
+  const set = new NumericSet(ids);
+  const nodes = ids
+    .map(id => s.getNodeById(id))
+    .filter((n): n is IHeapNode => n != null)
+    .sort((a, b) => b.retainedSize - a.retainedSize);
+  let retained = 0;
+  let exact = nodes.length === ids.length;
+  let done = 0;
+  try {
+    for (const node of nodes) {
+      let cur = node.dominatorNode ?? null;
+      let dominated = false;
+      for (let steps = 0; cur != null && cur.id !== node.id; steps++) {
+        tickAnalysis();
+        if (steps >= 500) {
+          exact = false;
+          break;
+        }
+        if (set.has(cur.id)) {
+          dominated = true;
+          break;
+        }
+        const next: IHeapNode | null = cur.dominatorNode ?? null;
+        if (next == null || next.id === cur.id) break;
+        cur = next;
+      }
+      if (!dominated) retained += node.retainedSize;
+      done++;
+    }
+  } catch (e) {
+    if (!partial || !(e instanceof ScanTimeoutError)) throw e;
+  }
+  return {retained, exact, done, of: nodes.length};
+}
+
+/**
+ * The totals. The scan for detached nodes runs under the active budget and
+ * throws when it runs out; with `partial`, the dedup after it stops early
+ * and says so instead.
+ */
+export function detachedTotals(
+  s: IHeapSnapshot,
+  opts: {partial?: boolean} = {},
+): DetachedTotals {
+  const partialOk = opts.partial === true;
   const {devRoots, reached} = detachedDevReach(s);
   const contexts = findBrowserOwnedContexts(s);
   const pinnedIds: number[] = [];
@@ -61,18 +120,20 @@ export function detachedTotals(s: IHeapSnapshot): DetachedTotals {
     if (isBrowserOwned(node, contexts)) return;
     productionIds.push(node.id);
   });
-  const all = boundedDominatorRetainedSize(new NumericSet(pinnedIds), s);
-  const production =
-    productionIds.length === pinnedIds.length
-      ? all
-      : boundedDominatorRetainedSize(new NumericSet(productionIds), s);
+  const production = dedupedRetained(productionIds, s, partialOk);
+  const all =
+    production.done < production.of || productionIds.length === pinnedIds.length
+      ? production
+      : dedupedRetained(pinnedIds, s, partialOk);
+  const cut = [production, all].find(d => d.done < d.of);
   return {
     detached,
     pinned: pinnedIds.length,
     naiveSum,
-    dedupedPinned: all.retained,
+    dedupedPinned: Math.max(all.retained, production.retained),
     production: production.retained,
     productionCount: productionIds.length,
     exact: all.exact && production.exact,
+    ...(cut != null ? {partial: {done: cut.done, of: cut.of}} : {}),
   };
 }

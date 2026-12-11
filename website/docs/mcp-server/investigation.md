@@ -42,6 +42,13 @@ what to know when you work with more than one snapshot.
    Before you file it, have the assistant check its numbers against the
    snapshots (`memlab_report_lint`, see below).
 
+For the first pass, `memlab_sweep` runs the standard checks in one call.
+It opens with the detached-DOM total, deduped by dominator so nested
+subtrees count once (labelled a lower bound if its time budget ran out
+partway, or skipped with a pointer to `memlab_detached_dom`). Given two or
+more snapshots, it also lists class byte deltas: the heap's total change
+and the classes whose size grew most. The reply stays within about 15 KB.
+
 Not sure what to ask? Ask the assistant to call `memlab_tools`. It lists
 every tool by the question it answers, which is the fastest way to find one
 you didn't know about. See the [Tool Reference](./tools.md).

@@ -49,6 +49,7 @@ import {
 } from '../utils.js';
 import {asyncCensusFacts, asyncFlagLines} from './async-census.js';
 import {diagnosticBuffersSweepSection} from './diagnostic-buffers.js';
+import {type DetachedTotals, detachedTotals} from './detached-totals.js';
 import {
   DEAD_FLAG,
   findCollections,
@@ -75,6 +76,7 @@ import {
   type StaleReactLead,
 } from './react-stale-refs.js';
 import type {NumberRow} from './residual.js';
+import {buildHistogram, splitClassKey} from './sequence-analysis.js';
 
 /**
  * `memlab_sweep`: the first-pass sweep the best hand-written investigations
@@ -96,6 +98,7 @@ const CAPS = {
   anchors: 8,
   cuts: 10,
   extra: 5,
+  classDelta: 8,
   // The residual call is never cut, so its finished and diagnostic entries
   // come out of this.
   budget: 15_000,
@@ -556,12 +559,15 @@ export const cells = (row: string) =>
 
 type Rung = (fn: (s: IHeapSnapshot) => void) => Promise<void>;
 
+type ClassHistogram = ReturnType<typeof buildHistogram>;
+
 async function ladder(
   target: IHeapSnapshot,
   rungs: Rung[],
   names: {baseline: string; target: string},
   caps: Caps,
   leads: Lead[],
+  baseHistogram: {value?: ClassHistogram},
 ): Promise<string[]> {
   const tracker = new ObjectGrowthTracker();
   const annotator = await annotatorFor({snapshot: target});
@@ -572,6 +578,9 @@ async function ladder(
   let anchors: string[] = [];
   const anchorLeads: Lead[] = [];
   await rungs[0](b => {
+    // First, so the class deltas have their baseline even when the rest of
+    // this section runs out of budget.
+    baseHistogram.value ??= buildHistogram(b);
     tracker.addRung(b);
     const md = renderGrowthAnchors(b, target, names, {
       limit: caps.anchors,
@@ -659,6 +668,131 @@ async function ladder(
         ]
       : []),
   ];
+}
+
+export interface ClassDeltaRow {
+  name: string;
+  type: string;
+  before: number;
+  after: number;
+  countDelta: number;
+}
+
+/** The classes whose self size grew most between two histograms. */
+export function classDeltaRows(
+  base: ClassHistogram['hist'],
+  target: ClassHistogram['hist'],
+  cap: number,
+): ClassDeltaRow[] {
+  const rows: ClassDeltaRow[] = [];
+  for (const [key, t] of target) {
+    const b = base.get(key);
+    if (t.selfSize <= (b?.selfSize ?? 0)) continue;
+    const {type, name} = splitClassKey(key);
+    rows.push({
+      name,
+      type,
+      before: b?.selfSize ?? 0,
+      after: t.selfSize,
+      countDelta: t.count - (b?.count ?? 0),
+    });
+  }
+  return rows
+    .sort(
+      (x, y) =>
+        y.after - y.before - (x.after - x.before) ||
+        x.name.localeCompare(y.name),
+    )
+    .slice(0, cap);
+}
+
+const signedBytes = (b: number) =>
+  `${b < 0 ? '−' : '+'}${formatBytes(Math.abs(b))}`;
+
+/**
+ * Class-level byte deltas, oldest swept rung → swept snapshot: the byte story
+ * a count-ordered diff buries (a few large buffers), with the heap's own
+ * change on top so its direction is never in doubt.
+ */
+export function classDeltaSection(
+  base: ClassHistogram,
+  target: ClassHistogram,
+  names: {baseline: string; target: string},
+  cap: number,
+): string[] {
+  const rows = classDeltaRows(base.hist, target.hist, cap);
+  const total = target.totalSize - base.totalSize;
+  return [
+    `## Class byte deltas ${tick(names.baseline)} → ${tick(names.target)} (top ${rows.length} by Δ self size) → \`memlab_diff_snapshots\``,
+    '',
+    `- **Heap:** ${formatBytes(base.totalSize)} → ${formatBytes(target.totalSize)} (${signedBytes(total)} total self size)`,
+    ...rows.map(r => {
+      const label =
+        r.type !== '' && r.type !== 'object' ? `${r.name} (${r.type})` : r.name;
+      return `- ${tick(clip(label, 60))} ${signedBytes(r.after - r.before)} (${formatBytes(r.before)} → ${formatBytes(r.after)}), ${r.countDelta < 0 ? '−' : '+'}${formatNumber(Math.abs(r.countDelta))} objects`;
+    }),
+    ...(rows.length === 0 ? ['- no class grew in self size'] : []),
+    '',
+  ];
+}
+
+const DETACHED_DRILL =
+  '`memlab_detached_dom({group_by: "dominator"})` (its own budget; `timeout_ms`), or `memlab_island_doors` on one detached node';
+
+/**
+ * The detached-DOM headline: the dominator-deduped figure, never the
+ * per-node sum. `null` totals mean the scan ran out of the section budget.
+ */
+export function detachedHeadline(
+  t: DetachedTotals | null,
+  budgetMs: number,
+): string {
+  if (t == null) {
+    return `**Detached DOM:** skipped (the scan ran past its ${(budgetMs / 1000).toFixed(budgetMs < 10_000 ? 1 : 0)}s section budget) → ${DETACHED_DRILL}.`;
+  }
+  if (t.detached === 0) return '**Detached DOM:** none.';
+  const excluded = t.pinned - t.productionCount;
+  const figure = t.partial
+    ? `at least ${formatBytes(t.production)} reclaimable (PARTIAL, a lower bound: the dedup ran out of budget after ${formatNumber(t.partial.done)} of ${formatNumber(t.partial.of)} nodes, largest first)`
+    : `${formatBytes(t.production)} reclaimable${t.exact ? '' : ' (upper bound; deep dominator chain)'}`;
+  return (
+    `**Detached DOM:** ${figure}, dominator-deduped, across ${formatNumber(t.productionCount)} pinned production nodes of ${formatNumber(t.detached)} detached` +
+    `${excluded > 0 ? ` (${formatNumber(excluded)} dev-only or browser-context nodes left out)` : ''}. Quote this figure, not a per-node sum → ${DETACHED_DRILL}.`
+  );
+}
+
+/**
+ * The reply text within `budget` characters, header included: the snapshot
+ * and ladder sections are cut to the room the notes, the residual call and
+ * the timings leave.
+ */
+export function assembleSweepText(p: {
+  snapshotText: string;
+  ladderText: string;
+  notes: string;
+  tail: string;
+  timings: string;
+  header: string;
+  budget: number;
+}): string {
+  const timings = `\n\n**Timings:** ${p.timings}`;
+  const fixed =
+    (p.header !== '' ? p.header.length + 2 : 0) +
+    (p.notes !== '' ? p.notes.length + 1 : 0) +
+    p.tail.length +
+    1 +
+    timings.length;
+  // fitSections may add up to one cut marker per part.
+  const marker = 120;
+  let text = fitSections(
+    p.snapshotText,
+    p.ladderText,
+    Math.max(0, p.budget - fixed - 2 * marker),
+    p.budget,
+  );
+  if (p.notes !== '') text += `\n${p.notes}`;
+  text += `\n${p.tail}`;
+  return `${text}${timings}`;
 }
 
 /**
@@ -823,8 +957,8 @@ async function sweepRowsText(
 export function registerSweep(server: McpServer): void {
   server.tool(
     'memlab_sweep',
-    'The one call to make after memlab_load_snapshot: every first-pass lead in ONE compact report. Runs the sweep the best manual investigations followed, each section capped and omitted when empty: (1) top ~30 retained objects (strings and code excluded) with holder, marked when held directly by the GC root, a global or a module; (2) collections with ≥500 entries flagged at least 25% dead, plus the largest; (3) string families; (4) flagged framework buffers (per-call keys, cancelled scheduler tasks, cancelled-in-place listener arrays, oversized logs); (5) diagnostic buffers: error histories with repeated errors, the Performance timeline, telemetry queues; (6) finished traces, streams and uploads that still own their buffers; (7) React state holding dead UI: effect cleanups capturing detached DOM, registries keyed to unmounted fibers; (8) React lists: rendered items vs virtualized shells and per-item child counts; (9) the largest class by self size, and heap numbers, grouped by holder `Class.edge`, then shape clusters (constructor plus property set, ≥ 50 instances) ranked by what cutting every instance frees, with closures per instance — the bottom-up cost of many small records; (10) async flags and Node.js server flags, including vm realms held per cache key and scripts loaded but never evaluated; (11) with 2+ snapshots (`paths`, or several resident): same-id objects that grew at every rung and growth anchors; (12) a ready-to-paste memlab_residual call that cuts the top leads, to look at the long tail. ' +
-      'Each lead is one line or row with @id, holder, bytes, why, and the tool to drill with. Leads are not verdicts: a single snapshot shows standing sizes, not rates. About 15 KB by default; `detail:"full"` raises every cap (about 34 KB). Section timings are in the footer. Each section has its own scan budget, scaled to the snapshot size (`timeout_ms` overrides it); a section that runs out is listed as skipped and the others still report.',
+    'The one call to make after memlab_load_snapshot: every first-pass lead in ONE compact report. Runs the sweep the best manual investigations followed, each section capped and omitted when empty. It opens with a detached-DOM headline: the dominator-deduped reclaimable figure (never the per-node sum that double-counts nested subtrees), under its own section budget; when the budget runs out it is listed as skipped with a pointer to memlab_detached_dom, and a dedup cut short is labelled PARTIAL, a lower bound. Then: (1) top ~30 retained objects (strings and code excluded) with holder, marked when held directly by the GC root, a global or a module; (2) collections with ≥500 entries flagged at least 25% dead, plus the largest; (3) string families; (4) flagged framework buffers (per-call keys, cancelled scheduler tasks, cancelled-in-place listener arrays, oversized logs); (5) diagnostic buffers: error histories with repeated errors, the Performance timeline, telemetry queues; (6) finished traces, streams and uploads that still own their buffers; (7) React state holding dead UI: effect cleanups capturing detached DOM, registries keyed to unmounted fibers; (8) React lists: rendered items vs virtualized shells and per-item child counts; (9) the largest class by self size, and heap numbers, grouped by holder `Class.edge`, then shape clusters (constructor plus property set, ≥ 50 instances) ranked by what cutting every instance frees, with closures per instance — the bottom-up cost of many small records; (10) async flags and Node.js server flags, including vm realms held per cache key and scripts loaded but never evaluated; (11) with 2+ snapshots (`paths`, or several resident): class byte deltas (the total heap change and the top classes by Δ self size, oldest → swept), same-id objects that grew at every rung, and growth anchors; (12) a ready-to-paste memlab_residual call that cuts the top leads, to look at the long tail. ' +
+      'Each lead is one line or row with @id, holder, bytes, why, and the tool to drill with. Leads are not verdicts: a single snapshot shows standing sizes, not rates. The whole reply (header, notes and timings included) stays within about 15 KB by default; `detail:"full"` raises every cap (about 34 KB). Section timings are in the footer. Each section has its own scan budget, scaled to the snapshot size (`timeout_ms` overrides it); a section that runs out is listed as skipped and the others still report.',
     {
       paths: z
         .array(z.string())
@@ -916,11 +1050,23 @@ export function registerSweep(server: McpServer): void {
         };
         const env = meta?.env ?? 'unknown';
         const total = s.nodes.get(0)?.retainedSize ?? 0;
+        // No DOM in a Node.js heap.
+        const headline: string[] = [];
+        if (env !== 'node') {
+          const got = await timed('detached', () => [
+            detachedHeadline(
+              detachedTotals(s, {partial: true}),
+              sectionBudgetMs,
+            ),
+          ]);
+          headline.push(got[0] ?? detachedHeadline(null, sectionBudgetMs), '');
+        }
         const lines = [
           `# Sweep: ${meta?.fileName ?? 'snapshot'} (${formatNumber(s.nodes.length)} nodes, ${formatBytes(total)}, ${envLabelOf({env})})`,
           '',
-          '_Leads, not verdicts: each line names @id, holder, bytes, why, and the tool to drill with. One snapshot shows standing sizes, not rates. Detached DOM trees themselves: `memlab_detached_dom`._',
+          '_Leads, not verdicts: each line names @id, holder, bytes, why, and the tool to drill with. One snapshot shows standing sizes, not rates._',
           '',
+          ...headline,
           ...(await timed('top', () => topRetained(s, caps, leads))),
           ...(await timed('collections', () => collections(s, caps, leads))),
           ...(await timed('strings', () => strings(s, caps, leads))),
@@ -943,16 +1089,34 @@ export function registerSweep(server: McpServer): void {
         ];
         const ladderLines: string[] = [];
         if (rungs.length > 0) {
+          const names = {
+            baseline: baselineName,
+            target: meta?.fileName ?? 'target',
+          };
+          const baseHistogram: {value?: ClassHistogram} = {};
           ladderLines.push(
             ...(await timed('ladder', () =>
-              ladder(
-                s,
-                rungs,
-                {baseline: baselineName, target: meta?.fileName ?? 'target'},
-                caps,
-                leads,
-              ),
+              ladder(s, rungs, names, caps, leads, baseHistogram),
             )),
+          );
+          // First in the ladder text, so the budget cuts it last.
+          ladderLines.unshift(
+            ...(await timed('class Δ', async () => {
+              if (baseHistogram.value == null) {
+                await rungs[0](b => {
+                  baseHistogram.value = buildHistogram(b);
+                });
+              }
+              const base = baseHistogram.value;
+              return base == null
+                ? []
+                : classDeltaSection(
+                    base,
+                    buildHistogram(s),
+                    names,
+                    caps.classDelta,
+                  );
+            })),
           );
         }
         const notes: string[] = [];
@@ -983,6 +1147,7 @@ export function registerSweep(server: McpServer): void {
             [
               lines[0],
               '',
+              ...headline,
               ...notes,
               await sweepRowsText(s, leads),
               '',
@@ -992,18 +1157,19 @@ export function registerSweep(server: McpServer): void {
             header,
           );
         }
-        // The budget cuts the sections, never the residual call.
-        let text = fitSections(
-          lines.join('\n'),
-          ladderLines.join('\n'),
-          caps.budget - tail.join('\n').length - notes.join('\n').length,
-          caps.budget,
-        );
-        if (notes.length > 0) text += `\n${notes.join('\n')}`;
-        text += `\n${tail.join('\n')}`;
+        // The budget cuts the sections, never the residual call, and holds
+        // for the whole reply: header, notes and timings included.
         times.push(`total ${((Date.now() - t0) / 1000).toFixed(1)}s`);
         return toolResult(
-          `${text}\n\n**Timings:** ${times.join(' · ')}`,
+          assembleSweepText({
+            snapshotText: lines.join('\n'),
+            ladderText: ladderLines.join('\n'),
+            notes: notes.join('\n'),
+            tail: tail.join('\n'),
+            timings: times.join(' · '),
+            header: header ?? '',
+            budget: caps.budget,
+          }),
           header,
         );
       } catch (err) {
