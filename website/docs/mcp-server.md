@@ -30,8 +30,10 @@ The assistant picks the tools, runs them, and explains what it finds.
   last interval, and only steady growth that survives idle is a leak
   candidate.
 - **Why is this object still in memory?** The chain of references that keeps
-  it alive, and which reference to break. For a whole class, the paths of its
-  newest instances, grouped, with how many follow each.
+  it alive, and which reference to break; in compact form, one line of the
+  app's own objects and one sentence naming the reference to cut. For a whole
+  class, the paths of its newest instances, grouped, with how many follow
+  each.
 - **Who holds the bytes of this class?** One call tallies a class's
   largest (or newest, or all) instances by owner, ranked by bytes, with the
   property each hangs off and its share. It works for raw buffer memory too.

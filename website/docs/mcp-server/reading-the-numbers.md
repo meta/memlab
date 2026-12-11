@@ -192,6 +192,13 @@ leave it out:
   repeating pattern (such as a scope chain alternating closures and Contexts)
   once, with its repeat count, and keeps only the first and last 20 steps of
   a path that is still longer. `expand: true` prints every step.
+- **A compact trace is one line and a fix.** `memlab_retainer_trace({compact:
+  true})` keeps only the nodes that mean something to the app (no
+  `system / …` internals, synthetic roots, V8 storage or plain `Array` hops)
+  and joins the edges between them, as in `Registry @9 .items[3] → Item @123`.
+  It ends with one sentence naming the holder and the edge to cut, and says
+  when that path is one of several references. The default output is
+  unchanged.
 
 ### Detached DOM
 

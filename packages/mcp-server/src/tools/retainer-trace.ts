@@ -141,6 +141,158 @@ export function contextVariables(
     .slice(0, limit);
 }
 
+/** One step of a displayed path; `edgeName` is the edge to the NEXT step. */
+interface PathStep {
+  node: IHeapNode;
+  edgeName?: string | number;
+  edgeType?: string;
+}
+
+/** A hop of the compact trace: a node and the edges into it, joined. */
+export interface CompactHop {
+  node: IHeapNode;
+  /** `.registry`, `.items[3]`, … ('' for the first hop, or internal only). */
+  via: string;
+  /** The last named edge into it is a closure variable. */
+  viaClosure: boolean;
+}
+
+const COMPACT_SKIP_TYPES = new Set([
+  'synthetic',
+  'hidden',
+  'code',
+  'array',
+  'number',
+]);
+
+/**
+ * Whether a path node means something to the app: not a synthetic root, not
+ * a `system / …` or `(…)` V8 internal, not V8 storage (`array`, `hidden`,
+ * `code`), and not a plain `Array` whose index the next hop already names.
+ */
+export function isAppMeaningful(node: IHeapNode): boolean {
+  if (node.id <= 3 || COMPACT_SKIP_TYPES.has(node.type)) return false;
+  const name = node.name;
+  return !(
+    name.startsWith('system /') ||
+    /^\(.*\)$/.test(name) ||
+    name === 'Array'
+  );
+}
+
+/** The type of the `from → to` edge named `name`, when the path lost it. */
+function edgeTypeOf(
+  from: IHeapNode,
+  to: IHeapNode,
+  name: string | number,
+): string | undefined {
+  let type: string | undefined;
+  from.forEachReference(e => {
+    if (e.toNode.id === to.id && String(e.name_or_index) === String(name)) {
+      type = e.type;
+      return {stop: true};
+    }
+  });
+  return type;
+}
+
+/**
+ * The app-meaningful nodes of a root-first path, each with the edges into
+ * it from the previous kept node joined (`.items[3]`); V8 storage edges
+ * (`elements`, `table`, `context`, …) are dropped from the label. The target
+ * is always kept, and so is its direct holder when nothing else is.
+ */
+export function compactRetainerHops(steps: readonly PathStep[]): CompactHop[] {
+  const last = steps.length - 1;
+  if (last < 0) return [];
+  const keep = steps.map((st, i) => i === last || isAppMeaningful(st.node));
+  if (last > 0 && keep.filter(Boolean).length === 1) keep[last - 1] = true;
+  const out: CompactHop[] = [];
+  let via = '';
+  let viaClosure = false;
+  for (let i = 0; i <= last; i++) {
+    if (keep[i]) {
+      out.push({
+        node: steps[i].node,
+        via: out.length > 0 ? via : '',
+        viaClosure,
+      });
+      via = '';
+      viaClosure = false;
+    }
+    const st = steps[i];
+    if (i === last || st.edgeName == null) continue;
+    const name = String(st.edgeName);
+    const type =
+      st.edgeType ?? edgeTypeOf(st.node, steps[i + 1].node, st.edgeName);
+    if (type === 'internal' || type === 'hidden' || type === 'weak') continue;
+    if (type === 'element' || /^\d+$/.test(name)) {
+      via += `[${name}]`;
+    } else {
+      via += `.${name.length > 40 ? `${name.slice(0, 39)}…` : name}`;
+      viaClosure = type === 'context';
+    }
+  }
+  return out;
+}
+
+function compactNodeName(n: IHeapNode): string {
+  return n.name === ''
+    ? `(anonymous ${n.type})`
+    : truncateNodeName(n.name, n.type, n.self_size, 40);
+}
+
+/** `Window @5 .registry → Registry @9 .items[3] → Foo @123`. */
+export function formatCompactHops(hops: readonly CompactHop[]): string {
+  return hops
+    .map(
+      (h, i) =>
+        (i > 0 ? `${h.via || '(internal)'} → ` : '') +
+        `${compactNodeName(h.node)} @${h.node.id}`,
+    )
+    .join(' ');
+}
+
+/**
+ * One sentence naming the holder and the edge to cut, in the style of
+ * `memlab_island_doors`' door summary.
+ */
+export function retainerFixSentence(
+  hops: readonly CompactHop[],
+  opts: {otherHolders?: number; devOnly?: boolean} = {},
+): string {
+  const target = hops[hops.length - 1]?.node;
+  if (target == null) return '';
+  const what = `@${target.id} \`${compactNodeName(target)}\` (${formatBytes(target.retainedSize)} retained)`;
+  if (opts.devOnly) {
+    return `> **Dev-only: no production fix.** Every path to ${what} runs through a dev edge, so a production build does not retain it.`;
+  }
+  if (hops.length < 2) {
+    return `> **No holder on this path.** ${what} hangs directly off a root.`;
+  }
+  // The nearest NAMED edge toward the target: an internal hop (a typed
+  // array's buffer, a buffer's backing store) is not one the app can cut.
+  let k = hops.length - 1;
+  while (k > 1 && hops[k].via === '') k--;
+  const holder = hops[k - 1].node;
+  const {via, viaClosure} = hops[k];
+  const holderName = compactNodeName(holder);
+  const through =
+    k < hops.length - 1
+      ? `@${hops[k].node.id} \`${compactNodeName(hops[k].node)}\`, which keeps `
+      : '';
+  const cut = via
+    ? viaClosure
+      ? `closure variable \`${(via.split('.').pop() ?? via).replace(/\[.*$/, '')}\` of \`${holderName}\` @${holder.id}`
+      : `\`${holderName}${via}\` (@${holder.id})`
+    : `the internal reference from \`${holderName}\` @${holder.id} (\`expand: true\` shows it)`;
+  const others =
+    (opts.otherHolders ?? 0) > 0
+      ? ` This is one of ${formatNumber((opts.otherHolders ?? 0) + 1)} references to it: close the others too (\`memlab_island_doors({seed_node_ids: [${target.id}]})\` lists them).`
+      : '';
+  return `> **Fix: cut ${cut}.** It holds ${through}${what}; delete that entry or clear the reference once the object is no longer needed.${others}`;
+}
+
 function branchData(b: RetainerBranch): Record<string, unknown> {
   return {
     edge: b.edgeName,
@@ -293,6 +445,13 @@ export function registerRetainerTrace(server: McpServer): void {
         .describe(
           'When the shortest path crosses a dev-only edge, trace the shortest PRODUCTION path instead (default true). Pass false to see the raw shortest path, dev edges included.',
         ),
+      compact: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe(
+          'Shortest mode: print only the app-meaningful nodes on one line (root → … → holder → object; `system /` internals, `(…)` and synthetic nodes, V8 storage and plain `Array` hops skipped, their edges joined as `.items[3]`), then one "Fix: cut …" sentence naming the holder and the edge to cut. Default false (the full trace).',
+        ),
     },
     async ({
       node_id,
@@ -304,6 +463,7 @@ export function registerRetainerTrace(server: McpServer): void {
       expand,
       raw,
       exclude_dev,
+      compact,
     }) => {
       const show_sizes = showSizesArg ?? !isTerse();
       try {
@@ -419,6 +579,45 @@ export function registerRetainerTrace(server: McpServer): void {
           ...item,
           edgeName: item.edgeName != null ? String(item.edgeName) : undefined,
         }));
+
+        if (compact) {
+          const hops = compactRetainerHops(reverseItems);
+          const holders = countIndependentHolders(node);
+          const devOnly =
+            devHop != null && prod != null && prod.kind === 'none';
+          const fix = retainerFixSentence(hops, {
+            otherHolders: Math.max(0, holders.strong - 1),
+            devOnly,
+          });
+          const realm = realmNotice(snapshot, node);
+          const compactLines = [
+            `${rerouted ? 'Production retainer trace' : 'Retainer trace'} for @${node_id}, compact (${formatNumber(hops.length)} of ${formatNumber(reverseItems.length)} nodes; internals skipped, \`compact: false\` prints every hop):`,
+            ...(realm != null ? [realm] : []),
+            (head != null ? `module:${head.module} → ` : 'root → ') +
+              formatCompactHops(hops),
+            '',
+            fix,
+          ];
+          const recordedCompact = recordPath(reverseItems);
+          noteRecord('memlab_retainer_trace', 'retainer_trace', {
+            class: recordLabel(node.name, node.type),
+            type: node.type,
+            path: recordedCompact.path,
+            ...(recordedCompact.elided > 0
+              ? {path_elided: recordedCompact.elided}
+              : {}),
+            production_path: rerouted,
+          });
+          return structuredResult(compactLines.join('\n'), {
+            mode: 'shortest',
+            compact: true,
+            path: hops.map(h => ({
+              ...nodeRef(h.node),
+              ...(h.via !== '' ? {via: h.via} : {}),
+            })),
+            fix: fix.replace(/^> /, ''),
+          });
+        }
 
         // Collapse consecutive internal/V8 nodes for readability, unless the
         // caller asked to expand the full path (Feedback §3c).

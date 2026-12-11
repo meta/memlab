@@ -537,7 +537,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_retainer_trace',
-        'The shortest retainer path for one node; `mode: "tree"` shows every owner as a bounded tree (`max_depth`, `max_nodes`, `max_siblings`) ending at a root or the page global. A repeating multi-hop chain prints once with its count. On a minified build the path starts at the module holding the object; `raw: true` shows the registry hops above it. With no module on the path, it names the script file and position of the nearest closure.',
+        'The shortest retainer path for one node; `mode: "tree"` shows every owner as a bounded tree (`max_depth`, `max_nodes`, `max_siblings`) ending at a root or the page global. A repeating multi-hop chain prints once with its count. On a minified build the path starts at the module holding the object; `raw: true` shows the registry hops above it. With no module on the path, it names the script file and position of the nearest closure. `compact: true`: only the app-meaningful hops on one line, plus one "Fix: cut <holder>.<edge>" sentence.',
       ],
       [
         'memlab_retainer_summary',

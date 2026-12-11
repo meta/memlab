@@ -11,7 +11,8 @@
 /**
  * `memlab_retainer_trace` always prints the node it was asked about and its
  * direct holder, even when both are V8-internal or native nodes, and its
- * header says how many hops were folded.
+ * header says how many hops were folded. `compact: true` prints only the
+ * app-meaningful hops on one line and a "Fix: cut …" sentence.
  *
  *   npm run build-pkg && node scripts/check-retainer-trace-hops.mjs
  *
@@ -61,9 +62,17 @@ class TraceHolderFixture {
   }
 }
 class NestedLeafFixture {}
+class ClosureHeldFixture {}
 globalThis.__traceHolderFixture = new TraceHolderFixture();
+globalThis.__traceClosureFixture = (() => {
+  const heldByClosure = new ClosureHeldFixture();
+  return () => heldByClosure;
+})();
+globalThis.__traceBufferFixture = {view: new Uint8Array(32 * 1024)};
 const file = v8.writeHeapSnapshot(path.join(dir, 'hops.heapsnapshot'));
 delete globalThis.__traceHolderFixture;
+delete globalThis.__traceClosureFixture;
+delete globalThis.__traceBufferFixture;
 
 test('a trace to an internal node ends at that node, not a hop above it', async () => {
   await callTool(registerLoadSnapshot, {file_path: file, quiet: true});
@@ -109,4 +118,98 @@ test('a folded internal hop is counted in the header', async () => {
     text,
   );
   assert.match(text, new RegExp(`@${leaf.id} NestedLeafFixture`), text);
+});
+
+function findNode(pred) {
+  let found = null;
+  getSnapshot().nodes.forEach(node => {
+    if (found == null && pred(node)) found = node;
+  });
+  assert.ok(found != null, 'fixture node found');
+  return found;
+}
+
+test('compact: app-meaningful hops on one line, and the holder and edge to cut', async () => {
+  const entry = findNode(
+    n =>
+      n.type === 'object' &&
+      n.referrers.some(
+        e =>
+          String(e.name_or_index) === '3' &&
+          e.fromNode.type === 'array' &&
+          e.fromNode.referrers.some(r =>
+            r.fromNode.referrers.some(
+              rr =>
+                rr.name_or_index === 'entries' &&
+                rr.fromNode.name === 'TraceHolderFixture',
+            ),
+          ),
+      ),
+  );
+  const text = await callTool(registerRetainerTrace, {
+    node_id: entry.id,
+    compact: true,
+  });
+  const chain = text.split('\n').find(l => l.startsWith('root → '));
+  assert.ok(chain, text);
+  assert.match(
+    chain,
+    new RegExp(
+      `\\.__traceHolderFixture → TraceHolderFixture @\\d+ \\.entries\\[3\\] → Object @${entry.id}$`,
+    ),
+    text,
+  );
+  assert.doesNotMatch(chain, /system \/|\(object elements\)|→ Array @/);
+  assert.match(text, /compact \(\d+ of \d+ nodes; internals skipped/);
+  assert.match(
+    text,
+    /> \*\*Fix: cut `TraceHolderFixture\.entries\[3\]` \(@\d+\)\.\*\*/,
+    text,
+  );
+  // One line of path, one fix sentence: far shorter than the full trace.
+  const full = await callTool(registerRetainerTrace, {node_id: entry.id});
+  assert.ok(text.length < full.length, `${text.length} vs ${full.length}`);
+});
+
+test('compact: a closure variable is named as one', async () => {
+  const held = findNode(
+    n => n.name === 'ClosureHeldFixture' && n.type === 'object',
+  );
+  const text = await callTool(registerRetainerTrace, {
+    node_id: held.id,
+    compact: true,
+  });
+  assert.match(text, /\.heldByClosure → ClosureHeldFixture @\d+/, text);
+  assert.match(text, /Fix: cut closure variable `heldByClosure`/, text);
+});
+
+test('compact: a native backing store target is kept, its holder named', async () => {
+  const store = findNode(
+    n =>
+      n.name === 'system / JSArrayBufferData' &&
+      n.self_size === 32 * 1024 &&
+      n.hasPathEdge,
+  );
+  const text = await callTool(registerRetainerTrace, {
+    node_id: store.id,
+    compact: true,
+  });
+  const chain = text.split('\n').find(l => l.startsWith('root → '));
+  assert.match(chain, new RegExp(`system / JSArrayBufferData @${store.id}$`));
+  assert.match(chain, /\.view → Uint8Array @\d+/, text);
+  assert.match(
+    text,
+    /Fix: cut `Object\.view` \(@\d+\)\.\*\* It holds @\d+ `Uint8Array`, which keeps @\d+ `system \/ JSArrayBufferData`/,
+    text,
+  );
+});
+
+test('the default trace has no compact line or fix sentence', async () => {
+  const leaf = findNode(
+    n => n.name === 'NestedLeafFixture' && n.type === 'object',
+  );
+  const text = await callTool(registerRetainerTrace, {node_id: leaf.id});
+  assert.doesNotMatch(text, /^root → /m);
+  assert.doesNotMatch(text, /Fix: cut/);
+  assert.doesNotMatch(text, /compact \(/);
 });
