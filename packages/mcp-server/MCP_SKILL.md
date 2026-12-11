@@ -421,8 +421,8 @@ Summarize your findings with:
    `diff_snapshots`)
 
 Every "X is the leak" claim needs a retainer path from a GC root and a byte
-figure in the report; a claim without both goes under "not problems" with the
-reason. The findings must agree with the measured heap delta. Before
+figure in the report; a claim without both stays an open, unverified lead. It
+never goes under "not problems", which needs evidence that rules it out. The findings must agree with the measured heap delta. Before
 finalizing, run `memlab_report_lint` with the draft and the snapshot(s) to
 confirm or refute each claim.
 
