@@ -32,6 +32,9 @@ The assistant picks the tools, runs them, and explains what it finds.
 - **Why is this object still in memory?** The chain of references that keeps
   it alive, and which reference to break. For a whole class, the paths of its
   newest instances, grouped, with how many follow each.
+- **Who holds the bytes of this class?** One call tallies a class's
+  largest (or newest, or all) instances by owner, ranked by bytes, with the
+  property each hangs off and its share. It works for raw buffer memory too.
 - **Is the number real?** Whether memory is held only by DevTools, a browser
   extension, a development build or the test harness driving the page, rather
   than by your app. Memory counts as development-only only when nothing

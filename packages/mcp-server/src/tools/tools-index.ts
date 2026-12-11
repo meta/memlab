@@ -421,7 +421,7 @@ const GROUPS: Group[] = [
     tools: [
       [
         'memlab_cohort_owners',
-        "Per growing class, who owns its NEWEST instances (the cohort a ladder added): each mapped to its owner and tallied by the owner's shortest-path label (`module:<Name>.<export>`, `global:<name>`), with the owners' retained size and whether the owner is the measurement harness or a dev-only module. The leak report's \"Top retainer\" column is its top row over 200 instances.",
+        'Per growing class, who owns its NEWEST instances (the cohort a ladder added): each mapped to its owner and tallied by the owner\'s shortest-path label (`module:<Name>.<export>`, `global:<name>`), with the owners\' retained size and whether the owner is the measurement harness or a dev-only module. The leak report\'s "Top retainer" column is its top row over 200 instances. Also the TOP HOLDERS OF CLASS X by bytes — who holds these buffers / objects — in one call: `select: "largest"` (or `"all"`), `order: "bytes"`, each row with the `Class.edge` the instances hang off, their retained bytes and share; works for native backing stores (`system / JSArrayBufferData`).',
       ],
       [
         'memlab_react_owners',

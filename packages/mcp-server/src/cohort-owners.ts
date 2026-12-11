@@ -27,6 +27,13 @@ import {pathLabelWithSource} from './path-source-label.js';
 
 /** V8 containers and system objects: never an owner. */
 const CONTAINER_OWNER = /^(Object|Array|system(\s*\/.*)?|\(.*\))$/;
+/**
+ * Buffer wrappers: never an owner either. The owner of a backing store
+ * (`system / JSArrayBufferData`) is its `ArrayBuffer`, and that buffer's is
+ * a typed array view; neither says who keeps the bytes.
+ */
+const BUFFER_WRAPPER =
+  /^(ArrayBuffer|SharedArrayBuffer|DataView|Buffer|FastBuffer|(Big)?(Int|Uint|Float)(8|16|32|64)(Clamped)?Array)$/;
 const GLOBAL_OBJECT = /^(Window\b|global\b|globalThis$)/;
 
 /**
@@ -41,7 +48,9 @@ export function nearestOwner(
   let last: IHeapNode | null = null;
   for (let hops = 1; cur != null && cur.id > 3 && hops <= maxHops; hops++) {
     last = cur;
-    if (!CONTAINER_OWNER.test(cur.name)) return {node: cur, named: true};
+    if (!CONTAINER_OWNER.test(cur.name) && !BUFFER_WRAPPER.test(cur.name)) {
+      return {node: cur, named: true};
+    }
     const next: IHeapNode | null = cur.dominatorNode ?? null;
     if (next == null || next.id === cur.id) break;
     cur = next;
@@ -60,6 +69,15 @@ export interface CohortOwnerRow {
   owners: number;
   /** Summed retained size of those owners. */
   ownerBytes: number;
+  /**
+   * Summed retained size of the instances under this label (an instance
+   * inside another one counts in both).
+   */
+  instanceBytes: number;
+  /** The most common `Class.edge` the instances hang off (`heldVia`). */
+  heldVia: string;
+  /** Other distinct `heldVia` values under this label. */
+  moreHolders: number;
   example: {id: number; name: string};
   /**
    * Harness wrapper/state, a dev-only module, or `dev` when EVERY owner under
@@ -74,6 +92,8 @@ export interface CohortOwners {
   rows: CohortOwnerRow[];
   /** Instances tallied (all of `nodes` unless the deadline cut it short). */
   sampled: number;
+  /** Summed retained size of the tallied instances. */
+  sampledBytes: number;
   timedOut: boolean;
 }
 
@@ -85,14 +105,27 @@ export interface CohortOwners {
 export function cohortOwners(
   snapshot: IHeapSnapshot,
   nodes: readonly IHeapNode[],
-  opts: {top?: number; reached?: Uint8Array | null; deadline?: number} = {},
+  opts: {
+    top?: number;
+    reached?: Uint8Array | null;
+    deadline?: number;
+    /** Rank rows by instance count (default) or by instance retained bytes. */
+    order?: 'count' | 'bytes';
+  } = {},
 ): CohortOwners {
   const labeler = cachedPathLabeler(snapshot);
   const byLabel = new Map<
     string,
-    {count: number; owners: Map<number, IHeapNode>; example: IHeapNode}
+    {
+      count: number;
+      bytes: number;
+      owners: Map<number, IHeapNode>;
+      example: IHeapNode;
+      via: Map<string, number>;
+    }
   >();
   let sampled = 0;
+  let sampledBytes = 0;
   let timedOut = false;
   for (const node of nodes) {
     if (
@@ -104,6 +137,7 @@ export function cohortOwners(
       break;
     }
     sampled++;
+    sampledBytes += node.retainedSize;
     const found = nearestOwner(node);
     // An owner that is only the global object, or above every label, says
     // nothing: the instance's own path label does.
@@ -115,15 +149,20 @@ export function cohortOwners(
     if (label === 'root') label = pathLabelWithSource(snapshot, node);
     const e = byLabel.get(label);
     const holder = owner ?? node;
+    const via = heldVia(node);
     if (e == null) {
       byLabel.set(label, {
         count: 1,
+        bytes: node.retainedSize,
         owners: new Map([[holder.id, holder]]),
         example: holder,
+        via: new Map([[via, 1]]),
       });
     } else {
       e.count++;
+      e.bytes += node.retainedSize;
       e.owners.set(holder.id, holder);
+      e.via.set(via, (e.via.get(via) ?? 0) + 1);
     }
   }
   const rows: CohortOwnerRow[] = [...byLabel].map(([label, e]) => {
@@ -138,18 +177,103 @@ export function cohortOwners(
     // One dev-held owner among production-reachable ones does not make the
     // label a dev artifact: the others are still the app's.
     const devOnly = devOwners > 0 && devOwners === e.owners.size;
+    let topVia = '';
+    let topViaCount = -1;
+    for (const [via, c] of e.via) {
+      if (c > topViaCount) {
+        topVia = via;
+        topViaCount = c;
+      }
+    }
     return {
       label,
       count: e.count,
       owners: e.owners.size,
       ownerBytes,
+      instanceBytes: e.bytes,
+      heldVia: topVia,
+      moreHolders: e.via.size - 1,
       example: {id: e.example.id, name: e.example.name},
       kind: ownerLabelKind(label) ?? (devOnly ? 'dev' : null),
       devOwners,
     };
   });
-  rows.sort((a, b) => b.count - a.count || b.ownerBytes - a.ownerBytes);
-  return {rows: rows.slice(0, opts.top ?? rows.length), sampled, timedOut};
+  if (opts.order === 'bytes') {
+    rows.sort((a, b) => b.instanceBytes - a.instanceBytes || b.count - a.count);
+  } else {
+    rows.sort((a, b) => b.count - a.count || b.ownerBytes - a.ownerBytes);
+  }
+  return {
+    rows: rows.slice(0, opts.top ?? rows.length),
+    sampled,
+    sampledBytes,
+    timedOut,
+  };
+}
+
+const clip = (s: string, n: number): string =>
+  s.length > n ? `${s.slice(0, n - 1)}…` : s;
+
+/** Edges V8 adds to every object, not a name the program gave. */
+const ENGINE_EDGE = /^(__proto__|prototype|constructor)$/;
+
+/**
+ * The nearest NAMED hop on `node`'s shortest path, as `Class.edge`: the first
+ * property or closure variable walking back from the node, past V8 storage
+ * (`elements`, Map tables), buffer views and index slots. A backing store
+ * held as `cache.buffers[3]` reads `Cache.buffers`; a closure variable reads
+ * `(closure scope).name`. Class-level, so it aggregates across instances.
+ */
+export function heldVia(node: IHeapNode, maxHops = 40): string {
+  let cur: IHeapNode = node;
+  for (let i = 0; i < maxHops; i++) {
+    const e = cur.pathEdge ?? null;
+    if (e == null) break;
+    const from = e.fromNode;
+    if (from.id <= 3) break;
+    const name = String(e.name_or_index);
+    if (
+      (e.type === 'property' || e.type === 'context') &&
+      !/^\d+$/.test(name) &&
+      !ENGINE_EDGE.test(name)
+    ) {
+      const cls =
+        e.type === 'context'
+          ? '(closure scope)'
+          : GLOBAL_OBJECT.test(from.name)
+            ? from.name.split(' ')[0]
+            : from.name.replace(/ @\d+$/, '') || `(${from.type})`;
+      return `${clip(cls, 40)}.${clip(name, 40)}`;
+    }
+    cur = from;
+  }
+  return '(no named holder)';
+}
+
+/** The `n` largest nodes of `nodes` by retained size, largest first. */
+export function largestFirst(
+  nodes: readonly IHeapNode[],
+  n: number,
+): IHeapNode[] {
+  return [...nodes]
+    .sort((a, b) => b.retainedSize - a.retainedSize || b.id - a.id)
+    .slice(0, n);
+}
+
+/**
+ * Every node when there are at most `n`, else `n` spread evenly over the
+ * heap-id order (oldest to newest), so the tally is not biased to one end.
+ */
+export function spreadSample(
+  nodes: readonly IHeapNode[],
+  n: number,
+): IHeapNode[] {
+  const byId = [...nodes].sort((a, b) => a.id - b.id);
+  if (byId.length <= n) return byId;
+  const out: IHeapNode[] = [];
+  const step = byId.length / n;
+  for (let i = 0; i < n; i++) out.push(byId[Math.floor(i * step)]);
+  return out;
 }
 
 /** The `n` highest-id nodes of `nodes`, newest first. */

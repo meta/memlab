@@ -217,6 +217,16 @@ tally over each class's 200 newest instances (within a 15-second budget for
 the report), so a large static collection no longer wins it over the one that
 grew.
 
+The same tool answers "who holds class X, by bytes" for one snapshot:
+`select: "largest"` tallies the largest instances instead of the newest
+(`select: "all"` every instance up to `n`, spread evenly over the heap ids
+above that), and `order: "bytes"` ranks the rows by the instances' retained
+bytes. Each row names the `Class.edge` its instances hang off (**Held via**)
+and their bytes and share. Native backing stores work too:
+`classes: ["system / JSArrayBufferData"], select: "largest", order: "bytes"`
+names who keeps the buffer bytes, since `ArrayBuffer` and typed-array views
+are never counted as owners.
+
 `memlab_collection_diff({run_dir})` also reads the settle rung run.json
 names (`include_settle: false` leaves it out), so each row's Shape says
 whether its growth survived settle. Its `linear` rows are candidates by
