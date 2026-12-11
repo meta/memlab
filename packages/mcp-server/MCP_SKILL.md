@@ -38,18 +38,24 @@ from — switch to the right handle before reusing an id. Each resident snapshot
 holds its full graph in memory, so watch the server's RSS for multi-GB heaps;
 unload snapshots you're done with.
 
-## Step 1: Load and Triage
+## Step 1: Load and Triage (topology first)
 
 1. Call `memlab_load_snapshot` with the file path.
 2. Read the quick diagnosis output carefully — it flags the highest-severity
    issues immediately.
-3. Call `memlab_quick_diagnosis` for a combined overview in one call — it
-   returns snapshot summary, top objects by retained size, a class histogram
-   (retained size shown as a lower/upper-bound range by default), and
-   duplicated strings. This saves 3-4 round trips compared to calling each tool
-   separately. Pass `exact_retained_size:true` only if the user explicitly
-   wants exact per-class retained sizes — that adds a per-class dominator walk
-   that can stall on very large heaps.
+3. Work through this checklist in order. Do not state a root cause ("X is the
+   leak") until every box is ticked; until then you have leads.
+   - [ ] **Shape:** `memlab_sweep` (with `paths` oldest first for a series),
+     or `memlab_snapshot_summary` → `memlab_largest_objects` →
+     `memlab_class_histogram`. `memlab_quick_diagnosis` returns the summary,
+     largest objects, class histogram and duplicated strings in one call.
+     Pass `exact_retained_size:true` only if the user explicitly wants exact
+     per-class retained sizes; it can stall on very large heaps.
+   - [ ] **Detached DOM** (browser): `memlab_detached_dom`, quoting its
+     dominator-deduped figure.
+   - [ ] **Duplicated strings:** `memlab_duplicated_strings`.
+   - [ ] **Diff**, with two or more snapshots: `memlab_diff_snapshots`, read
+     by bytes; note the measured heap delta.
 4. Call `memlab_auto_investigate` for deep analysis — it finds the top retained
    objects, traces retainer chains with severity scoring
    (CRITICAL/HIGH/MEDIUM/LOW), identifies pinch points, detects unbounded
@@ -64,6 +70,18 @@ unload snapshots you're done with.
    prioritized triage.
 6. Note the environment (Browser vs Node.js) from the output — this determines
    which tools are relevant.
+
+**Three traps** when reading the triage output:
+- **Nested largest objects.** Retained sizes include everything an object
+  dominates, so a `memlab_largest_objects` row can sit inside another (marked
+  `inside #k (NN%)`). Never add the rows up; size a group with one
+  `memlab_what_if`.
+- **Naive detached sum.** Summing retained sizes over detached nodes counts
+  nested subtrees again and again. Never quote it; quote the dominator-deduped
+  figure.
+- **Count-ordered diff.** `memlab_diff_snapshots` orders rows by count change
+  by default. Always read the byte leaders (`sort_by: "delta_bytes"`, or the
+  top-byte-growth section) before naming the biggest grower.
 
 **Parallel-safe tools:** After `memlab_load_snapshot`, all analysis tools are
 read-only and can be called concurrently. Batch independent calls in a single
@@ -401,6 +419,12 @@ Summarize your findings with:
 4. **Suggested fix** — specific code changes with rationale
 5. **Verification** — how to confirm the fix works (re-take snapshot,
    `diff_snapshots`)
+
+Every "X is the leak" claim needs a retainer path from a GC root and a byte
+figure in the report; a claim without both goes under "not problems" with the
+reason. The findings must agree with the measured heap delta. Before
+finalizing, run `memlab_report_lint` with the draft and the snapshot(s) to
+confirm or refute each claim.
 
 ### Presenting retainer chains (analysis output AND diff summaries)
 
