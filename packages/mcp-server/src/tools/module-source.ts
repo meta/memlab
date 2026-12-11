@@ -205,7 +205,7 @@ export function registerModuleSource(server: McpServer): void {
         .string()
         .min(1)
         .describe(
-          'Module name as registered (`WAWebConversationMsgs.react`), or a script file name for non-Haste code.',
+          'Module name as registered (`ConversationMessages.react`), or a script file name for code without a module registry.',
         ),
       grep: z
         .string()

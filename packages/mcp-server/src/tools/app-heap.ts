@@ -26,7 +26,7 @@ import {computeHeapBudget} from '../heap-budget.js';
 /**
  * How much of this heap is actually the APPLICATION?
  *
- * A dev-build heap is mostly not the app. Measured on one WhatsApp Web capture:
+ * A dev-build heap is mostly not the app. Measured on one capture of a large web app:
  * `system / ExternalStringData` — the bundle's own source text — was 56% of a
  * 311 MB heap, single strings in it retained 84.9 / 22.5 / 17.8 / 10.2 MB, and
  * code-related memory came to roughly two thirds of the total. So "drive to
@@ -54,7 +54,7 @@ export function registerAppHeap(server: McpServer): void {
   server.tool(
     'memlab_app_heap',
     'Report APP-ATTRIBUTABLE heap: total self size minus bundle/code memory, minus dev-build artifacts, minus measurement-harness content, minus objects owned by realms other than the page (browser extensions, other frames, isolated worlds) — the part of the heap that is actually the application. ' +
-      'On a dev build the raw number is mostly not the app: a measured WhatsApp Web capture had bundle source text (`system / ExternalStringData`) at 56% of a 311 MB heap and code-related memory at roughly two thirds of the total. A leak-hunt threshold expressed against the raw total therefore mostly measures how much bundle has loaded, and is not comparable to production at all. ' +
+      'On a dev build the raw number is mostly not the app: one measured capture of a large web app had bundle source text (`system / ExternalStringData`) at 56% of a 311 MB heap and code-related memory at roughly two thirds of the total. A leak-hunt threshold expressed against the raw total therefore mostly measures how much bundle has loaded, and is not comparable to production at all. ' +
       'Use this as the number to drive a hunt against and to quote in a report; use memlab_leak_report for whether anything is actually growing.',
     {
       show_breakdown: z

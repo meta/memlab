@@ -301,7 +301,7 @@ export function registerEventListenerLeaks(server: McpServer): void {
       'event-driven apps. Scans for: (1) objects with _events/_listeners/_subscriptionsForType ' +
       'properties (Backbone/Node.js, EventSubscriptionVendor), ' +
       'and (2) accumulations of {callback, context}-shaped objects (custom event systems like ' +
-      'WAWebEventEmitter, Signal, etc.). Detects arrays with >N entries (accumulation), entries ' +
+      'an app-level EventEmitter, Signal, etc.). Detects arrays with >N entries (accumulation), entries ' +
       'where the context/ctx object has no other referrers (zombie listeners), and multiple entries ' +
       'with the same callback (mount/unmount leaks). ' +
       'Use extra_event_properties to detect app-specific event container property names ' +
