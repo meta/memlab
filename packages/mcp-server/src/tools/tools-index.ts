@@ -213,7 +213,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_island_doors',
-        'List EVERY production-reachable reference into a detached island, not just the shortest one — a fix that closes one of several holders reclaims nothing.',
+        'List EVERY production-reachable reference into a detached island, not just the shortest one — a fix that closes one of several holders reclaims nothing. `top_islands: N` finds the N largest detached islands itself, with the doors into each and no detached-DOM census, so it answers on heaps where `memlab_detached_dom` runs out of time.',
       ],
       [
         'memlab_build_provenance',

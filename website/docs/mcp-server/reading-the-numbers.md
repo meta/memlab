@@ -215,6 +215,14 @@ leave it out:
   many times its real size, so it prints only with `include_naive_sum: true`,
   labelled "double-counted; do not quote". `format: "json"` keeps the
   `Total Retained` and `% of Detached` columns for existing readers.
+- **The largest islands without a census.**
+  `memlab_island_doors({top_islands: 10})` finds the ten largest detached DOM
+  islands by retained size and lists the references from the app into each.
+  It does not resolve an owner or a dev-only verdict per node, which is what
+  makes `memlab_detached_dom` slow on a heap with tens of thousands of
+  detached elements, so it finishes where the census runs out of time. Each
+  step has a bound (`max_detached_nodes`, and a share of the time limit), and
+  the reply says which one, if any, cut it short.
 - **A partial census is a lower bound.** When `memlab_detached_dom` runs out
   of time part-way through the heap, it still prints the groups and nodes it
   found, under a PARTIAL line that gives the share of the heap scanned. Every

@@ -11,7 +11,12 @@
 import type {IHeapEdge, IHeapNode, IHeapSnapshot} from '@memlab/core';
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {z} from 'zod';
-import {tickAnalysis} from '../analysis-budget.js';
+import {
+  partialReserveMs,
+  phaseBudget,
+  ScanTimeoutError,
+  tickAnalysis,
+} from '../analysis-budget.js';
 import {
   getCurrentHandle,
   getSnapshot,
@@ -51,6 +56,8 @@ interface Door {
   targetName: string;
   isBlink: boolean;
   count: number;
+  /** Which island the door leads into, when one walk serves several. */
+  island: number;
 }
 
 /** Crossings that exist in the graph but do NOT retain, kept so the reasoning is visible. */
@@ -329,6 +336,7 @@ function findDoors(
   snapshot: IHeapSnapshot,
   island: NodeIndexSet,
   devRoots: DevRoots,
+  islandIdOf: (node: IHeapNode) => number = () => 0,
 ): {doors: Map<string, Door>; excluded: Excluded; liveNodes: number} {
   const reached = new NodeIndexSet(snapshot.nodes.length);
   const isReachedId = (id: number): boolean => {
@@ -369,7 +377,8 @@ function findDoors(
     // whole file as BINARY because of them, so every diff that touches this
     // file renders as an unreviewable blob. `\u0000` is the same byte with
     // the same collision-proof property, spelled so it can be read.
-    const key = `${holderName}\u0000${edgeName}\u0000${to.name}`;
+    const which = islandIdOf(to);
+    const key = `${which}\u0000${holderName}\u0000${edgeName}\u0000${to.name}`;
     const existing = doors.get(key);
     if (existing != null) {
       existing.count++;
@@ -397,6 +406,7 @@ function findDoors(
         // island they outnumber the real doors by orders of magnitude.
         isRealmNode(from),
       count: 1,
+      island: which,
     });
   };
 
@@ -490,12 +500,313 @@ function findDoors(
   return {doors, excluded, liveNodes: reached.size};
 }
 
+/** One detached island found by `top_islands`, sized without a census. */
+interface RankedIsland {
+  /** Node index of the member with the largest retained size: the seed. */
+  seedIndex: number;
+  nodes: number;
+  self: number;
+  /** Retained size of members not dominated by another member. */
+  retained: number;
+  /** The most common member names, most frequent first. */
+  names: Array<[string, number]>;
+}
+
+function isDetachedNode(node: IHeapNode): boolean {
+  return node.is_detached || node.name.startsWith('Detached ');
+}
+
+/**
+ * The `top_islands` mode: the N largest detached islands and the doors into
+ * each, with no seed and no detached-DOM census.
+ *
+ * The census that `memlab_detached_dom` runs resolves an owner, a dev-only
+ * verdict and a module per detached node, which is what runs out of time on
+ * a heap with tens of thousands of detached elements. This needs one pass to
+ * find the detached nodes, a walk of the detached subgraph to split it into
+ * islands, and ONE forward walk of the live graph for the doors into all N
+ * of them, since islands are disjoint and no edge joins two of them. Each
+ * step is bounded (a node cap and shares of the time budget), and the reply
+ * says which bound, if any, cut it short.
+ */
+function topIslandsReport(
+  snapshot: IHeapSnapshot,
+  opts: {
+    top: number;
+    maxDetached: number;
+    rowsPerIsland: number;
+    includeBlink: boolean;
+  },
+): string {
+  const budget = phaseBudget();
+  const reserveMs = partialReserveMs(budget.totalMs);
+  const total = snapshot.nodes.length;
+
+  // 1. Find the detached nodes.
+  budget.arm(0.3, reserveMs);
+  const detached: number[] = [];
+  let scanned = 0;
+  let scanStopped = false;
+  try {
+    snapshot.nodes.forEach(node => {
+      scanned++;
+      if (node.id > 3 && isDetachedNode(node)) detached.push(node.nodeIndex);
+    });
+  } catch (err) {
+    if (!(err instanceof ScanTimeoutError)) throw err;
+    scanStopped = true;
+  }
+
+  // 2. Split them into islands: connected components of detached nodes,
+  // walked both ways as `buildIsland` does.
+  budget.arm(0.4, reserveMs);
+  const islandOf = new Int32Array(total).fill(-1);
+  const islands: RankedIsland[] = [];
+  const membersOf: number[][] = [];
+  let grouped = 0;
+  let capped = false;
+  let groupStopped = false;
+  try {
+    for (const start of detached) {
+      if (islandOf[start] >= 0) continue;
+      if (grouped >= opts.maxDetached) {
+        capped = true;
+        break;
+      }
+      const id = islands.length;
+      const members: number[] = [start];
+      islandOf[start] = id;
+      const stack = [start];
+      while (stack.length > 0) {
+        const node = snapshot.nodes.get(stack.pop() as number);
+        tickAnalysis();
+        if (node == null) continue;
+        const visit = (other: IHeapNode | null | undefined) => {
+          if (other == null || islandOf[other.nodeIndex] >= 0) return;
+          if (other.id <= 3 || !isDetachedNode(other)) return;
+          islandOf[other.nodeIndex] = id;
+          members.push(other.nodeIndex);
+          stack.push(other.nodeIndex);
+        };
+        node.forEachReference((edge: IHeapEdge) => visit(edge.toNode));
+        for (const edge of node.referrers) visit(edge.fromNode);
+      }
+      grouped += members.length;
+      let self = 0;
+      let retained = 0;
+      let seedIndex = start;
+      let seedRetained = -1;
+      const names = new Map<string, number>();
+      for (const i of members) {
+        const n = snapshot.nodes.get(i);
+        if (n == null) continue;
+        self += n.self_size;
+        const dom = n.dominatorNode;
+        if (dom == null || islandOf[dom.nodeIndex] !== id) {
+          retained += n.retainedSize;
+        }
+        if (n.retainedSize > seedRetained) {
+          seedRetained = n.retainedSize;
+          seedIndex = i;
+        }
+        names.set(n.name, (names.get(n.name) ?? 0) + 1);
+      }
+      membersOf.push(members);
+      islands.push({
+        seedIndex,
+        nodes: members.length,
+        self,
+        retained,
+        names: [...names].sort((a, b) => b[1] - a[1]).slice(0, 3),
+      });
+    }
+  } catch (err) {
+    if (!(err instanceof ScanTimeoutError)) throw err;
+    groupStopped = true;
+  }
+
+  // The island ids of the top N, by retained then self size.
+  const ranked = islands
+    .map((isl, id) => ({isl, id}))
+    .sort(
+      (a, b) =>
+        b.isl.retained - a.isl.retained ||
+        b.isl.self - a.isl.self ||
+        a.isl.seedIndex - b.isl.seedIndex,
+    )
+    .slice(0, opts.top);
+  const rankOf = new Map(ranked.map((r, k) => [r.id, k]));
+
+  // 3. One walk for the doors into all of them. An island the budget cut
+  // off mid-walk in step 2 was never added, so every ranked one is whole.
+  budget.arm(1, reserveMs);
+  const inTop = new NodeIndexSet(total);
+  for (const {id} of ranked) {
+    for (const i of membersOf[id]) inTop.addIndex(i);
+  }
+  let doors: Door[] | null = null;
+  let doorsWhy: string | null = null;
+  if (ranked.length > 0) {
+    try {
+      const found = findDoors(
+        snapshot,
+        inTop,
+        collectDevRoots(snapshot),
+        node => rankOf.get(islandOf[node.nodeIndex]) ?? -1,
+      );
+      doors = [...found.doors.values()];
+    } catch (err) {
+      if (!(err instanceof ScanTimeoutError)) throw err;
+      doorsWhy =
+        'the walk of the live graph for the doors did not finish within the budget';
+    }
+  }
+  budget.arm(1);
+
+  const nodeAt = (i: number) => snapshot.nodes.get(i);
+  const lines: string[] = [
+    '## Largest detached islands',
+    '',
+    `**${formatNumber(ranked.length)} largest of ${formatNumber(islands.length)} detached island(s)**, ranked by retained size: what freeing each island frees, counting its own nodes and what they dominate once each.`,
+    '',
+  ];
+  const bounds: string[] = [];
+  if (scanStopped) {
+    bounds.push(
+      `the scan for detached nodes ran out of its share of the budget after ${formatNumber(scanned)} of ${formatNumber(total)} nodes (${((scanned / Math.max(1, total)) * 100).toFixed(1)}%), so islands in the rest of the heap are not seen`,
+    );
+  }
+  if (capped) {
+    bounds.push(
+      `islands were built from the first ${formatNumber(grouped)} of ${formatNumber(detached.length)} detached nodes (\`max_detached_nodes\`); the rest are not ranked`,
+    );
+  }
+  if (groupStopped) {
+    bounds.push(
+      `splitting the detached nodes into islands ran out of its share of the budget after ${formatNumber(grouped)} of ${formatNumber(detached.length)}; the rest are not ranked`,
+    );
+  }
+  if (doorsWhy != null) bounds.push(doorsWhy);
+  lines.push(
+    bounds.length > 0
+      ? `> ⚠️ **PARTIAL — a lower bound.** ${bounds.join('; ')}. Pass a larger \`timeout_ms\` (0 = no limit) or \`max_detached_nodes\` to see more.`
+      : `_Bounded work, and none of it ran out: ${formatNumber(total)} nodes scanned, ${formatNumber(detached.length)} detached node(s) split into islands (cap \`max_detached_nodes\`: ${formatNumber(opts.maxDetached)}), and one walk of the live graph for the doors of all ${formatNumber(ranked.length)}. No per-node owner, dev-only or module check — \`memlab_detached_dom\` does those._`,
+    '',
+  );
+  if (ranked.length === 0) {
+    lines.push(
+      scanStopped
+        ? 'No detached node in the part of the heap scanned.'
+        : 'No detached DOM nodes found.',
+    );
+    return lines.join('\n');
+  }
+
+  const byIsland = new Map<number, Door[]>();
+  for (const d of doors ?? []) {
+    if (d.island < 0) continue;
+    if (!opts.includeBlink && d.isBlink) continue;
+    const list = byIsland.get(d.island) ?? [];
+    list.push(d);
+    byIsland.set(d.island, list);
+  }
+  const appDoorCount = (k: number) =>
+    (doors ?? []).filter(d => d.island === k && !d.isBlink).length;
+  lines.push(
+    markdownTable(
+      ['#', 'Island', 'Nodes', 'Self', 'Retained', 'App doors', 'Seed'],
+      ranked.map(({isl}, k) => [
+        String(k + 1),
+        isl.names
+          .map(
+            ([n, c]) =>
+              `${n.slice(0, 32)}${c > 1 ? ` ×${formatNumber(c)}` : ''}`,
+          )
+          .join(', '),
+        formatNumber(isl.nodes),
+        formatBytes(isl.self),
+        formatBytes(isl.retained),
+        doors == null ? '—' : formatNumber(appDoorCount(k)),
+        `@${nodeAt(isl.seedIndex)?.id ?? '?'}`,
+      ]),
+      new Set([0, 2, 3, 4, 5]),
+    ),
+    '',
+  );
+  if (doors != null) {
+    ranked.forEach(({isl}, k) => {
+      const seedId = nodeAt(isl.seedIndex)?.id ?? '?';
+      const list = (byIsland.get(k) ?? []).sort((a, b) => b.count - a.count);
+      const app = appDoorCount(k);
+      lines.push(
+        `### #${k + 1}: ${formatNumber(isl.nodes)} nodes, ${formatBytes(isl.retained)} — \`memlab_island_doors({seed_node_ids: [${seedId}]})\``,
+        '',
+        app === 0
+          ? '_No application-side door: what holds it is browser/V8 bookkeeping or a dev-only edge; the seed call above has the refused crossings._'
+          : app === 1
+            ? '**One application-side door holds it**: closing that reference frees the island.'
+            : `**A fix must close all ${formatNumber(app)} application-side doors**; closing one frees nothing while another remains.`,
+      );
+      if (list.length > 0) {
+        lines.push(
+          '',
+          markdownTable(
+            ['Holder', 'Edge', 'Into', 'Kind', 'Edges'],
+            list
+              .slice(0, opts.rowsPerIsland)
+              .map(d => [
+                `\`${d.holderName.slice(0, 46)}\` ` +
+                  d.holderIds.map(h => `@${h}`).join(', ') +
+                  (d.count > d.holderIds.length ? ', …' : ''),
+                `\`${d.edgeName.slice(0, 34)}\``,
+                d.targetName.slice(0, 40),
+                d.isBlink ? 'internal' : 'app',
+                formatNumber(d.count),
+              ]),
+            new Set([4]),
+          ),
+        );
+        if (list.length > opts.rowsPerIsland) {
+          lines.push(
+            '',
+            `_${formatNumber(list.length - opts.rowsPerIsland)} more door(s) — raise \`limit\`, or run the seed call above._`,
+          );
+        }
+      }
+      lines.push('');
+    });
+  }
+  lines.push(
+    '_Sizes come from the dominator tree computed when the snapshot was loaded, not from a census: **Retained** is what freeing the whole island frees. Each **Seed** (the member that retains the most) is the input to `memlab_island_doors({seed_node_ids})` for the refused crossings, or `memlab_retainer_trace` for one path._',
+  );
+  return lines.join('\n');
+}
+
 export function registerIslandDoors(server: McpServer): void {
   server.tool(
     'memlab_island_doors',
     'List EVERY production-reachable reference into an island, not just the shortest one. `memlab_retainer_trace` answers "why is this object alive by ONE path"; an island normally has several independent holders, and fixing whichever happens to be nearest a GC root reclaims nothing because the next one still pins it.\n\n' +
-      'The island can be a DETACHED subtree (`island_mode: "detached"`, the default) or a LIVE one: `"reachable"` takes everything the seeds reach, which is how to ask "what are all the independent references into this accumulator\'s value set?", and `"dominated"` takes what the seeds exclusively own, which answers "who holds this accumulator". Walks forward from the GC roots refusing to enter the island, so each edge that crosses in is one reference a fix must remove. Refuses weak edges, dev/automation roots (DevTools console, a11y cache, dev globals) and dev edges (React DEV `_owner`/`_debug*`, Fast Refresh, devtools modules), and follows a WeakMap key->value edge only when the key is itself reachable — conditionally, because a WeakMap value IS retained while its key is live. Every refusal is counted, so "no doors" is distinguishable from "the filter hid them". Run this BEFORE writing a fix, and again after, to show each door is closed.',
+      'The island can be a DETACHED subtree (`island_mode: "detached"`, the default) or a LIVE one: `"reachable"` takes everything the seeds reach, which is how to ask "what are all the independent references into this accumulator\'s value set?", and `"dominated"` takes what the seeds exclusively own, which answers "who holds this accumulator". Walks forward from the GC roots refusing to enter the island, so each edge that crosses in is one reference a fix must remove. Refuses weak edges, dev/automation roots (DevTools console, a11y cache, dev globals) and dev edges (React DEV `_owner`/`_debug*`, Fast Refresh, devtools modules), and follows a WeakMap key->value edge only when the key is itself reachable — conditionally, because a WeakMap value IS retained while its key is live. Every refusal is counted, so "no doors" is distinguishable from "the filter hid them". Run this BEFORE writing a fix, and again after, to show each door is closed.\n\n' +
+      'With `top_islands: N` and no seed, it finds the N largest detached DOM islands itself and lists the doors into each: one pass for the detached nodes, one walk to split them into islands, one walk of the live graph for all N door lists. No detached-DOM census runs, so it answers on heaps where `memlab_detached_dom` runs out of time; each step is bounded, and the reply says which bound cut it short.',
     {
+      top_islands: z
+        .number()
+        .int()
+        .min(1)
+        .max(50)
+        .optional()
+        .describe(
+          'Find the N largest DETACHED DOM islands (by retained size) and list the doors into each, with no seed. Bounded by `max_detached_nodes` and by shares of the time budget; the reply names any bound that cut it short. `limit` is then the door rows per island (default 5). Not combinable with a seed or another `island_mode`.',
+        ),
+      max_detached_nodes: z
+        .number()
+        .int()
+        .min(1)
+        .optional()
+        .default(1_000_000)
+        .describe(
+          'With `top_islands`: the most detached nodes split into islands (default 1,000,000). Nodes past the cap are not ranked, and the reply says so.',
+        ),
       seed_class: z
         .string()
         .optional()
@@ -552,6 +863,8 @@ export function registerIslandDoors(server: McpServer): void {
         .describe('Snapshot to analyze (defaults to the active one).'),
     },
     async ({
+      top_islands,
+      max_detached_nodes,
       seed_class,
       seed_node_ids,
       population,
@@ -575,6 +888,27 @@ export function registerIslandDoors(server: McpServer): void {
           );
         }
         const maxRows = limit ?? 25;
+        if (top_islands != null) {
+          const seeded =
+            (seed_class != null && seed_class !== '') ||
+            (seed_node_ids?.length ?? 0) > 0 ||
+            population != null;
+          if (seeded || island_mode !== 'detached') {
+            return errorResult(
+              new Error(
+                '`top_islands` finds its own seeds among the detached DOM islands: drop `seed_class` / `seed_node_ids` / `population` and `island_mode`, or drop `top_islands` to analyze the island you named.',
+              ),
+            );
+          }
+          return toolResult(
+            topIslandsReport(snapshot, {
+              top: top_islands,
+              maxDetached: max_detached_nodes,
+              rowsPerIsland: limit ?? 5,
+              includeBlink: include_blink === true,
+            }),
+          );
+        }
 
         const seeds: IHeapNode[] = [];
         const seedIds = [
@@ -601,7 +935,7 @@ export function registerIslandDoors(server: McpServer): void {
         if (seeds.length === 0) {
           return errorResult(
             new Error(
-              'No seed nodes found. Pass `seed_class` (e.g. "Detached HTMLDocument"), `seed_node_ids` or a saved `population`. Use memlab_detached_dom to find a starting point.',
+              'No seed nodes found. Pass `seed_class` (e.g. "Detached HTMLDocument"), `seed_node_ids` or a saved `population`, or `top_islands: 10` for the largest detached islands. Use memlab_detached_dom to find a starting point.',
             ),
           );
         }

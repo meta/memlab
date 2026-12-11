@@ -1023,7 +1023,7 @@ export function budgetBanner(args: {
         ? ((args.scanned / args.totalNodes) * 100).toFixed(1)
         : '0';
     out.push(
-      `> ⚠️ **PARTIAL — a lower bound, not the total.** The census ran out of its ${args.budgetMs >= 1000 ? `${Math.round(args.budgetMs / 1000)}s` : `${args.budgetMs} ms`} budget after scanning ${formatNumber(args.scanned)} of ${formatNumber(args.totalNodes)} nodes (${pct}%), so every count, group and byte figure below covers only that part of the heap. Pass a larger \`timeout_ms\` (0 = no limit) for the full census.`,
+      `> ⚠️ **PARTIAL — a lower bound, not the total.** The census ran out of its ${args.budgetMs >= 1000 ? `${Math.round(args.budgetMs / 1000)}s` : `${args.budgetMs} ms`} budget after scanning ${formatNumber(args.scanned)} of ${formatNumber(args.totalNodes)} nodes (${pct}%), so every count, group and byte figure below covers only that part of the heap. Pass a larger \`timeout_ms\` (0 = no limit) for the full census, or run \`memlab_island_doors({top_islands: 10})\` for the largest detached islands and the doors into each, which needs no census.`,
     );
   }
   if (args.skipped.length > 0) {
