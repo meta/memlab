@@ -13,7 +13,9 @@
  * (tools/detached-dom.ts): the groups or nodes found so far, the fraction of
  * the heap scanned, and a PARTIAL label saying it is a lower bound. An
  * explicit `timeout_ms` is the budget of the whole call, so the ladder and
- * `baseline` paths no longer re-arm a fresh budget per rung.
+ * `baseline` paths no longer re-arm a fresh budget per rung. The plain
+ * per-node sums, which double-count nested subtrees, print only with
+ * `include_naive_sum` (or under their old names for `format: "json"`).
  *
  *   npm run build-pkg && node scripts/check-detached-partial.mjs
  *
@@ -187,6 +189,55 @@ test('an explicit timeout_ms governs the baseline read too', async () => {
   assert.ok(
     r.timeoutAfter > 100000 && r.timeoutAfter <= 123456,
     String(r.timeoutAfter),
+  );
+});
+
+test('the double-counted sums are hidden by default; the deduped figures stay', async () => {
+  for (const args of [{group_by: 'dominator'}, {group_by: 'element'}, {}]) {
+    const {text, isError} = await call(args);
+    assert.equal(isError, false, text);
+    assert.match(
+      text,
+      /^\*\*Actionable .* reclaimable\*\* \(dominator-deduped\)/m,
+    );
+    assert.doesNotMatch(text, /sum over all pinned/, JSON.stringify(args));
+    assert.doesNotMatch(text, /summed retained|total retained/i);
+    assert.doesNotMatch(text, /% of Detached/);
+    if (args.group_by != null) assert.match(text, /\| Deduped Retained \|/);
+  }
+});
+
+test('include_naive_sum prints the sums, each labelled double-counted', async () => {
+  const {text} = await call({group_by: 'element', include_naive_sum: true});
+  assert.match(
+    text,
+    /^- sum over all pinned nodes \(double-counted; do not quote\): /m,
+  );
+  assert.match(
+    text,
+    /total nodes, [\d.]+ KB summed retained \(double-counted; do not quote\)/,
+  );
+  assert.match(
+    text,
+    /\| Total Retained \(double-counted; do not quote\) \| % of Detached \|/,
+  );
+  assert.match(
+    text,
+    /_\*\*Total Retained\*\* and \*\*% of Detached\*\* are plain sums/,
+  );
+  const flat = await call({include_naive_sum: true});
+  assert.match(flat.text, /sum over all pinned nodes \(double-counted/);
+});
+
+test('format: "json" keeps the summed columns under their old names', async () => {
+  const {text} = await call({group_by: 'dominator', format: 'json'});
+  assert.match(
+    text,
+    /\| Deduped Retained \| Total Retained \| % of Detached \|/,
+  );
+  assert.match(
+    text,
+    /plain sums over the group \(double-counted; do not quote\)/,
   );
 });
 

@@ -664,6 +664,7 @@ interface ReachabilitySplit {
   pinnedRetained: number;
   noPathCount: number;
   noPathRetained: number;
+  noPathIds: number[];
   pinnedIds: number[];
   browserOwnedCount: number;
   browserOwnedIds: number[];
@@ -677,6 +678,7 @@ function emptySplit(): ReachabilitySplit {
     pinnedRetained: 0,
     noPathCount: 0,
     noPathRetained: 0,
+    noPathIds: [],
     pinnedIds: [],
     browserOwnedCount: 0,
     browserOwnedIds: [],
@@ -684,16 +686,20 @@ function emptySplit(): ReachabilitySplit {
   };
 }
 
+/** The label on every plain per-node sum this tool prints. */
+const NAIVE_LABEL = 'double-counted; do not quote';
+
 /**
  * Two different numbers, and quoting the wrong one has produced published
  * errors: on one round the plain sum read 9.7 MB where the amount actually
- * reclaimable was 308 KB. Lead with the dominator-deduped figure and keep the
- * sum visible but explicitly labelled.
+ * reclaimable was 308 KB, and a report quoted a 63 MB sum where the detached
+ * nodes' own size was 9.3 MB, with the warning printed beside it. Only the
+ * dominator-deduped figure is printed unless the caller asks for the sum.
  */
 function formatReachabilitySplit(
   split: ReachabilitySplit,
   snapshot: IHeapSnapshot,
-  opts: {partial?: boolean} = {},
+  opts: {partial?: boolean; includeNaive?: boolean} = {},
 ): string[] {
   // The headline is what a production build would still hold: a pinned node
   // reached only through a dev root (React `_debugStack`, Fast Refresh) or
@@ -728,8 +734,12 @@ function formatReachabilitySplit(
           `- also pinned, but inside DETACHED BROWSING CONTEXTS with no application referrer (stale iframes held by Blink's binding layer; no application change frees them): ${formatNumber(browserOnly.length)} nodes, ${dedupe(browserOnly)}`,
         ]
       : []),
-    `- sum over all pinned nodes: ${formatBytes(split.pinnedRetained)} — double-counts nested detached subtrees; do NOT quote this as the size of the leak`,
-    `- No retainer path found (likely GC-eligible / weak-only — exclude from leak totals): ${formatNumber(split.noPathCount)} nodes, ${formatBytes(split.noPathRetained)}`,
+    ...(opts.includeNaive === true
+      ? [
+          `- sum over all pinned nodes (${NAIVE_LABEL}): ${formatBytes(split.pinnedRetained)} — counts a nested detached subtree once per ancestor, so it is not the size of the leak`,
+        ]
+      : []),
+    `- No retainer path found (likely GC-eligible / weak-only — exclude from leak totals): ${formatNumber(split.noPathCount)} nodes, ${dedupe(split.noPathIds)}`,
   ];
 }
 
@@ -917,7 +927,10 @@ async function doorsInto(seedId: number): Promise<string[]> {
 
 export interface GroupStats {
   count: number;
+  // Plain sum of the members' retained sizes: double-counts nested subtrees.
   totalRetained: number;
+  // The members, for the dominator-deduped figure of the rows shown.
+  ids: number[];
   exampleId: number;
   maxRetainedSize: number;
   // How many nodes in this group are retained ONLY via dev/automation roots.
@@ -1063,6 +1076,7 @@ export function registerDetachedDom(server: McpServer): void {
     'Find detached DOM elements still retained in memory. These are common sources of memory leaks — DOM nodes removed from the document but kept alive by JavaScript references. Supports count-only and ids-only modes for large result sets. Use group_by to aggregate by dominator (accountable owner), element tag, retainer pattern, or data-testid. ' +
       'Prefer group_by: "dominator" when you intend to act on the result: it groups by the nearest non-detached DOMINATOR, so releasing the owner provably frees the whole group; owners of one class (a scope by its closures) and module share a row, marked ×N. The other groupings key on a shortest retainer path, which need not dominate the nodes — they report an "Owners" column (distinct accountable dominators) so a group split across many owners is not mistaken for a single fix. ' +
       'Reports a pinned-vs-GC-eligible split: detached nodes with a retainer path to a GC root are actual leaks, while nodes with no retainer path found are typically GC-eligible (transient / weak-only) and should be excluded from leak totals — set only_with_retainer_path to list/aggregate just the pinned ones. ' +
+      'Byte figures are dominator-deduped (each detached node counted once); the plain per-node sums double-count nested subtrees and print only with include_naive_sum, labelled "double-counted; do not quote". ' +
       "Pass `run_dir` (or `paths`) for a LADDER: the detached population per rung with a per-cycle rate and the per-element breakdown of what grew. A single census is a working-set number; the rate is what makes it a leak. With `run_dir`, the round's settle rung is read too and every grown row is marked HELD or DRAINED at settle. " +
       '⚠ Full-heap scan — slow on very large heaps (millions of nodes); use count-only / ids-only modes and group_by to bound output. A census that runs out of its budget returns the groups or nodes found so far, labelled PARTIAL with the fraction of the heap scanned: a lower bound, not the total. `timeout_ms` is the budget of the whole call, ladder rungs and `baseline` included.',
     {
@@ -1140,6 +1154,13 @@ export function registerDetachedDom(server: McpServer): void {
           `With \`group_by: "dominator"\`: when the top owner's group has at least ${ISLAND_DOORS_MIN_NODES.toLocaleString('en-US')} detached nodes, also list every application-side reference into it (\`memlab_island_doors\`), so a fix is sized against all of them (default true). It costs one walk of the heap.`,
         ),
       format: jsonFormatParam,
+      include_naive_sum: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe(
+          'Also print the plain per-node sums of retained size: the "sum over all pinned nodes" line, the summed total in the header and, with `group_by`, the `Total Retained` and `% of Detached` columns (default false). Each counts a nested detached subtree once per ancestor, so it overstates what a fix frees, and is labelled "double-counted; do not quote". The dominator-deduped figures are printed either way. `format: "json"` keeps the two columns for existing readers.',
+        ),
       timeout_ms: z
         .number()
         .optional()
@@ -1161,8 +1182,11 @@ export function registerDetachedDom(server: McpServer): void {
       baseline,
       island_doors,
       raw_paths,
+      include_naive_sum,
+      format,
       timeout_ms,
     }) => {
+      const includeNaive = include_naive_sum === true;
       const explicitTimeout = typeof timeout_ms === 'number';
       // Set once the census has data: what to print if the report itself
       // then runs out of budget, instead of an error that drops the scan.
@@ -1335,6 +1359,7 @@ export function registerDetachedDom(server: McpServer): void {
               } else {
                 split.noPathCount++;
                 split.noPathRetained += node.retainedSize;
+                split.noPathIds.push(node.id);
               }
               if (nodeIsDevOnly) {
                 devOnlyRetained += node.retainedSize;
@@ -1355,6 +1380,7 @@ export function registerDetachedDom(server: McpServer): void {
               if (existing) {
                 existing.count++;
                 existing.totalRetained += node.retainedSize;
+                existing.ids.push(node.id);
                 if (nodeIsDevOnly) {
                   existing.devOnlyCount++;
                   existing.devExampleId ??= node.id;
@@ -1382,6 +1408,7 @@ export function registerDetachedDom(server: McpServer): void {
                 groups.set(key, {
                   count: 1,
                   totalRetained: node.retainedSize,
+                  ids: [node.id],
                   exampleId: node.id,
                   maxRetainedSize: node.retainedSize,
                   devOnlyCount: nodeIsDevOnly ? 1 : 0,
@@ -1432,13 +1459,19 @@ export function registerDetachedDom(server: McpServer): void {
               ),
             ].join('\n');
 
+          const naiveTotal = includeNaive
+            ? `, ${formatBytes(totalRetainedAll)} summed retained (${NAIVE_LABEL})`
+            : '';
           if (groups.size === 0) {
             if (totalDetached > 0) {
               return toolResult(
                 [
                   ...banner,
-                  `Detached DOM grouped by ${group_by}: ${formatNumber(totalDetached)} total nodes, ${formatBytes(totalRetainedAll)} total retained`,
-                  ...formatReachabilitySplit(split, snapshot, {partial}),
+                  `Detached DOM grouped by ${group_by}: ${formatNumber(totalDetached)} total nodes${naiveTotal}`,
+                  ...formatReachabilitySplit(split, snapshot, {
+                    partial,
+                    includeNaive,
+                  }),
                   only_with_retainer_path
                     ? '_No pinned (retainer-path) detached nodes — all detached DOM is GC-eligible / weak-only, not a leak._'
                     : '',
@@ -1519,14 +1552,29 @@ export function registerDetachedDom(server: McpServer): void {
             const owner = snapshot.getNodeById(first.value);
             return owner == null ? '-' : heldByLabel(owner, 40);
           };
+          // The plain sums double-count nested subtrees and were quoted as the
+          // leak size; JSON readers keep their columns under the old names.
+          const isJson = format === 'json';
+          const showNaive = includeNaive || isJson;
+          const naiveHeaders = showNaive
+            ? isJson
+              ? ['Total Retained', '% of Detached']
+              : [`Total Retained (${NAIVE_LABEL})`, '% of Detached']
+            : [];
+          const dedupedOf = new Map(
+            sorted.map(([key, st]) => [
+              key,
+              boundedDominatorRetainedSize(new NumericSet(st.ids), snapshot),
+            ]),
+          );
           const headers = [
             groupLabel,
             ...(isDominatorMode ? ['Held by'] : []),
             'Count',
             ...(baselineCounts != null ? ['At baseline', 'Δ since'] : []),
             ...(showDevOnly ? ['Dev-only'] : []),
-            'Total Retained',
-            '% of Detached',
+            'Deduped Retained',
+            ...naiveHeaders,
             ...(isDominatorMode ? ['Owner Frees'] : ['Owners']),
             ...(anyFlaggedProvenance ? ['Owner is'] : []),
             'Example ID',
@@ -1583,8 +1631,13 @@ export function registerDetachedDom(server: McpServer): void {
                         : `${formatNumber(stats.devOnlyCount)}/${formatNumber(stats.count)}`,
                   ]
                 : []),
-              formatBytes(stats.totalRetained),
-              pct,
+              (() => {
+                const d = dedupedOf.get(key);
+                return d == null
+                  ? '-'
+                  : `${d.exact ? '' : '≤ '}${formatBytes(d.retained)}`;
+              })(),
+              ...(showNaive ? [formatBytes(stats.totalRetained), pct] : []),
               isDominatorMode
                 ? stats.ownerRetained > 0
                   ? // Past the owner cap the sum stops: owners beyond it cannot
@@ -1618,7 +1671,7 @@ export function registerDetachedDom(server: McpServer): void {
             totalDetached > 0 ? (devOnlyTotal / totalDetached) * 100 : 0;
           const lines = [
             ...banner,
-            `Detached DOM grouped by ${group_by}: ${formatNumber(totalDetached)} total nodes, ${formatBytes(totalRetainedAll)} total retained`,
+            `Detached DOM grouped by ${group_by}: ${formatNumber(totalDetached)} total nodes${naiveTotal}`,
             ...(devOnlyTotal > 0
               ? [
                   `**${formatNumber(devOnlyTotal)} of them (${devOnlyPct.toFixed(1)}%) are dev-only** ` +
@@ -1629,7 +1682,10 @@ export function registerDetachedDom(server: McpServer): void {
                     'an "artifact" verdict covers only the dev-only part.',
                 ]
               : []),
-            ...formatReachabilitySplit(split, snapshot, {partial}),
+            ...formatReachabilitySplit(split, snapshot, {
+              partial,
+              includeNaive,
+            }),
             ...(baselineCounts != null
               ? (() => {
                   const base = [...baselineCounts.values()].reduce(
@@ -1685,7 +1741,7 @@ export function registerDetachedDom(server: McpServer): void {
             );
             lines.push(
               '',
-              "_Grouped by the nearest non-detached **dominator**, one row per owner class (a scope by the closures over it) and module; `×N` is how many owner objects the row covers. Releasing the owners frees every detached node in the row. **Owner Frees** is the owners' own retained size — the true, non-overlapping figure, and the amount actually reclaimed (it also covers whatever else the owners hold); `≥` marks a row with more than 1,000 owners, where it is a lower bound. Total Retained is a plain sum over the group, so it double-counts nested detached subtrees and can exceed Owner Frees._",
+              "_Grouped by the nearest non-detached **dominator**, one row per owner class (a scope by the closures over it) and module; `×N` is how many owner objects the row covers. Releasing the owners frees every detached node in the row. **Owner Frees** is the owners' own retained size — the true, non-overlapping figure, and the amount actually reclaimed (it also covers whatever else the owners hold); `≥` marks a row with more than 1,000 owners, where it is a lower bound. **Deduped Retained** is the row's detached nodes counted once each (a node inside another member's subtree is not added again)._",
               ...(anyFlaggedProvenance
                 ? ['', DEV_ONLY_FOOTNOTE, GATED_FOOTNOTE]
                 : []),
@@ -1759,7 +1815,7 @@ export function registerDetachedDom(server: McpServer): void {
             }
             if (ownerless) {
               lines.push(
-                `_⚠ ${formatNumber(ownerless[1].count)} node(s) (${formatBytes(ownerless[1].totalRetained)}) have **no single owner** — their dominator is the GC root, so they are reachable through two or more independent paths and no one object frees them. Use \`memlab_retainer_summary\` / \`memlab_get_referrers\` to enumerate every path; all of them must be cut._`,
+                `_⚠ ${formatNumber(ownerless[1].count)} node(s) (${formatBytes(dedupedOf.get(ownerless[0])?.retained ?? 0)}) have **no single owner** — their dominator is the GC root, so they are reachable through two or more independent paths and no one object frees them. Use \`memlab_retainer_summary\` / \`memlab_get_referrers\` to enumerate every path; all of them must be cut._`,
               );
             }
           } else {
@@ -1770,20 +1826,30 @@ export function registerDetachedDom(server: McpServer): void {
             ).length;
             lines.push(
               '',
-              `_**Owners** = distinct accountable dominators the group spans (\`none\` = dominated by the GC root, i.e. reachable via ≥2 independent paths). This grouping keys on ${group_by === 'retainer' ? 'the first non-framework retainer along the SHORTEST retainer path, which need not dominate the nodes' : `the node's ${group_by}`}, so only a group with **Owners = 1** is freed by fixing one object.${notSingleOwner > 0 ? ` ${formatNumber(notSingleOwner)} of the ${formatNumber(sorted.length)} groups below are not single-owner — for those, "fixing this frees X" is wrong; re-run with \`group_by: "dominator"\` to see what actually frees them.` : ''}_`,
+              `_**Owners** = distinct accountable dominators the group spans (\`none\` = dominated by the GC root, i.e. reachable via ≥2 independent paths). This grouping keys on ${group_by === 'retainer' ? 'the first non-framework retainer along the SHORTEST retainer path, which need not dominate the nodes' : `the node's ${group_by}`}, so only a group with **Owners = 1** is freed by fixing one object.${notSingleOwner > 0 ? ` ${formatNumber(notSingleOwner)} of the ${formatNumber(sorted.length)} groups below are not single-owner — for those, "fixing this frees X" is wrong; re-run with \`group_by: "dominator"\` to see what actually frees them.` : ''} **Deduped Retained** is the group's detached nodes counted once each (a node inside another member's subtree is not added again)._`,
+            );
+          }
+          if (showNaive) {
+            lines.push(
+              '',
+              `_**Total Retained** and **% of Detached** are plain sums over the group (${NAIVE_LABEL}): a nested detached subtree is counted once per ancestor, so they overstate what a fix frees${isDominatorMode ? ' and can exceed Owner Frees' : ''}. Quote **Deduped Retained**${isDominatorMode ? ' or **Owner Frees**' : ''} instead._`,
             );
           }
 
           if (!partial) lines.push(...devOnlyEvidence(snapshot, sorted));
 
           if (devRoots != null && devOnlyRetained > 0) {
+            const devDeduped = boundedDominatorRetainedSize(
+              new NumericSet(split.devOnlyIds),
+              snapshot,
+            ).retained;
             const pct =
-              totalRetainedAll > 0
-                ? ((devOnlyRetained / totalRetainedAll) * 100).toFixed(0)
-                : '0';
+              includeNaive && totalRetainedAll > 0
+                ? ` (${((devOnlyRetained / totalRetainedAll) * 100).toFixed(0)}% of the summed retained, ${NAIVE_LABEL})`
+                : '';
             lines.push(
               '',
-              `⚠ **${formatBytes(devOnlyRetained)} (${pct}%) of this detached DOM is retained ONLY via dev/automation artifacts** (${devRoots.byId.size > 0 ? summarizeDevRoots(devRoots) : 'dev-only edges such as `_debugOwner`'}) — dev-global retention would be GC'd in production, and a11y/CDP-cache retention is automation-inflated (not present at that scale in a normal session). Exclude it from leak totals; run \`memlab_dev_artifacts\` for the breakdown. The rest is app-held and needs its own explanation; \`memlab_dev_artifacts({node_ids: [<owner>]})\` splits one owner into its tooling-only and app-held bytes.`,
+              `⚠ **${formatBytes(devDeduped)} (dominator-deduped)${pct} of this detached DOM is retained ONLY via dev/automation artifacts** (${devRoots.byId.size > 0 ? summarizeDevRoots(devRoots) : 'dev-only edges such as `_debugOwner`'}) — dev-global retention would be GC'd in production, and a11y/CDP-cache retention is automation-inflated (not present at that scale in a normal session). Exclude it from leak totals; run \`memlab_dev_artifacts\` for the breakdown. The rest is app-held and needs its own explanation; \`memlab_dev_artifacts({node_ids: [<owner>]})\` splits one owner into its tooling-only and app-held bytes.`,
             );
           }
 
@@ -1841,6 +1907,7 @@ export function registerDetachedDom(server: McpServer): void {
             } else {
               split.noPathCount++;
               split.noPathRetained += node.retainedSize;
+              split.noPathIds.push(node.id);
             }
           });
         } catch (err) {
@@ -1867,7 +1934,13 @@ export function registerDetachedDom(server: McpServer): void {
               ...banner,
               ...(output_mode === 'ids'
                 ? []
-                : [...formatReachabilitySplit(split, snapshot, {partial}), '']),
+                : [
+                    ...formatReachabilitySplit(split, snapshot, {
+                      partial,
+                      includeNaive,
+                    }),
+                    '',
+                  ]),
               listSeen(),
             ].join('\n'),
           );
@@ -1893,7 +1966,9 @@ export function registerDetachedDom(server: McpServer): void {
         const splitBlock =
           output_mode === 'ids'
             ? ''
-            : formatReachabilitySplit(split, snapshot).join('\n') + '\n\n';
+            : formatReachabilitySplit(split, snapshot, {includeNaive}).join(
+                '\n',
+              ) + '\n\n';
         const output =
           (banner.length > 0 ? banner.join('\n') + '\n\n' : '') +
           splitBlock +

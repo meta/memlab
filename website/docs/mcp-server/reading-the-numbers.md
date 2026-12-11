@@ -201,6 +201,13 @@ leave it out:
   every reference from the app into them (`memlab_island_doors`), because a
   fix that closes only the shortest path frees nothing while another holder
   remains. `island_doors: false` skips that step.
+- **Deduped bytes only, by default.** `memlab_detached_dom` counts each
+  detached node once: the headline, the dev-only and no-path lines, and each
+  group's `Deduped Retained`. A plain sum of per-node retained sizes counts a
+  nested subtree once per ancestor and has been quoted as the size of a leak
+  many times its real size, so it prints only with `include_naive_sum: true`,
+  labelled "double-counted; do not quote". `format: "json"` keeps the
+  `Total Retained` and `% of Detached` columns for existing readers.
 - **A partial census is a lower bound.** When `memlab_detached_dom` runs out
   of time part-way through the heap, it still prints the groups and nodes it
   found, under a PARTIAL line that gives the share of the heap scanned. Every
