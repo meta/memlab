@@ -35,6 +35,12 @@ before the next call runs, so no result is left behind when the command ends.
 Against a `serve` socket (below), a job the call asked for (`memlab_start_job`,
 `background: true`, `async: true`) is left running there, to collect later.
 
+For a program that reads the output, `--json` right after the command prints
+one JSON array, one `{"tool", "is_error", "text", "structured_content"}`
+entry per call. `structured_content` is the tool's machine-readable result
+(typed rows, raw byte counts, node ids), left out when it has none. With
+`--json` the exit status is 1 when any call reports an error.
+
 ## Keep Snapshots Loaded Between Commands
 
 Loading a large snapshot can take minutes, and each `call` or `script` starts

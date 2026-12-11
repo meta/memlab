@@ -425,9 +425,19 @@ function terseOutput(name: string, result: unknown): unknown {
   return result;
 }
 
+/**
+ * Tools whose `format: "json"` returns their `structuredContent`: typed rows
+ * with raw byte counts and node ids, not a parse of the markdown table.
+ */
+export const ROW_JSON_TOOLS = new Set([
+  'memlab_largest_objects',
+  'memlab_class_histogram',
+  'memlab_diff_snapshots',
+]);
+
 function wantsJson(name: string, params: unknown): boolean {
   return (
-    JSON_FORMAT_TOOLS.has(name) &&
+    (JSON_FORMAT_TOOLS.has(name) || ROW_JSON_TOOLS.has(name)) &&
     params != null &&
     typeof params === 'object' &&
     (params as {format?: unknown}).format === 'json'
@@ -440,12 +450,19 @@ function wantsJson(name: string, params: unknown): boolean {
  * trimming are for a reader, and must not change a machine-read report.
  */
 function jsonOutput(name: string, params: unknown, result: unknown): unknown {
-  const r = result as TextResult;
+  const r = result as TextResult & {structuredContent?: unknown};
   if (
     !wantsJson(name, params) ||
     !Array.isArray(r?.content) ||
     r.isError === true
   ) {
+    return result;
+  }
+  if (ROW_JSON_TOOLS.has(name)) {
+    const rows = r.structuredContent;
+    if (rows != null && typeof rows === 'object') {
+      r.content = [{type: 'text', text: JSON.stringify({tool: name, ...rows})}];
+    }
     return result;
   }
   const markdown = r.content

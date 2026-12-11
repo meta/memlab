@@ -30,11 +30,12 @@ import {
   nestedRowContainment,
 } from '../utils.js';
 import {noteRecord, recordLabel} from '../session-record.js';
+import {rowsFormatParam} from '../terse-output.js';
 
 export function registerLargestObjects(server: McpServer): void {
   server.tool(
     'memlab_largest_objects',
-    'Find the top N objects by retained size in the loaded heap snapshot. Filters out internal/meta objects. Use node_type to filter to a specific type (e.g., "object", "closure") or exclude_types to remove noisy types (e.g., "string"). Shows what holds each node (`Held by`: the edge from its dominator, e.g. `Object.modulesTimeMap`) and a content preview. By default it collapses multiple views of the SAME dominator subtree (e.g. Client → Request → … → Map all at one retained size on a single in-flight request) into one representative row so the list is not dominated by ~20 duplicate rows; pass collapse_subtrees:false to see every node. A row that sits inside an earlier row\'s dominator subtree is marked `inside #k (NN%)` (`contained_in: {rank, id, pct}` in the structured result): its bytes are already part of row k, so do not add the two up; `dedupe_nested: true` drops such rows and lists them in a footer.',
+    'Find the top N objects by retained size in the loaded heap snapshot. Filters out internal/meta objects. Use node_type to filter to a specific type (e.g., "object", "closure") or exclude_types to remove noisy types (e.g., "string"). Shows what holds each node (`Held by`: the edge from its dominator, e.g. `Object.modulesTimeMap`) and a content preview. By default it collapses multiple views of the SAME dominator subtree (e.g. Client → Request → … → Map all at one retained size on a single in-flight request) into one representative row so the list is not dominated by ~20 duplicate rows; pass collapse_subtrees:false to see every node. A row that sits inside an earlier row\'s dominator subtree is marked `inside #k (NN%)` (`contained_in: {rank, id, pct}` in the structured result): its bytes are already part of row k, so do not add the two up; `dedupe_nested: true` drops such rows and lists them in a footer. `format: "json"` returns the rows as typed JSON instead of the table.',
     {
       limit: z
         .number()
@@ -61,6 +62,7 @@ export function registerLargestObjects(server: McpServer): void {
         .describe(
           'Collapse nodes that are different views of the same dominator subtree (same retained size + one dominates the other) into a single representative row, annotated with how many views were folded in (default true). Set false to see every node, including all internal nodes of one big subtree.',
         ),
+      format: rowsFormatParam,
       dedupe_nested: z
         .boolean()
         .optional()

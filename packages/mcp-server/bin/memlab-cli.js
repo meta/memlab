@@ -39,7 +39,8 @@
  * its heap runs short.
  *
  * `--json` makes `doctor`, `list`, `call` and `script` print one JSON value,
- * for a program that wraps this CLI. `--read-only` makes `call` and `script`
+ * for a program that wraps this CLI; a call's entry carries the tool's
+ * `structuredContent` as `structured_content`. `--read-only` makes `call` and `script`
  * refuse any tool whose `readOnlyHint` annotation is not true. `--record
  * <file>` has the server append one JSON line per recording tool to <file>
  * (see src/session-record.ts); answers, output and exit status are unchanged.
@@ -432,13 +433,20 @@ class Client {
     return (await this.request('tools/list', {})).tools ?? [];
   }
 
-  /** `{text, isError}`; `isError` is the tool's own report of a failure. */
+  /**
+   * `{text, isError, structured}`; `isError` is the tool's own report of a
+   * failure, `structured` its `structuredContent` (null when it has none).
+   */
   async callTool(name, args) {
     const res = await this.request('tools/call', {name, arguments: args});
     const text = (res.content ?? [])
       .map(c => (c.type === 'text' ? c.text : JSON.stringify(c)))
       .join('\n');
-    return {text, isError: res.isError === true};
+    return {
+      text,
+      isError: res.isError === true,
+      structured: res.structuredContent ?? null,
+    };
   }
 
   close() {
@@ -804,7 +812,11 @@ async function serve(serverPath, socketPath) {
               await switchTo(terse && !verbose);
               try {
                 const res = await client.callTool(spec.tool, spec.args ?? {});
-                reply = {text: res.text, is_error: res.isError};
+                reply = {
+                  text: res.text,
+                  is_error: res.isError,
+                  ...structuredField(res.structured),
+                };
               } finally {
                 if (verbose) {
                   await switchTo(true);
@@ -953,6 +965,7 @@ async function callViaSocket(socketPath, specs, flags) {
                 tool: spec.tool ?? spec.cmd,
                 is_error: reply.is_error === true,
                 text: reply.text,
+                ...structuredField(reply.structured_content),
               };
         // The resident server keeps a job the call asked for, to collect in
         // a later invocation; one the server moved the call to is waited for
@@ -973,7 +986,11 @@ async function callViaSocket(socketPath, specs, flags) {
                 if (r.error != null) {
                   throw new Error(r.error);
                 }
-                return {text: r.text, isError: r.is_error === true};
+                return {
+                  text: r.text,
+                  isError: r.is_error === true,
+                  structured: r.structured_content ?? null,
+                };
               },
               result,
               job,
@@ -1045,14 +1062,26 @@ async function collectJob(call, result, id, started = Date.now()) {
     return collectJob(call, result, id, started);
   }
   const secs = Math.max(1, Math.round((Date.now() - started) / 1000));
+  // The job's own rows, not those of the notice that started it.
+  const rest = {...result};
+  delete rest.structured_content;
   return {
-    ...result,
+    ...rest,
+    ...structuredField(res.structured),
     job_id: id,
     is_error:
       res.isError === true ||
       /^Job `[0-9a-f]+` \(`[^`]+`\): \*\*(error|abandoned)\*\*/.test(res.text),
     text: `(memlab-cli waited ${secs} s for background job \`${id}\`, which a script has no later turn to collect.)\n\n${res.text}`,
   };
+}
+
+/**
+ * A `--json` entry's `structured_content`: the tool's `structuredContent`
+ * (typed rows, raw byte counts, node ids), omitted when it has none.
+ */
+function structuredField(structured) {
+  return structured != null ? {structured_content: structured} : {};
 }
 
 /**
@@ -1091,7 +1120,12 @@ async function callDirect(client, specs, flags) {
           result = {tool: spec.tool, is_error: true, text: refusal};
         } else {
           const res = await client.callTool(spec.tool, spec.args ?? {});
-          result = {tool: spec.tool, is_error: res.isError, text: res.text};
+          result = {
+            tool: spec.tool,
+            is_error: res.isError,
+            text: res.text,
+            ...structuredField(res.structured),
+          };
           // This session's server exits with the CLI, and its jobs with it,
           // so even a job the call asked for is collected now.
           const job = startedJobId(spec.tool, res.text);
@@ -1161,7 +1195,8 @@ async function main() {
         '',
         'Flags, right after the command (for script, also right after its file):',
         '  --json                      doctor, list, call, script: print one JSON value',
-        '                              (call and script: [{"tool","is_error","text"}, ...])',
+        '                              (call and script: [{"tool","is_error","text","structured_content"?}, ...],',
+        "                              structured_content being the tool's structuredContent when it has one)",
         '  --read-only                 call, script: refuse tools not annotated readOnlyHint',
         '  --record <file>             call, script: the server writes one JSON line per recording',
         '                              tool to <file> (emptied first); answers and output are unchanged',

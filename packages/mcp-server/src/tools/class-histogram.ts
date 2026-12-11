@@ -35,6 +35,7 @@ import {
 } from '../utils.js';
 import {splitClassKey} from './sequence-analysis.js';
 import {offsetParam, pageLines, paginate} from '../pagination.js';
+import {rowsFormatParam} from '../terse-output.js';
 
 export function registerClassHistogram(server: McpServer): void {
   server.tool(
@@ -42,7 +43,7 @@ export function registerClassHistogram(server: McpServer): void {
     'Show per-constructor/class instance count and total self size. Useful for identifying which types of objects dominate memory. ' +
       'By DEFAULT (`include_retained_size:false`) it returns a counts + self-size histogram in a single O(N) pass with NO dominator walk — fast and safe on snapshots with millions of nodes; rows are sorted by self size. ' +
       '⚠ Only pass `include_retained_size:true` when the user EXPLICITLY asks for dominator-aware retained sizes: that path walks the dominator tree and is the slow/memory-heavy part on large heaps. To stay tractable it then computes EXACT retained only for the heaviest `max_retained_classes` non-leaf classes (flat string/number classes are exact for free) and marks the rest with an upper-bound "~"; even so, on very large heaps with deep PromiseReaction/Context chains it can be slow and may hit the analysis time budget (returning "~" estimates) or, on older unbounded builds, time out the request entirely. ' +
-      'Use min_count/min_self_size/min_retained_size to filter; `native_context` limits it to one realm and `retained_by` to objects retained only through closure contexts, detached DOM, the console or event handlers. Follow up with memlab_find_nodes_by_class to inspect specific classes, or memlab_retainer_trace on a sample node to see why objects are retained.',
+      'Use min_count/min_self_size/min_retained_size to filter; `native_context` limits it to one realm and `retained_by` to objects retained only through closure contexts, detached DOM, the console or event handlers. Follow up with memlab_find_nodes_by_class to inspect specific classes, or memlab_retainer_trace on a sample node to see why objects are retained. `format: "json"` returns the rows as typed JSON instead of the table.',
     {
       limit: z
         .number()
@@ -105,6 +106,7 @@ export function registerClassHistogram(server: McpServer): void {
         .describe(
           'Cap on how many steps the per-instance dominator-up-walk takes when deduping retained size (default 500). Bounds the cost on heaps with pathologically deep dominator chains (e.g. long PromiseReaction linked lists) that would otherwise make the walk super-linear. If a class has instances whose nearest in-set dominator is deeper than this, its retained size becomes an upper-bound estimate marked "~". Raise for more accuracy at higher cost.',
         ),
+      format: rowsFormatParam,
       suppress_suggestions: z
         .boolean()
         .optional()

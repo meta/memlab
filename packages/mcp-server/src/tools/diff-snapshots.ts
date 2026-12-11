@@ -52,6 +52,7 @@ import {sizeInput, withSizeHint} from '../byte-size.js';
 import {nodeRef, pageInfo, structuredResult} from '../structured.js';
 import {pageLines, paginate} from '../pagination.js';
 import type {ClassChurn, IsolateMatch} from '../isolate-identity.js';
+import {rowsFormatParam} from '../terse-output.js';
 
 interface ClassStats {
   count: number;
@@ -393,7 +394,7 @@ async function diffRowsText(o: {
 export function registerDiffSnapshots(server: McpServer): void {
   server.tool(
     'memlab_diff_snapshots',
-    'Compare two heap snapshots: classes that grew, shrunk, appeared or disappeared between "before" and "after", and the object shapes (constructor + property set) that grew most by count, which is where many small records hidden in one `Object` row show up. When both captures come from the SAME isolate (one tab session, no reload; detected automatically), objects are also matched by V8 object id, which V8 keeps stable for an object across every snapshot of one isolate: per class, how many objects are NEW (allocated after "before" and still alive), how many were DELETED, and their allocated and freed bytes — so churn shows as N new + N deleted rather than as Δ0. Pass `class_name` with `detail` to list the new or deleted objects themselves, largest first and paged, as ids ready for memlab_retainer_trace. Each side accepts either a resident snapshot handle (from memlab_snapshots) or a file path — resident handles are reused in place, so diffing a ladder you already loaded never re-parses a file. By default the "after" snapshot becomes the active snapshot (set set_active:false to leave your active snapshot unchanged). Classes are ordered by count growth by default (a class whose bytes grew at a flat count is listed after them); `sort_by: "delta_bytes"` orders by byte growth instead, and whenever the top byte growers are not the top count growers a short "Top byte growth" section follows the table, so a few large buffers are not buried under many small objects. For an ordered sequence of 3+ snapshots, use memlab_sequence_analysis instead.',
+    'Compare two heap snapshots: classes that grew, shrunk, appeared or disappeared between "before" and "after", and the object shapes (constructor + property set) that grew most by count, which is where many small records hidden in one `Object` row show up. When both captures come from the SAME isolate (one tab session, no reload; detected automatically), objects are also matched by V8 object id, which V8 keeps stable for an object across every snapshot of one isolate: per class, how many objects are NEW (allocated after "before" and still alive), how many were DELETED, and their allocated and freed bytes — so churn shows as N new + N deleted rather than as Δ0. Pass `class_name` with `detail` to list the new or deleted objects themselves, largest first and paged, as ids ready for memlab_retainer_trace. Each side accepts either a resident snapshot handle (from memlab_snapshots) or a file path — resident handles are reused in place, so diffing a ladder you already loaded never re-parses a file. By default the "after" snapshot becomes the active snapshot (set set_active:false to leave your active snapshot unchanged). Classes are ordered by count growth by default (a class whose bytes grew at a flat count is listed after them); `sort_by: "delta_bytes"` orders by byte growth instead, and whenever the top byte growers are not the top count growers a short "Top byte growth" section follows the table, so a few large buffers are not buried under many small objects. `format: "json"` returns the rows as typed JSON instead of the report. For an ordered sequence of 3+ snapshots, use memlab_sequence_analysis instead.',
     {
       before_path: z
         .string()
@@ -485,6 +486,7 @@ export function registerDiffSnapshots(server: McpServer): void {
         .optional()
         .default(50)
         .describe('With `detail`: objects per page (default 50).'),
+      format: rowsFormatParam,
       set_active: z
         .boolean()
         .optional()

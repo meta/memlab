@@ -107,6 +107,9 @@ These conventions hold across the tools:
   `memlab_event_listener_leaks` and `memlab_react_update_queues` take
   `format: "json"`: the report as sections of tables (numeric cells parsed),
   verdicts, bullets and text, ready to pass to a script.
+  `memlab_largest_objects`, `memlab_class_histogram` and
+  `memlab_diff_snapshots` take `format: "json"` as well and return their
+  typed rows (raw byte counts, node ids, paging) instead of the table.
 - **Structured results.** The main list and lookup tools also return
   `structuredContent`: the same rows as JSON, with raw byte counts, the
   filters that applied and a `pagination` object, so a client can use the

@@ -161,7 +161,7 @@ A launcher that configures the server through its environment (an app families d
 
 Two flags, placed right after the command (for `script`, before or after its file), are for a program that wraps the CLI:
 
-- **`--json`:** `doctor`, `list`, `call` and `script` print one JSON value. `call` and `script` print an array with one `{"tool", "is_error", "text"}` entry per call, where `is_error` is the tool's own report of a failure.
+- **`--json`:** `doctor`, `list`, `call` and `script` print one JSON value. `call` and `script` print an array with one `{"tool", "is_error", "text", "structured_content"}` entry per call, where `is_error` is the tool's own report of a failure and `structured_content` is the tool's `structuredContent` (typed rows, raw byte counts, node ids), left out when the tool returns none.
 - **`--read-only`:** `call` and `script` refuse every tool whose `readOnlyHint` annotation is not true (see [Tool Safety and Auto-Approval](#tool-safety-and-auto-approval)), answering that call with an error instead of running it.
 
 With either flag, the exit status is 1 when any call reports `is_error`, a refusal included. Without them it stays 0 for a tool error, as before, and is 1 only when the CLI could not run a call at all.
@@ -359,6 +359,8 @@ When the samples also carry object counts read over the DevTools protocol withou
 `memlab_detached_dom` prints dominator-deduped bytes: the headline, the dev-only and no-path lines, and a `Deduped Retained` column per group, each detached node counted once. The plain per-node sums (the "sum over all pinned nodes" line, the header total, and the `Total Retained` / `% of Detached` columns) count a nested subtree once per ancestor, so they print only with `include_naive_sum: true`, labelled "double-counted; do not quote"; `format: "json"` keeps the two columns under their old names.
 
 `memlab_leak_report`, `memlab_detached_dom`, `memlab_event_listener_leaks` and `memlab_react_update_queues` take `format: "json"`, which returns the report as `{tool, source, sections: [{heading, level, tables: [{columns, rows}], verdicts, bullets, text}]}` with numeric cells parsed (`"+42,008"` is `42008`; `"1.2 MB"` stays text). Use it to chain a report into a script or another tool.
+
+`memlab_largest_objects`, `memlab_class_histogram` and `memlab_diff_snapshots` take `format: "json"` too, and return their typed rows instead of a parse of the table: one JSON object, `{tool, ...}`, with the same fields as their `structuredContent` (raw byte counts, node ids, `contained_in`, `pagination`). A 30-row table costs several times the tokens of its rows as JSON, and nothing has to be read back out of a column.
 
 The main list and lookup tools (`memlab_query_objects`, `memlab_class_histogram`, `memlab_largest_objects`, `memlab_find_nodes_by_class`, `memlab_search_nodes`, `memlab_get_references`, `memlab_get_referrers`, `memlab_get_node`, `memlab_retainer_trace`, `memlab_diff_snapshots`, `memlab_shape_histogram`, `memlab_duplicated_strings`, `memlab_snapshot_summary`, `memlab_native_contexts`, `memlab_retained_by`, `memlab_dead_context_variables`) also return `structuredContent`: the same rows as JSON, with node ids scoped by a `snapshot` handle, raw byte counts, the filters that applied and a `pagination` object. A client can chain results without parsing the tables.
 

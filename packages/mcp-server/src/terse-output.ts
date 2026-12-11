@@ -432,6 +432,15 @@ export function compactMarkdownTable(
   ].join('\n');
 }
 
+/** The `format` parameter of the tools in `ROW_JSON_TOOLS`. */
+export const rowsFormatParam = z
+  .enum(['markdown', 'json'])
+  .optional()
+  .default('markdown')
+  .describe(
+    '"json" returns the rows as one JSON object, `{tool, ...}` with the same fields as `structuredContent` (typed rows: node ids, raw byte counts, pagination), in place of the markdown table. Default "markdown".',
+  );
+
 /** The `format` parameter of the tools in `JSON_FORMAT_TOOLS`. */
 export const jsonFormatParam = z
   .enum(['markdown', 'json'])
