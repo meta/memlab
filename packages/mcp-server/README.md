@@ -137,12 +137,14 @@ Then configure (`~/.claude.json` for Claude Code, or `.mcp.json` for Cursor/Wind
 
 ```bash
 memlab-cli doctor                      # check node, server presence, and a live handshake
-memlab-cli list                        # tool names and one-line descriptions
+memlab-cli list                        # tool names and descriptions (--full: not cut)
 memlab-cli schema memlab_load_snapshot # a tool's input schema as JSON
 memlab-cli call memlab_load_snapshot '{"file_path":"/tmp/a.heapsnapshot"}' \
                 memlab_app_heap '{}'   # several calls in ONE server session
 memlab-cli script steps.jsonl          # one {"tool":..,"args":{..}} per line, ONE session
 ```
+
+`list` opens with a line pointing at `memlab_tools`, which finds tools by the question they answer (`memlab-cli call memlab_tools '{"question":"retained"}'`), and cuts each description to about 320 characters at a sentence end; `list --full` prints them whole. The `bin/launcher/memlab-cli` launcher runs it without `node` in front (npm links it as `memlab-cli`).
 
 The server is stateful and loading a large snapshot takes minutes, so `call` with several tool/argument pairs, and `script`, reuse one server process. To keep snapshots loaded across separate invocations, run one resident server and point later commands at its socket:
 

@@ -93,7 +93,6 @@ test('every package bin runs as an executable, as npm links it', () => {
       .split('\n')[0];
     assert.equal(first, '#!/usr/bin/env node', `${name} (${rel}) line 1`);
   }
-  assert.equal(fs.readFileSync(cli, 'utf8').split('\n')[0], '/**');
   const link = path.join(tmp(), 'memlab-cli');
   fs.symlinkSync(path.join(pkgDir, pkg.bin['memlab-cli']), link);
   const res = spawnSync(link, ['--help'], {

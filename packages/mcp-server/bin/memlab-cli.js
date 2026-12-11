@@ -22,7 +22,7 @@
  * without one:
  *
  *   memlab-cli doctor
- *   memlab-cli list
+ *   memlab-cli list [--full]
  *   memlab-cli schema memlab_load_snapshot
  *   memlab-cli call memlab_snapshot_header '{"file_path":"/tmp/a.heapsnapshot"}'
  *   memlab-cli script steps.jsonl        # one {"tool":..,"args":{..}} per line
@@ -40,10 +40,11 @@
  *
  * `--json` makes `doctor`, `list`, `call` and `script` print one JSON value,
  * for a program that wraps this CLI; a call's entry carries the tool's
- * `structuredContent` as `structured_content`. `--read-only` makes `call` and `script`
- * refuse any tool whose `readOnlyHint` annotation is not true. `--record
- * <file>` has the server append one JSON line per recording tool to <file>
- * (see src/session-record.ts); answers, output and exit status are unchanged.
+ * `structuredContent` as `structured_content`. `--read-only` makes `call`
+ * and `script` refuse any tool whose `readOnlyHint` annotation is not true.
+ * `--record <file>` has the server append one JSON line per recording tool
+ * to <file> (see src/session-record.ts); answers, output and exit status are
+ * unchanged.
  *
  * The server gets the `MEMLAB_*` defaults of a `memlab-cli.env` file a
  * launcher wrote (see envDefaultsFile), for each variable the environment
@@ -585,6 +586,7 @@ function takeLeadingFlags(args, cmd = null) {
     recordFile: null,
     json: false,
     readOnly: false,
+    full: false,
   };
   // Only right after the command (or after a script's file), so a tool
   // argument is never taken for one.
@@ -595,6 +597,9 @@ function takeLeadingFlags(args, cmd = null) {
         args.splice(at, 1);
       } else if (args[at] === '--read-only') {
         flags.readOnly = true;
+        args.splice(at, 1);
+      } else if (args[at] === '--full') {
+        flags.full = true;
         args.splice(at, 1);
       } else if (args[at] === '--socket') {
         if (flags.socketPath != null) {
@@ -623,7 +628,13 @@ function takeLeadingFlags(args, cmd = null) {
   if (cmd === 'script' && args.length > 1) {
     takeAt(1);
   }
-  for (const flag of ['--socket', '--record', '--json', '--read-only']) {
+  for (const flag of [
+    '--socket',
+    '--record',
+    '--json',
+    '--read-only',
+    '--full',
+  ]) {
     if (args.includes(flag)) {
       throw new Error(
         cmd === 'script'
@@ -634,6 +645,34 @@ function takeLeadingFlags(args, cmd = null) {
   }
   return flags;
 }
+
+const LIST_DESCRIPTION_CHARS = 320;
+
+/**
+ * A tool description for `list`: whole with `--full`, else up to
+ * LIST_DESCRIPTION_CHARS, cut at a sentence end when one is near enough and
+ * at a word otherwise.
+ */
+function listDescription(description, full) {
+  const flat = (description ?? '').replace(/\s+/g, ' ').trim();
+  if (full || flat.length <= LIST_DESCRIPTION_CHARS) {
+    return flat;
+  }
+  const head = flat.slice(0, LIST_DESCRIPTION_CHARS);
+  const sentence = head.lastIndexOf('. ');
+  if (sentence >= LIST_DESCRIPTION_CHARS / 2) {
+    return `${head.slice(0, sentence + 1)} …`;
+  }
+  const word = head.lastIndexOf(' ');
+  return `${head.slice(0, word > 0 ? word : head.length)} …`;
+}
+
+/** The first line of `list`: where to look when a name is not enough. */
+const LIST_HEADER = [
+  '# Not sure which tool fits? memlab_tools finds tools by the question',
+  `they answer: memlab-cli call memlab_tools '{"question":"retained"}'.`,
+  'list --full prints whole descriptions; schema <tool> its parameters.',
+].join(' ');
 
 /**
  * The refusal `--read-only` gives instead of calling `tool`, or null when the
@@ -1183,7 +1222,8 @@ async function main() {
         'Usage: memlab-cli <command>',
         '',
         '  doctor                      check node, server presence, and a live handshake',
-        '  list                        list tool names and one-line descriptions',
+        '  list [--full]               list tool names and descriptions (cut to ~320 chars; --full: whole);',
+        '                              the first line points at memlab_tools, which finds tools by question',
         '  schema <tool>               print a tool input schema as JSON',
         '  call <tool> <json> [...]    call one or more tools in ONE server session',
         '  script <file.jsonl>         run {"tool":..,"args":{..}} lines in ONE session',
@@ -1209,6 +1249,9 @@ async function main() {
 
   // Before every command branch, so no command (`serve`, `doctor`) can
   // silently ignore the flag.
+  if (flags.full && cmd !== 'list') {
+    throw new Error(`--full works with list, not ${cmd}`);
+  }
   if (flags.recordFile != null) {
     if (cmd !== 'call' && cmd !== 'script') {
       throw new Error(`--record works with call and script, not ${cmd}`);
@@ -1274,8 +1317,11 @@ async function main() {
       if (flags.json) {
         console.log(JSON.stringify(tools));
       } else {
+        console.log(LIST_HEADER);
         for (const t of tools) {
-          console.log(`${t.name}\t${(t.description ?? '').slice(0, 150)}`);
+          console.log(
+            `${t.name}\t${listDescription(t.description, flags.full)}`,
+          );
         }
       }
     } else if (cmd === 'schema') {
