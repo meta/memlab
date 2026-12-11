@@ -44,17 +44,33 @@ test('on by default; MEMLAB_NO_APP_PRIORS=1 turns them off', () => {
   delete process.env.MEMLAB_NO_APP_PRIORS;
 });
 
-test('app-named dev modules are classified only with the priors on', () => {
+test('app module patterns come from the environment, only with the priors on', () => {
   delete process.env.MEMLAB_NO_APP_PRIORS;
-  assert.equal(classifyModuleName('CometDevToolsPanel').dev, true);
-  assert.equal(classifyModuleName('CometRedblockInst').gated, true);
+  delete process.env.MEMLAB_APP_DEV_MODULE_PATTERN;
+  delete process.env.MEMLAB_APP_GATED_MODULE_PATTERN;
+  // No app's module names are built in.
+  assert.equal(classifyModuleName('AppDevToolsPanel').dev, false);
+  assert.notEqual(classifyModuleName('AppAuditorInst').gated, true);
+  process.env.MEMLAB_APP_DEV_MODULE_PATTERN = '^AppDevTools';
+  process.env.MEMLAB_APP_GATED_MODULE_PATTERN = '^AppAuditor';
+  assert.equal(classifyModuleName('AppDevToolsPanel').dev, true);
+  assert.match(
+    classifyModuleName('AppDevToolsPanel').why,
+    /MEMLAB_APP_DEV_MODULE_PATTERN/,
+  );
+  assert.equal(classifyModuleName('AppAuditorInst').gated, true);
   process.env.MEMLAB_NO_APP_PRIORS = '1';
-  assert.equal(classifyModuleName('CometDevToolsPanel').dev, false);
-  assert.notEqual(classifyModuleName('CometRedblockInst').gated, true);
+  assert.equal(classifyModuleName('AppDevToolsPanel').dev, false);
+  assert.notEqual(classifyModuleName('AppAuditorInst').gated, true);
   // Generic rules still apply.
   assert.equal(classifyModuleName('ReactDevToolsBackend').dev, true);
   assert.equal(classifyModuleName('SomeDebugConsole').gated, true);
+  // A malformed pattern is ignored.
   delete process.env.MEMLAB_NO_APP_PRIORS;
+  process.env.MEMLAB_APP_DEV_MODULE_PATTERN = '(';
+  assert.equal(classifyModuleName('AppDevToolsPanel').dev, false);
+  delete process.env.MEMLAB_APP_DEV_MODULE_PATTERN;
+  delete process.env.MEMLAB_APP_GATED_MODULE_PATTERN;
 });
 
 /** A fake node with `refs` ([edge name, target, edge type]) and a path edge. */

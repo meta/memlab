@@ -17,14 +17,12 @@
  * registry, the automation bridge. That misses the case where dev-only code is
  * loaded as an ordinary module and holds ordinary references.
  *
- * Measured: the largest collection in a WhatsApp Web capture was a 12.7 MB,
- * 1,771-entry, 98.8%-occupancy non-weak Map that `memlab_cache_analysis`
- * ranked first and `dev_artifacts` did not flag at all. It is
- * `traceVisualCompletionMetrics`, declared in
- * `BrowserToolsInteractionTracingInterop` and reachable only through
- * `CometDevToolsInteractionTracingInteropModules` — devtools-only, absent from
- * production. A session came one step from writing a production fix for it, and
- * only caught it by grepping the owning file by hand.
+ * Measured: the largest collection in one capture was a 12.7 MB, 1,771-entry,
+ * 98.8%-occupancy non-weak Map that `memlab_cache_analysis` ranked first and
+ * `dev_artifacts` did not flag at all. It was declared in a devtools interop
+ * module and reachable only through the devtools' module list: devtools-only,
+ * absent from production. A session came one step from writing a production
+ * fix for it, and only caught it by grepping the owning file by hand.
  *
  * The signal is the MODULE the retainer path runs through. Every Haste/CommonJS
  * app in these captures reaches its module instances through a registry keyed by
@@ -43,15 +41,9 @@ import {appPriorsEnabled} from './app-priors.js';
  * pattern below names a component that is either devtools plumbing or a build
  * shim, never product code.
  */
-const DEV_MODULE_PATTERNS: ReadonlyArray<{
-  re: RegExp;
-  why: string;
-  /** Named for one app family; off with MEMLAB_NO_APP_PRIORS. */
-  app?: true;
-}> = [
+const DEV_MODULE_PATTERNS: ReadonlyArray<{re: RegExp; why: string}> = [
   {re: /^BrowserTools/, why: 'browser-tools devtools interop'},
   {re: /BrowserToolsInterop/, why: 'browser-tools devtools interop'},
-  {re: /^CometDevTools/, why: 'Comet DevTools', app: true},
   {re: /DevToolsInterop/i, why: 'devtools interop'},
   {re: /^ReactDevTools|react-devtools/i, why: 'React DevTools'},
   {
@@ -59,7 +51,6 @@ const DEV_MODULE_PATTERNS: ReadonlyArray<{
     why: 'React Fast Refresh',
   },
   {re: /^__REACT_DEVTOOLS/, why: 'React DevTools hook'},
-  {re: /HeroTracingDebugTracing/, why: 'debug-only tracing', app: true},
   {re: /^MemLab|memlab-/i, why: 'the measurement harness itself'},
   {re: /webdriver|puppeteer|playwright/i, why: 'automation harness'},
 ];
@@ -81,29 +72,17 @@ const DEV_MODULE_PATTERNS: ReadonlyArray<{
  * correctly by its own definition. The code is dev-ENABLED but app-RETAINED,
  * and nothing else separates those.
  *
- * Measured (Comet, 2026-09-06): `RedblockInst.#passes`, a `Map<Element, …>` in
- * the accessibility auditor, dominated **318,852 detached nodes / 116.4 MB
- * after 400 interactions**, growing +7.000 detached canvases per cycle at
- * r² = 1.0000. Its gate `comet_redblock` passes for **0.0000%** of production
- * traffic (7-day window, ~1,574 checks/sec); on a dev build it runs because
- * `__DEV__` is true. Everything about the measurement was right except who it
- * applied to.
+ * Measured: an accessibility auditor's `Map<Element, …>` dominated **318,852
+ * detached nodes / 116.4 MB after 400 interactions**, growing +7.000 detached
+ * canvases per cycle at r² = 1.0000. Its flag passes for **0.0000%** of
+ * production traffic; on a dev build it runs because `__DEV__` is true.
+ * Everything about the measurement was right except who it applied to.
  *
  * Conservative on purpose, same as above: each entry is an auditor, overlay or
  * debug console that a product does not need in order to function.
  */
-const GATED_MODULE_PATTERNS: ReadonlyArray<{
-  re: RegExp;
-  why: string;
-  app?: true;
-}> = [
-  {
-    re: /^Redblock|RedblockInst|^CometRedblock/,
-    why: 'Redblock a11y auditor, gated on `comet_redblock` (~0% of production)',
-    app: true,
-  },
+const GATED_MODULE_PATTERNS: ReadonlyArray<{re: RegExp; why: string}> = [
   {re: /AccessibilityAudit|A11yAudit/i, why: 'accessibility auditing overlay'},
-  {re: /^CometConsole/, why: 'in-page debug console', app: true},
   {re: /DebugConsole/, why: 'in-page debug console'},
   {re: /DebugOverlay|^DebugRenderer/, why: 'debug overlay'},
 ];
@@ -121,29 +100,38 @@ export interface ModuleProvenance {
   why?: string;
 }
 
-let extraModuleRe: {raw: string; re: RegExp | null} | null = null;
+const envPatterns = new Map<string, {raw: string; re: RegExp | null}>();
+
+/** The regex in env var `name`, or null when unset or malformed. */
+function envPattern(name: string): RegExp | null {
+  const raw = process.env[name] ?? '';
+  const cached = envPatterns.get(name);
+  if (cached?.raw === raw) return cached.re;
+  let re: RegExp | null = null;
+  if (raw.trim() !== '') {
+    try {
+      re = new RegExp(raw);
+    } catch {
+      re = null;
+    }
+  }
+  envPatterns.set(name, {raw, re});
+  return re;
+}
 
 /**
- * A deployment's own dev-only module names, as a regex:
- * `MEMLAB_DEV_MODULE_PATTERN='^MyDevtools|Interop$'`. For a devtools interop a
- * dev or internal build loads that the patterns above do not name. A
- * malformed pattern is ignored.
+ * A deployment's own module names, as regexes:
+ * - `MEMLAB_DEV_MODULE_PATTERN='^MyDevtools|Interop$'`: dev-only modules (a
+ *   devtools interop a dev or internal build loads that the patterns above do
+ *   not name);
+ * - `MEMLAB_APP_DEV_MODULE_PATTERN` and `MEMLAB_APP_GATED_MODULE_PATTERN`: an
+ *   app family's dev-only and flag-gated modules, which follow the app
+ *   priors and are off with `MEMLAB_NO_APP_PRIORS=1`.
+ * A malformed pattern is ignored.
  */
-function extraDevModulePattern(): RegExp | null {
-  const raw = process.env.MEMLAB_DEV_MODULE_PATTERN ?? '';
-  if (extraModuleRe?.raw !== raw) {
-    let re: RegExp | null = null;
-    if (raw.trim() !== '') {
-      try {
-        re = new RegExp(raw);
-      } catch {
-        re = null;
-      }
-    }
-    extraModuleRe = {raw, re};
-  }
-  return extraModuleRe.re;
-}
+const DEV_MODULE_ENV = 'MEMLAB_DEV_MODULE_PATTERN';
+const APP_DEV_MODULE_ENV = 'MEMLAB_APP_DEV_MODULE_PATTERN';
+const APP_GATED_MODULE_ENV = 'MEMLAB_APP_GATED_MODULE_PATTERN';
 
 /** Does this module name belong to a dev-only or flag-gated component? */
 export function classifyModuleName(name: string): {
@@ -151,20 +139,24 @@ export function classifyModuleName(name: string): {
   gated?: boolean;
   why?: string;
 } {
-  const extra = extraDevModulePattern();
-  if (extra != null && extra.test(name)) {
-    return {
-      dev: true,
-      why: 'configured dev module (MEMLAB_DEV_MODULE_PATTERN)',
-    };
+  if (envPattern(DEV_MODULE_ENV)?.test(name) === true) {
+    return {dev: true, why: `configured dev module (${DEV_MODULE_ENV})`};
   }
   const priors = appPriorsEnabled();
-  for (const {re, why, app} of DEV_MODULE_PATTERNS) {
-    if (app === true && !priors) continue;
+  if (priors && envPattern(APP_DEV_MODULE_ENV)?.test(name) === true) {
+    return {dev: true, why: `app dev module (${APP_DEV_MODULE_ENV})`};
+  }
+  for (const {re, why} of DEV_MODULE_PATTERNS) {
     if (re.test(name)) return {dev: true, why};
   }
-  for (const {re, why, app} of GATED_MODULE_PATTERNS) {
-    if (app === true && !priors) continue;
+  if (priors && envPattern(APP_GATED_MODULE_ENV)?.test(name) === true) {
+    return {
+      dev: false,
+      gated: true,
+      why: `app flag-gated module (${APP_GATED_MODULE_ENV})`,
+    };
+  }
+  for (const {re, why} of GATED_MODULE_PATTERNS) {
     if (re.test(name)) return {dev: false, gated: true, why};
   }
   return {dev: false};
@@ -305,7 +297,7 @@ export const DEV_ONLY_FOOTNOTE =
   'check from `memlab_dev_artifacts`, which only catches memory retained through a dev ROOT ' +
   '(console handles, Fast Refresh registries); a dev-only module holding ordinary references ' +
   'passes that check. Measured: a 12.7 MB non-weak Map that ranked first here was ' +
-  '`traceVisualCompletionMetrics`, loaded only by Comet DevTools._';
+  'declared in a devtools interop module that only the devtools loaded._';
 
 /** The footnote a report needs when it flagged at least one flag-gated row. */
 export const GATED_FOOTNOTE =
@@ -314,6 +306,6 @@ export const GATED_FOOTNOTE =
   "are NOT what a production user carries. Check the gate's actual pass rate before quoting the " +
   'number as production impact, and before treating it as a dev artifact either. Neither ' +
   '`memlab_dev_artifacts` nor `memlab_artifact_budget` can see this: the memory is held by an ' +
-  'ordinary app-side reference, so it is bucketed as `App`. Measured: a Redblock `Map<Element, …>` ' +
+  "ordinary app-side reference, so it is bucketed as `App`. Measured: an accessibility auditor's `Map<Element, …>` " +
   'dominating 318,852 detached nodes / 116.4 MB after 400 interactions, behind a gate passing ' +
   '0.0000% of production._';

@@ -250,9 +250,9 @@ interface Evidence {
    * a dev ROOT (a console handle, a Fast Refresh registry). A dev-only module
    * holding ordinary references passes that check completely —
    * `memlab_cache_analysis` added this test for exactly that reason, and
-   * caught a 12.7 MB Map with it. `traceVisualCompletionMetrics` cost one
-   * sweep four separate filings of the same browser-tools interop before
-   * anyone noticed it was not the app.
+   * caught a 12.7 MB Map with it. That Map cost one sweep four separate
+   * filings of the same browser-tools interop before anyone noticed it was not
+   * the app.
    */
   devModule: number;
   gatedModule: number;

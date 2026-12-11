@@ -916,7 +916,8 @@ export interface GroupStats {
   // Provenance of the accountable owner, so a dominator that is dev-only or
   // flag-gated is visible in the row rather than only after someone thinks to
   // check the gate by hand. This table is where a 116.4 MB "production leak"
-  // was read off a Redblock Map whose gate passes 0.0000% of production.
+  // was read off an accessibility auditor's Map whose gate passes 0.0000% of
+  // production.
   provenance: ModuleProvenance | null;
 }
 
