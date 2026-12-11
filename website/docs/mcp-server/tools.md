@@ -41,6 +41,14 @@ the assistant picks a tool. To browse, ask the assistant to call
 From a shell, `memlab-cli schema <tool>` prints a tool's parameters (see
 [Command Line](./command-line.md)).
 
+`memlab_find_nodes_by_class`, `memlab_cohort_owners` and `memlab_trace_all`
+take a class name. When the snapshot has no class by that exact name and
+exactly one name is a near miss, they use it and say so ("Resolved class name
+`JSArrayBufferData` → `system / JSArrayBufferData`"). A near miss differs only
+in case or in the spaces around `/`, or is the name with a prefix such as
+`system / `. When several names fit, nothing is resolved and
+`memlab_find_nodes_by_class` lists them.
+
 ## Expose Fewer Tools
 
 Every tool the server exposes takes up room in the assistant's context, and

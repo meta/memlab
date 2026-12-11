@@ -719,7 +719,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_find_nodes_by_class',
-        'By exact class name, or by `name_pattern` regex/substring.',
+        'By exact class name, or by `name_pattern` regex/substring. A name the snapshot lacks resolves to its only near miss (`JSArrayBufferData` → `system / JSArrayBufferData`, or a case difference), and the reply says so.',
       ],
       ['memlab_search_nodes', 'By name/type/size predicates.'],
       ['memlab_find_by_property', 'By a property name/value.'],

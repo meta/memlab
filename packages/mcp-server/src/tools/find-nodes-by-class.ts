@@ -16,6 +16,7 @@ import {z} from 'zod';
 import {nodeRef, pageInfo, structuredResult} from '../structured.js';
 import {offsetParam, pageFooter, type Page} from '../pagination.js';
 import {getSnapshot} from '../heap-state.js';
+import {resolveClassName, resolvedNote} from '../class-name-resolve.js';
 import {
   filterLargestObjects,
   serializeNodeSummary,
@@ -31,13 +32,13 @@ import {
 export function registerFindNodesByClass(server: McpServer): void {
   server.tool(
     'memlab_find_nodes_by_class',
-    'Find heap nodes by constructor/class name, exactly (class_name) or by case-insensitive regex/substring (name_pattern). Matches ANY node type by default (object, closure, array, string, native, …) — pass node_type to narrow. Ordering is controlled by order: the biggest by retained size (default), or the newest by node id. If the exact name matches nothing, reports near-miss names and the types they exist under instead of a bare "not found". Follow up with memlab_retainer_trace on a result node to see why it is retained, memlab_get_references to inspect its properties, or memlab_retainer_summary to find common retainer patterns across all instances.',
+    'Find heap nodes by constructor/class name, exactly (class_name) or by case-insensitive regex/substring (name_pattern). Matches ANY node type by default (object, closure, array, string, native, …) — pass node_type to narrow. Ordering is controlled by order: the biggest by retained size (default), or the newest by node id. If the exact name matches nothing and exactly one class name is a near miss (the same but for case or spacing around `/`, or one ending in ` / <name>`, as `JSArrayBufferData` → `system / JSArrayBufferData`), uses that name and says "Resolved …"; otherwise reports near-miss names and the types they exist under instead of a bare "not found". Follow up with memlab_retainer_trace on a result node to see why it is retained, memlab_get_references to inspect its properties, or memlab_retainer_summary to find common retainer patterns across all instances.',
     {
       class_name: z
         .string()
         .optional()
         .describe(
-          'The exact constructor or class name to search for. Either this or name_pattern is required.',
+          'The exact constructor or class name to search for. Either this or name_pattern is required. A name absent from the snapshot resolves to its only near miss (case, spacing around `/`, or a missing `system / ` style prefix), and the reply says so.',
         ),
       name_pattern: z
         .string()
@@ -75,7 +76,7 @@ export function registerFindNodesByClass(server: McpServer): void {
       offset: offsetParam(),
     },
     async ({
-      class_name,
+      class_name: requestedClassName,
       name_pattern,
       node_type,
       output_mode,
@@ -84,12 +85,25 @@ export function registerFindNodesByClass(server: McpServer): void {
       offset,
     }) => {
       try {
-        if (class_name == null && name_pattern == null) {
+        if (requestedClassName == null && name_pattern == null) {
           return errorResult(
             'Pass class_name (exact) or name_pattern (regex/substring); one of the two is required.',
           );
         }
         const snapshot = getSnapshot();
+        let class_name = requestedClassName;
+        let resolvedLine: string | null = null;
+        if (class_name != null) {
+          const r = resolveClassName(snapshot, class_name);
+          if (r.resolved) {
+            resolvedLine = resolvedNote(class_name, r.name);
+            class_name = r.name;
+          }
+        }
+        const say = (text: string): string =>
+          resolvedLine != null ? `${resolvedLine}\n\n${text}` : text;
+        const resolvedFrom =
+          resolvedLine != null ? {resolved_from: requestedClassName} : {};
         const nameMatches = makeNamePatternTest(name_pattern);
         const label = class_name ?? `/${name_pattern}/`;
         // Historically this hard-filtered `type === 'object'`, so closures,
@@ -155,7 +169,7 @@ export function registerFindNodesByClass(server: McpServer): void {
             nodeIds.add(node.id);
           });
           if (totalCount === 0) {
-            return toolResult(notFound());
+            return toolResult(say(notFound()));
           }
           // Dominator-aware aggregate: instances of a class often nest on the
           // dominator tree (e.g. a Foo retaining another Foo), so a raw sum of
@@ -167,7 +181,9 @@ export function registerFindNodesByClass(server: McpServer): void {
             (node: IHeapNode) => node.retainedSize,
           );
           return toolResult(
-            `"${label}": ${formatNumber(totalCount)} instances, ${formatBytes(totalSelf)} total self size, ${formatBytes(totalRetained)} aggregate retained size (dominator-deduplicated)`,
+            say(
+              `"${label}": ${formatNumber(totalCount)} instances, ${formatBytes(totalSelf)} total self size, ${formatBytes(totalRetained)} aggregate retained size (dominator-deduplicated)`,
+            ),
           );
         }
 
@@ -233,7 +249,7 @@ export function registerFindNodesByClass(server: McpServer): void {
         }
 
         if (totalCount === 0) {
-          return toolResult(notFound());
+          return toolResult(say(notFound()));
         }
         const page: Page<IHeapNode> = {
           items: nodes,
@@ -246,12 +262,15 @@ export function registerFindNodesByClass(server: McpServer): void {
         const footer = pageFooter(page, 'instances');
         if (nodes.length === 0) {
           return toolResult(
-            `\`offset\` ${formatNumber(start)} is past the last of ${formatNumber(totalCount)} "${label}" objects; use a smaller offset.`,
+            say(
+              `\`offset\` ${formatNumber(start)} is past the last of ${formatNumber(totalCount)} "${label}" objects; use a smaller offset.`,
+            ),
           );
         }
 
         const structured = {
           class: label,
+          ...resolvedFrom,
           order,
           total: totalCount,
           ids: nodes.map(n => n.id),
@@ -259,8 +278,10 @@ export function registerFindNodesByClass(server: McpServer): void {
         };
         if (output_mode === 'ids') {
           return structuredResult(
-            `"${label}": ${formatNumber(totalCount)} total instances (showing ${nodes.length} IDs by ${order === 'newest' ? 'node id — newest first' : 'retained size'})\n\nIDs: ${nodes.map(n => n.id).join(', ')}` +
-              (footer ? `\n\n${footer}` : ''),
+            say(
+              `"${label}": ${formatNumber(totalCount)} total instances (showing ${nodes.length} IDs by ${order === 'newest' ? 'node id — newest first' : 'retained size'})\n\nIDs: ${nodes.map(n => n.id).join(', ')}` +
+                (footer ? `\n\n${footer}` : ''),
+            ),
             structured,
           );
         }
@@ -271,8 +292,10 @@ export function registerFindNodesByClass(server: McpServer): void {
             ? ` (${formatNumber(totalCount)} total, showing ${order === 'newest' ? `the ${nodes.length} newest by node id` : `top ${nodes.length} by retained size`})`
             : '';
         return structuredResult(
-          `Found ${formatNumber(totalCount)} "${label}" objects${countNote}\n\n${formatNodeSummaryTable(summaries)}` +
-            (footer ? `\n\n${footer}` : ''),
+          say(
+            `Found ${formatNumber(totalCount)} "${label}" objects${countNote}\n\n${formatNodeSummaryTable(summaries)}` +
+              (footer ? `\n\n${footer}` : ''),
+          ),
           {...structured, objects: nodes.map(nodeRef)},
         );
       } catch (err) {

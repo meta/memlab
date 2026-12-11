@@ -35,6 +35,8 @@ The assistant picks the tools, runs them, and explains what it finds.
 - **Who holds the bytes of this class?** One call tallies a class's
   largest (or newest, or all) instances by owner, ranked by bytes, with the
   property each hangs off and its share. It works for raw buffer memory too.
+  The class name can be loose: one that differs only in case, or lacks a
+  prefix such as `system / `, is resolved when exactly one name fits.
 - **Is the number real?** Whether memory is held only by DevTools, a browser
   extension, a development build or the test harness driving the page, rather
   than by your app. Memory counts as development-only only when nothing

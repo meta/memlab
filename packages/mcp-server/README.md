@@ -322,6 +322,8 @@ Every single-snapshot tool takes an optional `snapshot`: a resident handle, or a
 
 The retainer samplers pick instances the same way: `memlab_retainer_summary` `sample_strategy` and `memlab_trace_all` `sample_order` take `newest` (the highest heap-object ids, the cohort a ladder added), `stratified` / `spread` (across the id range and the retained-size deciles), and for the summary `by-size` (its default); either name is read as the other. `memlab_cohort_owners` reads `class_name` as `classes` and `limit` as `n`.
 
+`memlab_find_nodes_by_class`, `memlab_cohort_owners` and `memlab_trace_all` resolve a class name the snapshot does not have to its ONLY near miss, and say so (`Resolved class name "JSArrayBufferData" → "system / JSArrayBufferData"`): a name that differs only in case or in the spaces around `/`, else a name whose last ` / ` segment it is. When several names fit, nothing is resolved and `memlab_find_nodes_by_class` keeps its near-miss list.
+
 `memlab_cohort_owners` also answers "who holds class X, by bytes" in one call. `select` picks the instances it tallies: `newest` (the default), `largest` (by retained size) or `all` (every instance up to `n`; above that, `n` spread evenly over the heap ids, and the heading says it capped). `order: "bytes"` ranks the owner rows by the instances' retained bytes instead of their count. Every row names the `Class.edge` its instances hang off (**Held via**: the nearest named hop on their shortest path, past V8 storage and buffer views), and the instances' retained bytes and share; the heading says how much of the class's bytes the tallied instances hold. It works for native backing stores: `classes: ["system / JSArrayBufferData"], select: "largest", order: "bytes"` names who keeps the buffer bytes, because `ArrayBuffer` and typed-array views are never counted as owners.
 
 `memlab_retainer_trace` on a scope (`system / Context`, such as a module scope holding a cache) also lists the scope's five largest variables by retained size, and returns them as `context_variables`, so the variable holding the memory is named without a `memlab_closure_inspection` call.
@@ -562,7 +564,7 @@ Retained sizes nest: an object's retained size includes everything it dominates.
 | Tool | Use it when |
 | --- | --- |
 | `memlab_query_objects` | Any combination of filters in one call: class regex, node type, property name, detached, self / retained size ranges like "1MB-". Sorted, paged and cached per snapshot. |
-| `memlab_find_nodes_by_class` | By exact class name, or by `name_pattern` regex/substring. |
+| `memlab_find_nodes_by_class` | By exact class name, or by `name_pattern` regex/substring. A name the snapshot lacks resolves to its only near miss (`JSArrayBufferData` → `system / JSArrayBufferData`, or a case difference), and the reply says so. |
 | `memlab_search_nodes` | By name/type/size predicates. |
 | `memlab_find_by_property` | By a property name/value. |
 | `memlab_find_by_shape` | By property set. |

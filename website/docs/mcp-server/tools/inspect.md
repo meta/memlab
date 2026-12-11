@@ -14,7 +14,7 @@ in a session. Try them in the order listed.
 | Tool | Use it when |
 | --- | --- |
 | `memlab_query_objects` | Any combination of filters in one call: class regex, node type, property name, detached, self / retained size ranges like "1MB-". Sorted, paged and cached per snapshot. |
-| `memlab_find_nodes_by_class` | By exact class name, or by `name_pattern` regex/substring. |
+| `memlab_find_nodes_by_class` | By exact class name, or by `name_pattern` regex/substring. A name the snapshot lacks resolves to its only near miss (`JSArrayBufferData` → `system / JSArrayBufferData`, or a case difference), and the reply says so. |
 | `memlab_search_nodes` | By name/type/size predicates. |
 | `memlab_find_by_property` | By a property name/value. |
 | `memlab_find_by_shape` | By property set. |

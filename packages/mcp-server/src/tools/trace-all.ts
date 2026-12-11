@@ -38,6 +38,7 @@ import {
   toolResult,
 } from '../utils.js';
 import {classInstances} from './eval.js';
+import {resolveClassName, resolvedNote} from '../class-name-resolve.js';
 
 const {NumericSet} = memlabCore;
 
@@ -227,7 +228,9 @@ export function registerTraceAll(server: McpServer): void {
       class_name: z
         .string()
         .optional()
-        .describe('Trace every instance of this class (exact name match).'),
+        .describe(
+          'Trace every instance of this class (exact name match; a name absent from the snapshot resolves to its only near miss, such as `system / JSArrayBufferData` for `JSArrayBufferData`, and the reply says so).',
+        ),
       shape: z
         .array(z.string())
         .optional()
@@ -296,7 +299,7 @@ export function registerTraceAll(server: McpServer): void {
         ),
     },
     async ({
-      class_name,
+      class_name: requestedClassName,
       shape,
       node_ids: listedIds,
       from_result: fromResult,
@@ -323,6 +326,15 @@ export function registerTraceAll(server: McpServer): void {
         }
         const node_ids =
           from_result != null ? resolveSavedNodeIds(from_result) : listedIds;
+        let class_name = requestedClassName;
+        let resolvedLine: string | null = null;
+        if (class_name != null) {
+          const r = resolveClassName(snapshot, class_name);
+          if (r.resolved) {
+            resolvedLine = resolvedNote(class_name, r.name);
+            class_name = r.name;
+          }
+        }
         const selectors = [
           class_name != null,
           shape != null && shape.length > 0,
@@ -420,6 +432,7 @@ export function registerTraceAll(server: McpServer): void {
         const lines: string[] = [
           `## Retainer paths for ${label}`,
           '',
+          ...(resolvedLine != null ? [resolvedLine, ''] : []),
           `**${formatNumber(traced)} of ${formatNumber(population)} traced** into **${formatNumber(clusters.length)} distinct path${clusters.length === 1 ? '' : 's'}**` +
             `${noPath > 0 ? `; ${formatNumber(noPath)} had no retainer path (unreachable, awaiting collection)` : ''}` +
             `${truncated ? `. ⚠ Stopped at the ${formatNumber(max_trace)}-node bound, so this is a partial sweep — raise max_trace, or pass sample_target to spread the budget across the population instead of taking it off the top` : ''}.`,

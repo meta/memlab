@@ -35,6 +35,7 @@ import {
   markdownTable,
   toolResult,
 } from '../utils.js';
+import {resolveClassName, resolvedNote} from '../class-name-resolve.js';
 import {cachedDevReach} from './dev-artifacts.js';
 import {normalizeClassName} from './sequence-analysis.js';
 
@@ -154,7 +155,7 @@ export function registerCohortOwners(server: McpServer): void {
         .array(z.string())
         .optional()
         .describe(
-          'Class names to explain, as the leak report prints them: `(unnamed array)` / `(unnamed closure)` for unnamed nodes, and `system / Context / scope` with or without its `@<id>`. Default: the top growers by instance count (needs `run_dir` or `baseline`).',
+          'Class names to explain, as the leak report prints them: `(unnamed array)` / `(unnamed closure)` for unnamed nodes, and `system / Context / scope` with or without its `@<id>`. A name absent from the snapshot resolves to its only near miss (case, spacing around `/`, or a missing `system / ` style prefix: `JSArrayBufferData` → `system / JSArrayBufferData`), and the reply says so. Default: the top growers by instance count (needs `run_dir` or `baseline`).',
         ),
       n: z
         .number()
@@ -238,9 +239,17 @@ export function registerCohortOwners(server: McpServer): void {
             ? await withSnapshotAt(basePath, classCounts)
             : null;
         let wanted = new Map<string, {name: string; delta: number | null}>();
+        // Requested name by resolved name, for the "Resolved …" line.
+        const resolvedFrom = new Map<string, string>();
         const run = (snap: IHeapSnapshot) => {
+          const resolvedNamed = named?.map(g => {
+            const r = resolveClassName(snap, g.name, cohortClassLabel);
+            if (!r.resolved) return g;
+            resolvedFrom.set(r.name, g.name);
+            return {...g, name: r.name};
+          });
           const growers =
-            named ??
+            resolvedNamed ??
             topGrowers(baseCounts ?? new Map(), classCounts(snap), max_classes);
           wanted = new Map(growers.map(g => [g.name, g]));
           const byClass = new Map<string, IHeapNode[]>();
@@ -296,6 +305,10 @@ export function registerCohortOwners(server: McpServer): void {
                 : ''),
             '',
           );
+          const requested = resolvedFrom.get(r.name);
+          if (requested != null) {
+            lines.push(resolvedNote(requested, r.name), '');
+          }
           if (r.population > 0) {
             lines.push(
               `Tallied instances retain ${formatBytes(r.result.sampledBytes)} of the class's ${formatBytes(r.populationBytes)}${sampledShare}.`,
