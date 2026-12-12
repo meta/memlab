@@ -104,6 +104,16 @@ const ctx = writeDetachedSnapshot(path.join(dir, 'ctx.heapsnapshot'), {
   ],
 });
 
+// A wide nested island (large per-node sum, small deduped size) and one
+// big flat node (equal sum and deduped size): the rank must follow the
+// deduped figure, the one the table shows.
+const ranked = writeDetachedSnapshot(path.join(dir, 'ranked.heapsnapshot'), {
+  islands: [
+    {nodes: 40, holder: 'NestedPanelFixture', self: 100},
+    {nodes: 1, holder: 'FlatPanelFixture', self: 6000},
+  ],
+});
+
 async function call(args, {file = big, budgetMs = 0} = {}) {
   const run = async () => {
     // What the guardrail does before every call.
@@ -324,6 +334,47 @@ test('an explicit timeout_ms governs the baseline read too', async () => {
     r.timeoutAfter > 100000 && r.timeoutAfter <= 123456,
     String(r.timeoutAfter),
   );
+});
+
+test('a partial census is not compared with a full baseline', async () => {
+  let compared = 0;
+  for (let n = 1; n <= 40; n++) {
+    const {text, isError} = await onClockBreakingAt(n, () =>
+      call(
+        {
+          group_by: 'dominator',
+          baseline: rungs[0],
+          classify_dev_only: false,
+          timeout_ms: 60000,
+        },
+        {budgetMs: 60000},
+      ),
+    );
+    assert.equal(isError, false, `clock break at read ${n}: ${text}`);
+    if (!/PARTIAL — a lower bound/.test(text)) continue;
+    if (/reading it\), so no group is compared/.test(text)) continue;
+    compared++;
+    assert.doesNotMatch(text, /Δ since|at the baseline,/, text);
+    assert.match(
+      text,
+      /the `baseline` comparison \(the census is partial: groups past where it stopped would read as shrunk\)/,
+      text,
+    );
+  }
+  assert.ok(
+    compared > 0,
+    'no clock break read the baseline but cut the census',
+  );
+});
+
+test('groups are ranked by the deduped size the table shows', async () => {
+  const {text, isError} = await call(
+    {group_by: 'dominator', limit: 1},
+    {file: ranked},
+  );
+  assert.equal(isError, false, text);
+  const row = text.split('\n').find(l => /^\| (?!-|Dominator)/.test(l));
+  assert.match(row ?? '', /^\| FlatPanelFixture .* 5\.9 KB \|/, text);
 });
 
 test('the double-counted sums are hidden by default; the deduped figures stay', async () => {

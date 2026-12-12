@@ -1441,6 +1441,12 @@ export function registerDetachedDom(server: McpServer): void {
             if (!(err instanceof ScanTimeoutError)) throw err;
             partial = true;
           }
+          if (partial && baselineCounts != null) {
+            baselineCounts = null;
+            skipped.push(
+              'the `baseline` comparison (the census is partial: groups past where it stopped would read as shrunk)',
+            );
+          }
           budget.arm(1);
           const banner = budgetBanner({
             partial,
@@ -1512,10 +1518,21 @@ export function registerDetachedDom(server: McpServer): void {
             baselineCounts?.get(st.label) ?? 0;
           const newOf = (st: GroupStats) =>
             (byLabel.get(st.label)?.count ?? 0) - atBaselineOf(st);
+          // Ranked by the deduped figure the table shows, not the hidden
+          // per-node sum, so every group is deduped before the cut.
+          const dedupedOf = new Map(
+            [...groups.entries()].map(([key, st]) => [
+              key,
+              boundedDominatorRetainedSize(new NumericSet(st.ids), snapshot),
+            ]),
+          );
+          const dedupedRetainedOf = (key: string) =>
+            dedupedOf.get(key)?.retained ?? 0;
           const sorted = [...groups.entries()]
             .sort(
               (a, b) =>
                 (baselineCounts != null ? newOf(b[1]) - newOf(a[1]) : 0) ||
+                dedupedRetainedOf(b[0]) - dedupedRetainedOf(a[0]) ||
                 b[1].totalRetained - a[1].totalRetained,
             )
             .slice(0, limit);
@@ -1572,12 +1589,6 @@ export function registerDetachedDom(server: McpServer): void {
               ? ['Total Retained', '% of Detached']
               : [`Total Retained (${NAIVE_LABEL})`, '% of Detached']
             : [];
-          const dedupedOf = new Map(
-            sorted.map(([key, st]) => [
-              key,
-              boundedDominatorRetainedSize(new NumericSet(st.ids), snapshot),
-            ]),
-          );
           const headers = [
             groupLabel,
             ...(isDominatorMode ? ['Held by'] : []),
