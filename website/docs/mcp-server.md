@@ -84,7 +84,8 @@ The assistant picks the tools, runs them, and explains what it finds.
   largest first, with the call that checks it. A lead is accounted for only
   by a finding, by a not-problem with evidence, or by an ignored item with a
   reason. One marked `ignored: unverified` (a leak claim without a retainer
-  path or a byte figure) stays open, and is listed as unverified.
+  path or a byte figure) stays open, and is listed as unverified; a lead
+  named only in that line's reason is not that line's.
 
 ## See It in Action
 

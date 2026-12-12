@@ -29,6 +29,11 @@ export interface DraftItem {
   kind: 'finding' | 'not_problem' | 'unverified';
   label: string;
   text: string;
+  /**
+   * unverified: the part that names what it is about, without its reason
+   * ("maybe held via X" is not about X).
+   */
+  subject?: string;
 }
 
 // "Ignored" counts only as the whole heading, so a finding titled
@@ -43,6 +48,42 @@ const INLINE_NP = /\bnot[_ -]problem\s*:/i;
 // claim without its proof. It sits under the Ignored heading but is an open
 // lead, not a ruled-out one, so it never accounts for the lead.
 const UNVERIFIED = /\bignored\s*:\s*unverified\b/i;
+
+/**
+ * What an unverified line is about: its text before the marker, past a list
+ * bullet (`1. `, `- `); when the marker comes first, the name after it, up to
+ * a "(reason)". '' when neither names anything.
+ */
+function markerSubject(text: string): string {
+  const m = UNVERIFIED.exec(text);
+  if (m == null) return text;
+  const head = text.slice(0, m.index);
+  if (/[A-Za-z0-9]/.test(head.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, ''))) {
+    return head;
+  }
+  const after = text.slice(m.index + m[0].length);
+  return (/^[\s:,;—–-]*([^(\n]*)/.exec(after)?.[1] ?? '').trim();
+}
+
+/** An unverified line's subject, else all of it. */
+function unverifiedSubject(text: string): string {
+  return markerSubject(text) || text;
+}
+
+/**
+ * A report.json unverified entry's fields, each holding the marker read as a
+ * line is ({@link markerSubject}); all of it when that leaves no name.
+ */
+function jsonUnverifiedSubject(f: object, text: string): string {
+  const values = Object.values(f).map(v =>
+    typeof v === 'string' && UNVERIFIED.test(v) ? markerSubject(v) : v,
+  );
+  const subject = JSON.stringify(values);
+  const named = /[A-Za-z]/.test(
+    subject.replace(/\b(?:null|true|false)\b/g, ''),
+  );
+  return named ? subject : text;
+}
 
 const LABEL_PREFIX: Record<DraftItem['kind'], string> = {
   finding: '§',
@@ -63,7 +104,15 @@ export function parseDraft(raw: string): DraftItem[] {
       (Array.isArray(v) ? v : []).map((f, i) => {
         const text = JSON.stringify(f);
         return kind === 'not_problem' && UNVERIFIED.test(text)
-          ? {kind: 'unverified', label: `UV${i + 1}`, text}
+          ? {
+              kind: 'unverified',
+              label: `UV${i + 1}`,
+              text,
+              subject:
+                f != null && typeof f === 'object'
+                  ? jsonUnverifiedSubject(f, text)
+                  : unverifiedSubject(text),
+            }
           : {
               kind,
               label:
@@ -113,6 +162,9 @@ export function parseDraft(raw: string): DraftItem[] {
       items.push({kind, label: `${LABEL_PREFIX[kind]}${n}`, text: ''});
     }
     items[items.length - 1].text += `${line}\n`;
+  }
+  for (const it of items) {
+    if (it.kind === 'unverified') it.subject = unverifiedSubject(it.text);
   }
   return items.filter(x => x.text.trim() !== '');
 }
@@ -173,16 +225,22 @@ const hasTerm = (text: string, t: string) =>
  * mentions the lead must not close it. Items naming the lead exactly (by @id
  * or a whole-word term) are tried before items that only contain a term as a
  * substring, so an unverified line about a longer name cannot reopen a lead
- * an exact finding covers. Only findings and not_problems account for a lead.
+ * an exact finding covers. An unverified item names a lead only in its
+ * subject, not in its reason. Only findings and not_problems account for a
+ * lead.
  */
 export function itemFor(l: RecordedLead, items: DraftItem[]): DraftItem | null {
   const {strong, weak} = leadTerms(l);
-  const byId = (it: DraftItem) =>
-    l.ids.some(id => id > 99 && new RegExp(`\\b${id}\\b`).test(it.text));
-  const named = (it: DraftItem, has: typeof hasTerm) =>
-    byId(it) ||
-    strong.some(t => has(it.text, t)) ||
-    weak.filter(t => has(it.text, t)).length >= 2;
+  const byId = (text: string) =>
+    l.ids.some(id => id > 99 && new RegExp(`\\b${id}\\b`).test(text));
+  const named = (it: DraftItem, has: typeof hasTerm) => {
+    const text = it.subject ?? it.text;
+    return (
+      byId(text) ||
+      strong.some(t => has(text, t)) ||
+      weak.filter(t => has(text, t)).length >= 2
+    );
+  };
   const KINDS: Array<DraftItem['kind']> = [
     'unverified',
     'finding',

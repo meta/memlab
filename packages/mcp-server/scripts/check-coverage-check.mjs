@@ -477,6 +477,89 @@ test('an `ignored: unverified` lead stays open when another item mentions it', (
   assert.doesNotMatch(md, /Covered by findings/, md);
 });
 
+test('an unverified line about another lead does not reopen a lead a finding proves', () => {
+  const items = parseDraft(
+    '# Findings\n## F1 PendingCacheFixture @612345 leak — retained by TimerQueue, 2.1 MB\n\n## Ignored\n' +
+      '- TimerFixture @700001 — ignored: unverified (maybe held via PendingCacheFixture)\n',
+  );
+  const pending = lead({label: 'PendingCacheFixture', ids: [612345]});
+  assert.equal(itemFor(pending, items)?.kind, 'finding');
+  const timer = lead({label: 'TimerFixture', ids: [700001]});
+  assert.equal(itemFor(timer, items)?.kind, 'unverified');
+  const json = parseDraft(
+    JSON.stringify({
+      findings: [{id: 'F1', summary: 'PendingCacheFixture @612345 leak'}],
+      not_problems: [
+        {
+          summary: 'TimerFixture',
+          reason: 'ignored: unverified (maybe held via PendingCacheFixture)',
+        },
+      ],
+    }),
+  );
+  assert.equal(itemFor(pending, json)?.kind, 'finding');
+  assert.equal(itemFor(timer, json)?.kind, 'unverified');
+  // A lead named only after the marker, in its one field, is still its own.
+  const markerFirst = parseDraft(
+    JSON.stringify({
+      findings: [
+        {id: 'F1', summary: 'Timer queue drained by PendingCacheFixture'},
+      ],
+      not_problems: [
+        {
+          reason:
+            'ignored: unverified — PendingCacheFixture @612345 no retainer path',
+          bytes: 900000,
+          proven: false,
+        },
+      ],
+    }),
+  );
+  assert.equal(itemFor(pending, markerFirst)?.kind, 'unverified');
+  // A lettered sibling field (an id, a status) does not hide that name.
+  const withId = parseDraft(
+    JSON.stringify({
+      findings: [
+        {id: 'F1', summary: 'Timer queue drained by PendingCacheFixture'},
+      ],
+      not_problems: [
+        {
+          id: 'NP1',
+          status: 'open',
+          reason:
+            'ignored: unverified — PendingCacheFixture @612345 no retainer path',
+        },
+      ],
+    }),
+  );
+  assert.equal(itemFor(pending, withId)?.kind, 'unverified');
+  // A continuation line outside an Ignored section does not close it.
+  const cont = parseDraft(
+    '# Findings\n- PendingCacheFixture — ignored: unverified (no retainer path)\n' +
+      '  PendingCacheFixture was the largest holder in s3\n',
+  );
+  assert.equal(itemFor(pending, cont)?.kind, 'unverified');
+});
+
+test('a marker that opens a numbered or bulleted unverified line takes the name after it', () => {
+  const timer = lead({label: 'TimerFixture', ids: [700001]});
+  for (const bullet of ['1. ', '- ', '* ']) {
+    const items = parseDraft(
+      '# Findings\n## F1 Timer queue held by TimerFixture @700001\n\n## Ignored\n' +
+        `${bullet}ignored: unverified TimerFixture @700001 (no retainer path)\n`,
+    );
+    assert.equal(itemFor(timer, items)?.kind, 'unverified', bullet);
+  }
+  // The reason after the name still names nothing.
+  const items = parseDraft(
+    '# Findings\n## F1 PendingCacheFixture @612345 leak\n\n## Ignored\n' +
+      '1. ignored: unverified — TimerFixture @700001 (maybe held via PendingCacheFixture)\n',
+  );
+  const pending = lead({label: 'PendingCacheFixture', ids: [612345]});
+  assert.equal(itemFor(pending, items)?.kind, 'finding');
+  assert.equal(itemFor(timer, items)?.kind, 'unverified');
+});
+
 test('an unverified line about a longer name does not reopen a lead an exact finding covers', () => {
   const items = parseDraft(
     '# Findings\n## F2 CacheFixture retained by Router @700001\nGrows by 1 entry per open.\n\n## Ignored\n' +
