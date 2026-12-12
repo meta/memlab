@@ -176,10 +176,21 @@ function armRungBudget(largestMB: number, explicitTimeout: boolean): void {
   if (!explicitTimeout) armScanBudgetFor(scaledTimeoutMs(largestMB));
 }
 
-/** Why a rung could not be read, naming the call's budget when it ran out. */
-function rungFailure(err: unknown, explicitTimeout: boolean): string {
+/**
+ * Why a rung could not be read, naming the call's budget when it ran out.
+ * `callMs`: the call's whole `timeout_ms`, when the read had only a share.
+ */
+function rungFailure(
+  err: unknown,
+  explicitTimeout: boolean,
+  callMs?: number,
+): string {
   if (err instanceof ScanTimeoutError) {
-    return `ran out of ${explicitTimeout ? "the call's `timeout_ms`" : 'its'} ${Math.round(err.timeoutMs / 1000)}s budget`;
+    const secs = (ms: number) => `${Math.round(ms / 1000)}s`;
+    if (explicitTimeout && callMs != null && callMs > err.timeoutMs) {
+      return `ran out of its ${secs(err.timeoutMs)} share of the call's ${secs(callMs)} \`timeout_ms\``;
+    }
+    return `ran out of ${explicitTimeout ? "the call's `timeout_ms`" : 'its'} ${secs(err.timeoutMs)} budget`;
   }
   return err instanceof Error ? err.message : String(err);
 }
@@ -714,10 +725,10 @@ function formatReachabilitySplit(
     snapshot,
   );
   const bound = deduped.exact ? '' : ' (upper bound; deep dominator chain)';
-  const dedupe = (ids: number[]) =>
-    formatBytes(
-      boundedDominatorRetainedSize(new NumericSet(ids), snapshot).retained,
-    );
+  const dedupe = (ids: number[]) => {
+    const d = boundedDominatorRetainedSize(new NumericSet(ids), snapshot);
+    return `${d.exact ? '' : '≤ '}${formatBytes(d.retained)}`;
+  };
   // On the headline itself: a digest lifts this line without the banner.
   const lowerBound = opts.partial === true ? 'PARTIAL, at least — ' : '';
   return [
@@ -1278,7 +1289,7 @@ export function registerDetachedDom(server: McpServer): void {
             } catch (err) {
               if (!(err instanceof ScanTimeoutError)) throw err;
               skipped.push(
-                `the \`baseline\` comparison (${rungFailure(err, explicitTimeout)} reading it), so no group is compared with it`,
+                `the \`baseline\` comparison (${rungFailure(err, explicitTimeout, budget.totalMs)} reading it), so no group is compared with it`,
               );
             }
             if (!explicitTimeout && budget.totalMs > 0) {
@@ -1814,8 +1825,9 @@ export function registerDetachedDom(server: McpServer): void {
               }
             }
             if (ownerless) {
+              const d = dedupedOf.get(ownerless[0]);
               lines.push(
-                `_⚠ ${formatNumber(ownerless[1].count)} node(s) (${formatBytes(dedupedOf.get(ownerless[0])?.retained ?? 0)}) have **no single owner** — their dominator is the GC root, so they are reachable through two or more independent paths and no one object frees them. Use \`memlab_retainer_summary\` / \`memlab_get_referrers\` to enumerate every path; all of them must be cut._`,
+                `_⚠ ${formatNumber(ownerless[1].count)} node(s) (${d != null && !d.exact ? '≤ ' : ''}${formatBytes(d?.retained ?? 0)}) have **no single owner** — their dominator is the GC root, so they are reachable through two or more independent paths and no one object frees them. Use \`memlab_retainer_summary\` / \`memlab_get_referrers\` to enumerate every path; all of them must be cut._`,
               );
             }
           } else {
@@ -1842,14 +1854,14 @@ export function registerDetachedDom(server: McpServer): void {
             const devDeduped = boundedDominatorRetainedSize(
               new NumericSet(split.devOnlyIds),
               snapshot,
-            ).retained;
+            );
             const pct =
               includeNaive && totalRetainedAll > 0
                 ? ` (${((devOnlyRetained / totalRetainedAll) * 100).toFixed(0)}% of the summed retained, ${NAIVE_LABEL})`
                 : '';
             lines.push(
               '',
-              `⚠ **${formatBytes(devDeduped)} (dominator-deduped)${pct} of this detached DOM is retained ONLY via dev/automation artifacts** (${devRoots.byId.size > 0 ? summarizeDevRoots(devRoots) : 'dev-only edges such as `_debugOwner`'}) — dev-global retention would be GC'd in production, and a11y/CDP-cache retention is automation-inflated (not present at that scale in a normal session). Exclude it from leak totals; run \`memlab_dev_artifacts\` for the breakdown. The rest is app-held and needs its own explanation; \`memlab_dev_artifacts({node_ids: [<owner>]})\` splits one owner into its tooling-only and app-held bytes.`,
+              `⚠ **${devDeduped.exact ? '' : '≤ '}${formatBytes(devDeduped.retained)} (dominator-deduped)${pct} of this detached DOM is retained ONLY via dev/automation artifacts** (${devRoots.byId.size > 0 ? summarizeDevRoots(devRoots) : 'dev-only edges such as `_debugOwner`'}) — dev-global retention would be GC'd in production, and a11y/CDP-cache retention is automation-inflated (not present at that scale in a normal session). Exclude it from leak totals; run \`memlab_dev_artifacts\` for the breakdown. The rest is app-held and needs its own explanation; \`memlab_dev_artifacts({node_ids: [<owner>]})\` splits one owner into its tooling-only and app-held bytes.`,
             );
           }
 
@@ -1929,6 +1941,13 @@ export function registerDetachedDom(server: McpServer): void {
             limit: effectiveLimit,
           });
         if (partial) {
+          fallback = () =>
+            [
+              ...banner,
+              '> ⚠️ The report itself ran out of budget, so only the nodes found so far are listed.',
+              '',
+              listSeen(),
+            ].join('\n');
           return toolResult(
             [
               ...banner,

@@ -13,6 +13,9 @@
  * detached-DOM checks. Each island is a root detached `HTMLDivElement` with
  * `nodes - 1` child `HTMLSpanElement`s (each pointing back at it), held by an
  * application object on the window; `extraDoor` adds a second holder.
+ * `globalEdge` names the window's edge to the holder, `chain` puts that many
+ * plain objects between the holder and the island, and `byRoot` hangs the
+ * holder off the GC root instead of the window.
  * `filler` plain objects sit between the islands, in node order, so a scan
  * that stops early has seen some islands and not others.
  */
@@ -48,7 +51,8 @@ const EDGE_TYPES = [
 /**
  * @param {string} file
  * @param {{islands: Array<{nodes: number, holder: string, self?: number,
- *   extraDoor?: string, fillerBefore?: number}>, fillerAfter?: number}} plan
+ *   extraDoor?: string, fillerBefore?: number, globalEdge?: string,
+ *   chain?: number, byRoot?: boolean}>, fillerAfter?: number}} plan
  * @returns {string} the file written
  */
 export function writeDetachedSnapshot(file, plan) {
@@ -91,10 +95,17 @@ export function writeDetachedSnapshot(file, plan) {
   plan.islands.forEach((island, k) => {
     filler(island.fillerBefore ?? 0);
     const holder = mk('object', island.holder, 40);
-    link(global, holder, 'property', `holder${k}`);
+    if (island.byRoot === true) link(root, holder, 'element', 3 + k);
+    else link(global, holder, 'property', island.globalEdge ?? `holder${k}`);
+    let parent = holder;
+    for (let i = 0; i < (island.chain ?? 0); i++) {
+      const next = mk('object', 'ChainLinkFixture', 24);
+      link(parent, next, 'property', 'next');
+      parent = next;
+    }
     const self = island.self ?? 100;
     const top = mk('native', 'HTMLDivElement', self, 2);
-    link(holder, top, 'property', 'element');
+    link(parent, top, 'property', 'element');
     const kids = [];
     for (let i = 1; i < island.nodes; i++) {
       const kid = mk('native', 'HTMLSpanElement', self, 2);

@@ -40,6 +40,7 @@ if (!fs.existsSync(path.join(dist, 'tools', 'detached-dom.js'))) {
 }
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
 const {registerDetachedDom, budgetBanner} = await load('tools/detached-dom.js');
+const {detachedTotals} = await load('tools/detached-totals.js');
 const {withSnapshotAt} = await load('snapshot-borrow.js');
 const {beginAnalysisBudget, endAnalysisBudget, activeTimeoutMs_} =
   await load('analysis-budget.js');
@@ -73,6 +74,34 @@ registerDetachedDom({
     shape = a[2];
     handler = a.at(-1);
   },
+});
+
+// 30,000 detached nodes before 30,000 fillers: a census stopped at its
+// second budget check has found more than one check's worth of nodes.
+const wide = writeDetachedSnapshot(path.join(dir, 'wide.heapsnapshot'), {
+  islands: [{nodes: 30000, holder: 'WidePanelFixture'}],
+  fillerAfter: 30000,
+});
+// One island held only through a dev global, 600 objects down: its dominator
+// walk is cut short, so its deduped size is an upper bound.
+const deep = writeDetachedSnapshot(path.join(dir, 'deep.heapsnapshot'), {
+  islands: [
+    {nodes: 5, holder: 'ProdPanelFixture'},
+    {
+      nodes: 5,
+      holder: 'DevHookFixture',
+      globalEdge: '__REACT_DEVTOOLS_GLOBAL_HOOK__',
+      chain: 600,
+    },
+  ],
+});
+// A few production nodes and many inside a detached browsing context: the
+// pinned-set dedup runs long after the production one has finished.
+const ctx = writeDetachedSnapshot(path.join(dir, 'ctx.heapsnapshot'), {
+  islands: [
+    {nodes: 5, holder: 'ProdPanelFixture'},
+    {nodes: 40000, holder: 'Detached Window', byRoot: true},
+  ],
 });
 
 async function call(args, {file = big, budgetMs = 0} = {}) {
@@ -154,6 +183,111 @@ test('a flat census that runs out lists the nodes found so far', async () => {
     ),
   );
   assert.match(ids.text, /Detached DOM node IDs \(20 of 40 found/);
+});
+
+/**
+ * Run `fn` on a clock that ticks 1 ms per read for the first `n` reads and
+ * then 1,000 s per read, so every budget checked after read `n` has run out.
+ */
+async function onClockBreakingAt(n, fn) {
+  const realNow = Date.now;
+  let reads = 0;
+  Date.now = () => 1e12 + (++reads <= n ? reads : n + (reads - n) * 1e6);
+  try {
+    return await fn();
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+test('a flat census whose report runs out still lists the nodes found so far', async () => {
+  // Which read the clock breaks at decides where the scan stops; some stop
+  // the census past its first check, so the report has too many nodes to
+  // dedupe in what is left.
+  let reportCut = 0;
+  for (let n = 1; n <= 30; n++) {
+    const {text, isError} = await onClockBreakingAt(n, () =>
+      call(
+        {classify_dev_only: false, timeout_ms: 60000, limit: 3},
+        {file: wide, budgetMs: 60000},
+      ),
+    );
+    assert.equal(isError, false, `clock break at read ${n}: ${text}`);
+    if (/The report itself ran out of budget/.test(text)) {
+      reportCut++;
+      assert.match(text, /PARTIAL — a lower bound, not the total/);
+      assert.match(text, /\*\*Detached DOM nodes\*\* \(3 of [\d,]+ found/);
+    }
+  }
+  assert.ok(reportCut > 0, 'no clock break cut the report');
+});
+
+test("a baseline read that runs out names its share and the call's timeout_ms", async () => {
+  const realNow = Date.now;
+  let t = 1e12;
+  Date.now = () => (t += 30000);
+  let r;
+  try {
+    r = await call(
+      {group_by: 'element', baseline: big, timeout_ms: 120000},
+      {budgetMs: 120000},
+    );
+  } finally {
+    Date.now = realNow;
+  }
+  assert.match(
+    r.text,
+    /the `baseline` comparison \(ran out of its \d+s share of the call's 120s `timeout_ms` reading it\)/,
+    r.text,
+  );
+});
+
+test('a dominator walk cut short prints its dev-only figure as an upper bound', async () => {
+  const grouped = await call({group_by: 'dominator'}, {file: deep});
+  assert.equal(grouped.isError, false, grouped.text);
+  assert.match(
+    grouped.text,
+    /⚠ \*\*≤ [\d.]+ K?B \(dominator-deduped\) of this detached DOM is retained ONLY via dev/,
+    grouped.text,
+  );
+  const flat = await call({}, {file: deep});
+  assert.match(
+    flat.text,
+    /^- also pinned, but only through dev roots .*: 5 nodes, ≤ [\d.]+ K?B$/m,
+    flat.text,
+  );
+});
+
+test('detached totals: a cut pinned-set dedup leaves the production figure complete', async () => {
+  const full = await withSnapshotAt(ctx, s => detachedTotals(s));
+  assert.equal(full.productionCount, 5);
+  assert.ok(full.dedupedPinned > full.production);
+  let pinnedCut = 0;
+  for (let n = 1; n <= 40; n++) {
+    const t = await onClockBreakingAt(n, () =>
+      withSnapshotAt(ctx, s => {
+        beginAnalysisBudget(60000);
+        try {
+          return detachedTotals(s, {partial: true});
+        } catch (e) {
+          return null;
+        } finally {
+          endAnalysisBudget();
+        }
+      }),
+    );
+    const cut = t?.partial ?? t?.pinnedPartial;
+    if (cut == null) continue;
+    if (cut.of === full.pinned) {
+      pinnedCut++;
+      assert.equal(t.partial, undefined, JSON.stringify(t));
+      assert.equal(t.production, full.production);
+      assert.ok(t.pinnedPartial.done < t.pinnedPartial.of);
+    } else {
+      assert.equal(t.partial.of, t.productionCount, JSON.stringify(t));
+    }
+  }
+  assert.ok(pinnedCut > 0, 'no clock break cut only the pinned-set dedup');
 });
 
 test('a dev-only pass that runs out is skipped and said so, and the census still runs', async () => {

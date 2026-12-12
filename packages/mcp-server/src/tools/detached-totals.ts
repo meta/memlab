@@ -45,6 +45,12 @@ export interface DetachedTotals {
    * production nodes (largest first). Both figures are then lower bounds.
    */
   partial?: {done: number; of: number};
+  /**
+   * With `partial`: the production dedup finished but the one over every
+   * pinned node did not, after `done` of `of`; only `dedupedPinned` is then
+   * a lower bound.
+   */
+  pinnedPartial?: {done: number; of: number};
 }
 
 /**
@@ -125,7 +131,6 @@ export function detachedTotals(
     production.done < production.of || productionIds.length === pinnedIds.length
       ? production
       : dedupedRetained(pinnedIds, s, partialOk);
-  const cut = [production, all].find(d => d.done < d.of);
   return {
     detached,
     pinned: pinnedIds.length,
@@ -134,6 +139,10 @@ export function detachedTotals(
     production: production.retained,
     productionCount: productionIds.length,
     exact: all.exact && production.exact,
-    ...(cut != null ? {partial: {done: cut.done, of: cut.of}} : {}),
+    ...(production.done < production.of
+      ? {partial: {done: production.done, of: production.of}}
+      : all.done < all.of
+        ? {pinnedPartial: {done: all.done, of: all.of}}
+        : {}),
   };
 }
