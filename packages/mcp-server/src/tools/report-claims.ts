@@ -107,14 +107,14 @@ const NOT_A_FIGURE =
 const RATE_AFTER =
   /^\s*(?:\/|per\b|each\b|every\b|a\b)\s*(?:cycle|iteration|interaction|rung|step|round|click|navigation|open|run|second|minute|s\b)/i;
 const FLAT_RE =
-  /\b(?:flat|stable|unchanged|steady|plateau(?:s|ed)?|did(?:n['’]?t| not) change|does(?:n['’]?t| not) change|no (?:net )?growth|not (?:grow|growing|increasing))\b/gi;
+  /\b(?:flat|stable|unchanged|steady|plateau(?:s|ed)?|did(?:n['’]?t| not) change|does(?:n['’]?t| not) change)\b/gi;
 const UP_RE =
   /\b(?:grew|grows|grow|growing|grown|growth|increas(?:e|es|ed|ing)|rose|rises|rising|went up|balloon(?:s|ed|ing)?|climb(?:s|ed|ing)?)\b/gi;
 const DOWN_RE =
   /\b(?:shr[aiu]nk(?:s|ing)?|shrink|decreas(?:e|es|ed|ing)|dropped|drops|fell|falls|went down)\b/gi;
 // "hasn't grown": the heap did not grow, which a shrink also satisfies.
 const NOT_UP_RE =
-  /(?:\b(?:has|have|had|is|are|was|were|did|does|do)(?:n['’]?t| not)|\bnever|\bno longer)\s+(?:(?:really|yet|significantly|much|been)\s+)?(?:grown|grow|grew|grows|growing|increased|increase|increasing|risen|rise|rising)\b/gi;
+  /(?:\b(?:has|have|had|is|are|was|were|did|does|do)(?:n['’]?t| not)|\bnever|\bno longer)\s+(?:(?:really|yet|significantly|much|been)\s+)?(?:grown|grow|grew|grows|growing|increased|increase|increasing|risen|rise|rising)\b|\bno (?:net )?growth\b|\bnot (?:grow|growing|increasing)\b/gi;
 // Any other negated direction ("did not shrink", "not a growing leak") says
 // too little to check, so it is read as no direction at all.
 const NEGATION_BEFORE = String.raw`(?:\b(?:not|never|no|nor|without)|n['’]t)\s+(?:[\w-]+\s+){0,2}?`;
@@ -130,6 +130,7 @@ const HEAP_KV_RE = /\bheap[_ ]grew\s*[=:]\s*(yes|no|true|false)\b/i;
 const GROWING_LEAK_RE =
   /\b(?:growing|unbounded) (?:memory |heap )?leaks?\b|\bleaks? (?:that )?(?:keeps? )?(?:grow|grows|growing)\b/i;
 const DETACHED_RE = /\bdetached\b/i;
+const DETACHED_RES = new RegExp(DETACHED_RE.source, 'gi');
 // A hypothetical or a saving is not a measurement of this heap.
 const HYPOTHETICAL_RE =
   /\b(?:would|could|might|if (?:we|you|it|they)|saves?|saving|savings)\b/i;
@@ -320,23 +321,37 @@ export function claimsOfSentence(
       end: start + m[0].length,
     });
   }
-  // Bare class names: two-hump CamelCase ("FiberNode") or `system / X`
-  // that the snapshot has. "Object" and "Array" need backticks.
+  // Bare class names: two-hump CamelCase ("FiberNode"), `system / X` or a
+  // detached element's `Detached X` that the snapshot has. "Object" and
+  // "Array" need backticks.
   for (const m of masked.matchAll(
-    /(?<![\w$])(system \/ [\w$ ]+?|[A-Z][a-z0-9$]+[A-Z][\w$]*)(?![\w$])/g,
+    /(?<![\w$])(system \/ [\w$ ]+?|Detached [A-Za-z][\w$]*|[A-Z][a-z0-9$]+[A-Z][\w$]*)(?![\w$])/g,
   )) {
-    if (!isClass(m[1])) continue;
-    const start = m.index ?? 0;
-    subjects.push({kind: 'class', name: m[1], start, end: start + m[1].length});
+    let name = m[1];
+    let start = m.index ?? 0;
+    if (!isClass(name) && name.startsWith('Detached ')) {
+      name = name.slice('Detached '.length);
+      start += 'Detached '.length;
+      if (!/^[A-Z][a-z0-9$]+[A-Z]/.test(name)) continue;
+    }
+    if (!isClass(name)) continue;
+    subjects.push({kind: 'class', name, start, end: start + name.length});
   }
   const classSubjects = subjects.length > 0;
-  const detached = DETACHED_RE.exec(masked);
+  // "detached" inside a `Detached X` class name is not the detached total.
+  const detached =
+    [...masked.matchAll(DETACHED_RES)].find(
+      d =>
+        !subjects.some(
+          c => (d.index ?? 0) >= c.start && (d.index ?? 0) < c.end,
+        ),
+    ) ?? null;
   if (detached != null) {
     subjects.push({
       kind: 'detached',
       name: 'detached DOM',
-      start: detached.index,
-      end: detached.index + detached[0].length,
+      start: detached.index ?? 0,
+      end: (detached.index ?? 0) + detached[0].length,
     });
   }
   // Read in `text`: the tool documents the backticked `heap_grew=yes`.

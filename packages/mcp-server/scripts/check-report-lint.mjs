@@ -491,6 +491,14 @@ test('numeric claims: negations, heap phrases, separators and table units are no
   ]) {
     assert.deepEqual(of(s), [['heap-change', 'heap', 'not-up', null, null]], s);
   }
+  // Without an auxiliary too: "not growing" and "no growth" allow a shrink.
+  for (const s of [
+    'The heap shows no growth.',
+    'No net growth in the heap.',
+    'Heap: not growing.',
+  ]) {
+    assert.deepEqual(of(s), [['heap-change', 'heap', 'not-up', null, null]], s);
+  }
   assert.deepEqual(of('The heap did not change.'), [
     ['heap-change', 'heap', 'flat', null, null],
   ]);
@@ -540,6 +548,27 @@ test('numeric claims: negations, heap phrases, separators and table units are no
     ['class-bytes', 'Foo', null, 12 * MB, null],
   ]);
   assert.deepEqual(of('Snapshot s 3 MB'), []);
+});
+
+test('numeric claims: a `Detached <Class>` name is that class, not the detached-DOM total', () => {
+  const isClass = n => n === 'Detached HTMLDivElement';
+  const of = md =>
+    extractNumericClaims(md, isClass).map(c => [
+      c.kind,
+      c.subject,
+      c.count ?? c.bytes ?? null,
+    ]);
+  assert.deepEqual(of('Detached HTMLDivElement: 500 nodes'), [
+    ['class-count', 'Detached HTMLDivElement', 500],
+  ]);
+  assert.deepEqual(of('Detached HTMLDivElement ×500, of 659 detached nodes'), [
+    ['class-count', 'Detached HTMLDivElement', 500],
+    ['detached-count', 'detached DOM', 659],
+  ]);
+  // A name the snapshot does not have stays a detached-DOM figure.
+  assert.deepEqual(of('Detached HTMLSpanElement: 40 nodes'), [
+    ['detached-count', 'detached DOM', 40],
+  ]);
 });
 
 test('numeric claims: a class name is resolved without a scan per lookup', () => {
@@ -654,6 +683,7 @@ test('numeric claims: verdicts against synthetic measurements', () => {
   assert.deepEqual(verdict('The heap shrank by 5 MB.'), ['confirmed']);
   assert.deepEqual(verdict("The heap hasn't grown."), ['confirmed']);
   assert.deepEqual(verdict("The heap didn't grow."), ['confirmed']);
+  assert.deepEqual(verdict('The heap shows no growth.'), ['confirmed']);
   assert.deepEqual(verdict('The heap did not change.'), ['refuted']);
   assert.deepEqual(verdict('This is not a growing leak.'), []);
   assert.deepEqual(verdict('The heap grew from 100 MB to 95 MB.'), ['refuted']);
