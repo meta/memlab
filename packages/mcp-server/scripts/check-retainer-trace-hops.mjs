@@ -35,8 +35,12 @@ if (!fs.existsSync(path.join(dist, 'tools/retainer-trace.js'))) {
   process.exit(1);
 }
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
-const {registerRetainerTrace, compactRetainerHops, retainerFixSentence} =
-  await load('tools/retainer-trace.js');
+const {
+  registerRetainerTrace,
+  compactRetainerHops,
+  formatCompactHops,
+  retainerFixSentence,
+} = await load('tools/retainer-trace.js');
 const {registerLoadSnapshot} = await load('tools/load-snapshot.js');
 const {getSnapshot} = await load('heap-state.js');
 
@@ -322,4 +326,72 @@ test('compact: a cuttable holder above a storage node is kept', () => {
   const fix = retainerFixSentence(hops);
   assert.match(fix, /Fix: cut `Array\[3\]` \(@15\)/, fix);
   assert.doesNotMatch(fix, /No holder on this path/);
+});
+
+test('compact: a long edge name is cut whole in the fix sentence, clipped only on the path line', () => {
+  const fake = (id, name, type) => ({
+    id,
+    name,
+    type,
+    self_size: 40,
+    retainedSize: 40,
+    forEachReference: () => {},
+  });
+  const long = 'registeredSubscriptionCallbacksByChannelFixture';
+  const hops = compactRetainerHops([
+    {node: fake(1, '', 'synthetic'), edgeName: 2, edgeType: 'element'},
+    {
+      node: fake(15, 'subscribeFixture', 'closure'),
+      edgeName: 'context',
+      edgeType: 'internal',
+    },
+    {
+      node: fake(17, 'system / Context', 'object'),
+      edgeName: long,
+      edgeType: 'context',
+    },
+    {node: fake(901, 'TargetFixture', 'object')},
+  ]);
+  assert.deepEqual(
+    hops.map(h => h.node.id),
+    [15, 901],
+  );
+  assert.equal(hops[1].via, `.${long}`);
+  assert.match(
+    retainerFixSentence(hops),
+    new RegExp(`Fix: cut closure variable \`${long}\` of \`subscribeFixture\``),
+  );
+  assert.match(
+    formatCompactHops(hops),
+    /\.registeredSubscriptionCallbacksBy\w*… → /,
+  );
+});
+
+test('compact: a long edge name with dots or brackets is clipped on the path line too', () => {
+  const fake = (id, name, type) => ({
+    id,
+    name,
+    type,
+    self_size: 40,
+    retainedSize: 40,
+    forEachReference: () => {},
+  });
+  const url = 'cdn.example.com/static/js/bundles/app.main.chunk.v2.min.js';
+  const hops = compactRetainerHops([
+    {node: fake(1, '', 'synthetic'), edgeName: 2, edgeType: 'element'},
+    {
+      node: fake(15, 'ModuleCacheFixture', 'object'),
+      edgeName: url,
+      edgeType: 'property',
+    },
+    {node: fake(901, 'TargetFixture', 'object')},
+  ]);
+  assert.equal(hops[1].via, `.${url}`);
+  assert.match(
+    retainerFixSentence(hops),
+    /`ModuleCacheFixture\.cdn\.example\.com\/static\/js\/bundles\/app\.main\.chunk\.v2\.min\.js`/,
+  );
+  const line = formatCompactHops(hops);
+  assert.ok(line.includes(`.${url.slice(0, 39)}… → `), line);
+  assert.ok(!line.includes(url), line);
 });

@@ -153,6 +153,8 @@ export interface CompactHop {
   node: IHeapNode;
   /** `.registry`, `.items[3]`, … ('' for the first hop, or internal only). */
   via: string;
+  /** `via` for the path line: each edge name past 40 characters clipped. */
+  viaShown: string;
   /** The last named edge into it is a closure variable. */
   viaClosure: boolean;
 }
@@ -225,15 +227,18 @@ export function compactRetainerHops(steps: readonly PathStep[]): CompactHop[] {
   }
   const out: CompactHop[] = [];
   let via = '';
+  let viaShown = '';
   let viaClosure = false;
   for (let i = 0; i <= last; i++) {
     if (keep[i]) {
       out.push({
         node: steps[i].node,
         via: out.length > 0 ? via : '',
+        viaShown: out.length > 0 ? viaShown : '',
         viaClosure,
       });
       via = '';
+      viaShown = '';
       viaClosure = false;
     }
     const st = steps[i];
@@ -242,10 +247,13 @@ export function compactRetainerHops(steps: readonly PathStep[]): CompactHop[] {
     const type =
       st.edgeType ?? edgeTypeOf(st.node, steps[i + 1].node, st.edgeName);
     if (type === 'internal' || type === 'hidden' || type === 'weak') continue;
+    const shown = name.length > 40 ? `${name.slice(0, 39)}…` : name;
     if (type === 'element' || /^\d+$/.test(name)) {
       via += `[${name}]`;
+      viaShown += `[${shown}]`;
     } else {
-      via += `.${name.length > 40 ? `${name.slice(0, 39)}…` : name}`;
+      via += `.${name}`;
+      viaShown += `.${shown}`;
       viaClosure = type === 'context';
     }
   }
@@ -263,7 +271,7 @@ export function formatCompactHops(hops: readonly CompactHop[]): string {
   return hops
     .map(
       (h, i) =>
-        (i > 0 ? `${h.via || '(internal)'} → ` : '') +
+        (i > 0 ? `${h.viaShown || '(internal)'} → ` : '') +
         `${compactNodeName(h.node)} @${h.node.id}`,
     )
     .join(' ');
