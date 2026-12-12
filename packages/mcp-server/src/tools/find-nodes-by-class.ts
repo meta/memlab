@@ -103,7 +103,12 @@ export function registerFindNodesByClass(server: McpServer): void {
           class_name != null &&
           (node_type == null || !VALUE_NAME_TYPES.has(node_type))
         ) {
-          const r = resolveClassName(snapshot, class_name);
+          const r = resolveClassName(
+            snapshot,
+            class_name,
+            undefined,
+            node_type,
+          );
           if (r.resolved) {
             resolvedLine = resolvedNote(class_name, r.name);
             class_name = r.name;

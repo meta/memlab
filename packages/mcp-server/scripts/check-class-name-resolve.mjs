@@ -68,8 +68,13 @@ class AMBIGUOUSCASEFIXTURE {}
 // A string's node name is its content. Built at run time, so the heap holds
 // these as data and not as source literals.
 class StringShadowFixture {}
+// A function's closure is named after it: another type with the request's
+// exact name.
+class ClosureShadowFixture {}
+function closureshadowfixture() {}
 globalThis.__resolveFixture = {
   shadow: new StringShadowFixture(),
+  closureShadow: [new ClosureShadowFixture(), closureshadowfixture],
   shadowName: ['string', 'shadow', 'fixture'].join(''),
   caseName: ['js', 'ArrayBufferData'].join(''),
   plain: Array.from({length: 5}, () => new ResolveCaseFixture()),
@@ -154,6 +159,26 @@ test('find_nodes_by_class uses a unique near miss and says so', async () => {
   });
   assert.match(count, /Resolved class name/, count);
   assert.match(count, /"ResolveCaseFixture": 5 instances/, count);
+});
+
+test('find_nodes_by_class: a same-named node of another type does not block resolution', async () => {
+  const text = await callTool(registerFindNodesByClass, {
+    class_name: 'closureshadowfixture',
+    node_type: 'object',
+    output_mode: 'count',
+  });
+  assert.match(
+    text,
+    /Resolved class name "closureshadowfixture" → "ClosureShadowFixture"/,
+    text,
+  );
+  assert.match(text, /"ClosureShadowFixture": 1 instances?/, text);
+  // Without the filter the closure is the exact match.
+  const any = await callTool(registerFindNodesByClass, {
+    class_name: 'closureshadowfixture',
+    output_mode: 'count',
+  });
+  assert.doesNotMatch(any, /Resolved/, any);
 });
 
 test('find_nodes_by_class: an exact name says nothing; an ambiguous miss lists near misses', async () => {

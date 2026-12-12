@@ -59,12 +59,14 @@ function fold(name: string): string {
  * name whose LAST ` / ` segment is it (`system / JSArrayBufferData` for
  * `JSArrayBufferData`); the first tier with exactly one distinct name
  * resolves, a tier with several stops (ambiguous). Nodes of a
- * {@link VALUE_NAME_TYPES} type take no part.
+ * {@link VALUE_NAME_TYPES} type take no part, and with `nodeType` only nodes
+ * of that type do.
  */
 export function resolveClassName(
   snapshot: IHeapSnapshot,
   requested: string,
   labelOf: (node: IHeapNode) => string = node => node.name,
+  nodeType?: string,
 ): ClassNameResolution {
   const want = fold(requested);
   const suffix = ` / ${want}`;
@@ -74,6 +76,7 @@ export function resolveClassName(
   if (want === '') return {name: requested, resolved: false, ambiguous: []};
   snapshot.nodes.forEach(node => {
     if (VALUE_NAME_TYPES.has(node.type)) return;
+    if (nodeType != null && node.type !== nodeType) return;
     const label = labelOf(node);
     if (label === requested) {
       exact = true;
