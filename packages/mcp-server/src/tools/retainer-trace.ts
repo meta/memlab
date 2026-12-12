@@ -270,8 +270,20 @@ export function formatCompactHops(hops: readonly CompactHop[]): string {
 }
 
 /**
+ * The hop whose incoming edge a fix cuts: the nearest NAMED edge toward the
+ * target. An internal hop (a typed array's buffer, a buffer's backing store)
+ * is not one the app can cut.
+ */
+export function cutHopIndex(hops: readonly CompactHop[]): number {
+  let k = hops.length - 1;
+  while (k > 1 && hops[k].via === '') k--;
+  return k;
+}
+
+/**
  * One sentence naming the holder and the edge to cut, in the style of
- * `memlab_island_doors`' door summary.
+ * `memlab_island_doors`' door summary. `otherHolders` counts the other
+ * references to the node whose edge is cut (`hops[cutHopIndex(hops)]`).
  */
 export function retainerFixSentence(
   hops: readonly CompactHop[],
@@ -286,10 +298,8 @@ export function retainerFixSentence(
   if (hops.length < 2) {
     return `> **No holder on this path.** ${what} hangs directly off a root.`;
   }
-  // The nearest NAMED edge toward the target: an internal hop (a typed
-  // array's buffer, a buffer's backing store) is not one the app can cut.
-  let k = hops.length - 1;
-  while (k > 1 && hops[k].via === '') k--;
+  const k = cutHopIndex(hops);
+  const held = hops[k].node;
   const holder = hops[k - 1].node;
   const {via, viaClosure} = hops[k];
   const holderName = compactNodeName(holder);
@@ -304,7 +314,7 @@ export function retainerFixSentence(
     : `the internal reference from \`${holderName}\` @${holder.id} (\`expand: true\` shows it)`;
   const others =
     (opts.otherHolders ?? 0) > 0
-      ? ` This is one of ${formatNumber((opts.otherHolders ?? 0) + 1)} references to it: close the others too (\`memlab_island_doors({seed_node_ids: [${target.id}]})\` lists them).`
+      ? ` This is one of ${formatNumber((opts.otherHolders ?? 0) + 1)} references to @${held.id}: close the others too (\`memlab_island_doors({seed_node_ids: [${held.id}]})\` lists them).`
       : '';
   return `> **Fix: cut ${cut}.** It holds ${through}${what}; delete that entry or clear the reference once the object is no longer needed.${others}`;
 }
@@ -598,7 +608,9 @@ export function registerRetainerTrace(server: McpServer): void {
 
         if (compact) {
           const hops = compactRetainerHops(reverseItems);
-          const holders = countIndependentHolders(node);
+          const holders = countIndependentHolders(
+            hops.length >= 2 ? hops[cutHopIndex(hops)].node : node,
+          );
           const devOnly =
             devHop != null && prod != null && prod.kind === 'none';
           const fix = retainerFixSentence(hops, {

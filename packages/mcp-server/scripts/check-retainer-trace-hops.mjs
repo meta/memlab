@@ -70,10 +70,16 @@ globalThis.__traceClosureFixture = (() => {
   return () => heldByClosure;
 })();
 globalThis.__traceBufferFixture = {view: new Uint8Array(32 * 1024)};
+// Two objects share one view: cutting either `.view` frees nothing.
+globalThis.__traceSharedViewFixture = (() => {
+  const view = new Uint8Array(48 * 1024);
+  return {a: {view}, b: {view}};
+})();
 const file = v8.writeHeapSnapshot(path.join(dir, 'hops.heapsnapshot'));
 delete globalThis.__traceHolderFixture;
 delete globalThis.__traceClosureFixture;
 delete globalThis.__traceBufferFixture;
+delete globalThis.__traceSharedViewFixture;
 
 test('a trace to an internal node ends at that node, not a hop above it', async () => {
   await callTool(registerLoadSnapshot, {file_path: file, quiet: true});
@@ -201,6 +207,31 @@ test('compact: a native backing store target is kept, its holder named', async (
   assert.match(
     text,
     /Fix: cut `Object\.view` \(@\d+\)\.\*\* It holds @\d+ `Uint8Array`, which keeps @\d+ `system \/ JSArrayBufferData`/,
+    text,
+  );
+});
+
+test('compact: the other-references warning counts holders of the node whose edge is cut', async () => {
+  const store = findNode(
+    n =>
+      n.name === 'system / JSArrayBufferData' &&
+      n.self_size === 48 * 1024 &&
+      n.hasPathEdge,
+  );
+  const text = await callTool(registerRetainerTrace, {
+    node_id: store.id,
+    compact: true,
+  });
+  const view =
+    /Fix: cut `Object\.view` \(@\d+\)\.\*\* It holds @(\d+) `Uint8Array`/.exec(
+      text,
+    );
+  assert.ok(view, text);
+  assert.match(
+    text,
+    new RegExp(
+      `This is one of 2 references to @${view[1]}: .*seed_node_ids: \\[${view[1]}\\]`,
+    ),
     text,
   );
 });
