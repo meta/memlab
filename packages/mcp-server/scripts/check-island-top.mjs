@@ -57,6 +57,22 @@ const file = writeDetachedSnapshot(path.join(dir, 'islands.heapsnapshot'), {
   fillerAfter: 100,
 });
 
+// Island #0 is held only through a live closure that island #1 owns, and
+// island #1 holds one more span through a live expando object it owns.
+const linked = writeDetachedSnapshot(path.join(dir, 'linked.heapsnapshot'), {
+  islands: [
+    {nodes: 30, holder: null},
+    {
+      nodes: 50,
+      holder: 'PanelFixture',
+      self: 1000,
+      ownedViaLive: 'ExpandoFixture',
+    },
+  ],
+  links: [{from: 1, to: 0, via: 'ListenerFixture'}],
+  fillerAfter: 10,
+});
+
 let shape;
 let handler;
 registerIslandDoors({
@@ -66,8 +82,8 @@ registerIslandDoors({
   },
 });
 
-async function call(args, budgetMs = 0) {
-  return withSnapshotAt(file, async () => {
+async function call(args, budgetMs = 0, at = file) {
+  return withSnapshotAt(at, async () => {
     beginAnalysisBudget(budgetMs);
     try {
       const r = await handler(z.object(shape).parse(args), {});
@@ -166,4 +182,30 @@ test('top_islands does not take a seed', async () => {
   assert.match(text, /finds its own seeds/);
   const mode = await call({top_islands: 2, island_mode: 'reachable'});
   assert.equal(mode.isError, true);
+});
+
+test('a door that passes through another ranked island is still found', async () => {
+  const {text, isError} = await call({top_islands: 2}, 0, linked);
+  assert.equal(isError, false, text);
+  const rows = tableRows(text);
+  assert.equal(rows.length, 2, text);
+  assert.match(rows[1], /Detached HTMLSpanElement ×29/, text);
+  assert.match(rows[1], /\| +1 \| @\d+ +\|$/, 'the closure door');
+  const second = text.slice(text.indexOf('### #2:'));
+  assert.match(second, /One application-side door holds it/);
+  assert.match(second, /`ListenerFixture` @\d+ +\| `target`/);
+  assert.doesNotMatch(second, /No application-side door/);
+  const seed = Number(second.match(/seed_node_ids: \[(\d+)\]/)[1]);
+  const one = await call({seed_node_ids: [seed]}, 0, linked);
+  assert.match(one.text, /\*\*1 application-side door\(s\)\*\*/, one.text);
+});
+
+test('a member dominated through a live node is not counted twice', async () => {
+  const {text} = await call({top_islands: 2}, 0, linked);
+  const rows = tableRows(text);
+  // 50 nodes and the owned span at 1,000 B, the expando (40 B), the closure
+  // into the other island (32 B) and that island's 30 nodes at 100 B: the
+  // root div dominates all of it, so the island retains 54,072 B, once.
+  const retained = rows[0].split('|')[5].trim();
+  assert.equal(retained, '52.8 KB', rows[0]);
 });

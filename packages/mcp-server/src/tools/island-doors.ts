@@ -337,6 +337,7 @@ function findDoors(
   island: NodeIndexSet,
   devRoots: DevRoots,
   islandIdOf: (node: IHeapNode) => number = () => 0,
+  islandCount = 1,
 ): {doors: Map<string, Door>; excluded: Excluded; liveNodes: number} {
   const reached = new NodeIndexSet(snapshot.nodes.length);
   const isReachedId = (id: number): boolean => {
@@ -351,6 +352,10 @@ function findDoors(
   const devModules = devModuleNodes(snapshot);
   // Ephemeron edges whose key was not yet known reachable when we met them.
   let deferred: Array<{from: IHeapNode; edge: IHeapEdge; keyId: number}> = [];
+  // With several islands: the members the walk above crossed into, where the
+  // per-island walks below start.
+  const entered = new NodeIndexSet(islandCount > 1 ? snapshot.nodes.length : 0);
+  const enteredList: IHeapNode[] = [];
 
   snapshot.nodes.forEach(node => {
     if (!isSyntheticRoot(node)) return;
@@ -429,6 +434,7 @@ function findDoors(
     }
     if (island.has(to)) {
       recordDoor(from, edge, to);
+      if (islandCount > 1 && entered.add(to)) enteredList.push(to);
       return;
     }
     if (!reached.add(to)) return;
@@ -466,6 +472,66 @@ function findDoors(
   for (const item of deferred) {
     const to = item.edge.toNode;
     if (to != null && island.has(to)) excluded.deadKeyEphemeron++;
+  }
+
+  // The walk above refuses every island at once, so it misses a door into
+  // island B whose holder is reachable only THROUGH island A (A's div ->
+  // listener closure -> B's span). For each island, continue from the members
+  // of the other islands that walk crossed into, entering them and refusing
+  // only this island. Nodes the shared walk reached are not walked again, so
+  // each island costs only the part of the heap that hangs off the others.
+  if (islandCount > 1) {
+    // Which island's walk last entered each node, as k + 1 (at most 50).
+    const mark = new Uint8Array(snapshot.nodes.length);
+    for (let k = 0; k < islandCount; k++) {
+      const stamp = k + 1;
+      const isLive = (n: IHeapNode) =>
+        reached.has(n) || mark[n.nodeIndex] === stamp;
+      const isMine = (n: IHeapNode) => island.has(n) && islandIdOf(n) === k;
+      const local: IHeapNode[] = [];
+      let waiting: Array<{from: IHeapNode; edge: IHeapEdge; keyId: number}> =
+        [];
+      const enter = (n: IHeapNode) => {
+        mark[n.nodeIndex] = stamp;
+        if (!isDevCutSink(devRoots, n.id)) local.push(n);
+      };
+      const step = (from: IHeapNode, edge: IHeapEdge): void => {
+        const to = edge.toNode;
+        if (to == null || edge.type === 'weak') return;
+        if (devStepReason(edge, from, devModules) != null) return;
+        const eph = parseEphemeronEdge(String(edge.name_or_index));
+        if (eph != null) {
+          const key = snapshot.getNodeById(eph.keyId);
+          if (key == null || !isLive(key)) {
+            waiting.push({from, edge, keyId: eph.keyId});
+            return;
+          }
+        }
+        if (isMine(to)) recordDoor(from, edge, to);
+        else if (!isLive(to)) enter(to);
+      };
+      for (const n of enteredList) {
+        if (!isMine(n) && mark[n.nodeIndex] !== stamp) enter(n);
+      }
+      if (local.length === 0) continue;
+      let replay = deferred.slice();
+      for (;;) {
+        while (local.length > 0) {
+          const node = local.pop() as IHeapNode;
+          tickAnalysis();
+          node.forEachReference((edge: IHeapEdge) => step(node, edge));
+        }
+        const before = waiting.length + replay.length;
+        const items = replay.concat(waiting);
+        waiting = [];
+        replay = [];
+        for (const item of items) {
+          tickAnalysis();
+          step(item.from, item.edge);
+        }
+        if (local.length === 0 && waiting.length >= before) break;
+      }
+    }
   }
 
   // Crossings into the island from anything reachable only through a dev root
@@ -506,7 +572,7 @@ interface RankedIsland {
   seedIndex: number;
   nodes: number;
   self: number;
-  /** Retained size of members not dominated by another member. */
+  /** Retained size of members with no other member among their dominators. */
   retained: number;
   /** The most common member names, most frequent first. */
   names: Array<[string, number]>;
@@ -525,9 +591,10 @@ function isDetachedNode(node: IHeapNode): boolean {
  * a heap with tens of thousands of detached elements. This needs one pass to
  * find the detached nodes, a walk of the detached subgraph to split it into
  * islands, and ONE forward walk of the live graph for the doors into all N
- * of them, since islands are disjoint and no edge joins two of them. Each
- * step is bounded (a node cap and shares of the time budget), and the reply
- * says which bound, if any, cut it short.
+ * of them, continued past each island only into what hangs off the others
+ * (a door into one island can be held through another). Each step is
+ * bounded (a node cap and shares of the time budget), and the reply says
+ * which bound, if any, cut it short.
  */
 function topIslandsReport(
   snapshot: IHeapSnapshot,
@@ -566,6 +633,39 @@ function topIslandsReport(
   let grouped = 0;
   let capped = false;
   let groupStopped = false;
+  // Whether a node or any of its dominators is a member of island `memoFor`,
+  // memoized along each dominator chain walked: a member counts toward the
+  // island's retained size only when no member dominates it, even through
+  // live nodes that are not members.
+  const memoFor = new Int32Array(total).fill(-1);
+  const memoVal = new Uint8Array(total);
+  const chain: number[] = [];
+  const hasMemberAbove = (node: IHeapNode, id: number): boolean => {
+    chain.length = 0;
+    let cur: IHeapNode | null = node.dominatorNode ?? null;
+    let prev = node.nodeIndex;
+    let found = false;
+    while (cur != null && cur.nodeIndex !== prev) {
+      tickAnalysis();
+      const i = cur.nodeIndex;
+      if (memoFor[i] === id) {
+        found = memoVal[i] === 1;
+        break;
+      }
+      chain.push(i);
+      if (islandOf[i] === id) {
+        found = true;
+        break;
+      }
+      prev = i;
+      cur = cur.dominatorNode ?? null;
+    }
+    for (const i of chain) {
+      memoFor[i] = id;
+      memoVal[i] = found ? 1 : 0;
+    }
+    return found;
+  };
   try {
     for (const start of detached) {
       if (islandOf[start] >= 0) continue;
@@ -601,10 +701,7 @@ function topIslandsReport(
         const n = snapshot.nodes.get(i);
         if (n == null) continue;
         self += n.self_size;
-        const dom = n.dominatorNode;
-        if (dom == null || islandOf[dom.nodeIndex] !== id) {
-          retained += n.retainedSize;
-        }
+        if (!hasMemberAbove(n, id)) retained += n.retainedSize;
         if (n.retainedSize > seedRetained) {
           seedRetained = n.retainedSize;
           seedIndex = i;
@@ -653,6 +750,7 @@ function topIslandsReport(
         inTop,
         collectDevRoots(snapshot),
         node => rankOf.get(islandOf[node.nodeIndex]) ?? -1,
+        ranked.length,
       );
       doors = [...found.doors.values()];
     } catch (err) {
@@ -690,7 +788,7 @@ function topIslandsReport(
   lines.push(
     bounds.length > 0
       ? `> ⚠️ **PARTIAL — a lower bound.** ${bounds.join('; ')}. Pass a larger \`timeout_ms\` (0 = no limit) or \`max_detached_nodes\` to see more.`
-      : `_Bounded work, and none of it ran out: ${formatNumber(total)} nodes scanned, ${formatNumber(detached.length)} detached node(s) split into islands (cap \`max_detached_nodes\`: ${formatNumber(opts.maxDetached)}), and one walk of the live graph for the doors of all ${formatNumber(ranked.length)}. No per-node owner, dev-only or module check — \`memlab_detached_dom\` does those._`,
+      : `_Bounded work, and none of it ran out: ${formatNumber(total)} nodes scanned, ${formatNumber(detached.length)} detached node(s) split into islands (cap \`max_detached_nodes\`: ${formatNumber(opts.maxDetached)}), and one walk of the live graph for the doors of all ${formatNumber(ranked.length)}, continued through the other islands for each. No per-node owner, dev-only or module check — \`memlab_detached_dom\` does those._`,
     '',
   );
   if (ranked.length === 0) {
@@ -787,7 +885,7 @@ export function registerIslandDoors(server: McpServer): void {
     'memlab_island_doors',
     'List EVERY production-reachable reference into an island, not just the shortest one. `memlab_retainer_trace` answers "why is this object alive by ONE path"; an island normally has several independent holders, and fixing whichever happens to be nearest a GC root reclaims nothing because the next one still pins it.\n\n' +
       'The island can be a DETACHED subtree (`island_mode: "detached"`, the default) or a LIVE one: `"reachable"` takes everything the seeds reach, which is how to ask "what are all the independent references into this accumulator\'s value set?", and `"dominated"` takes what the seeds exclusively own, which answers "who holds this accumulator". Walks forward from the GC roots refusing to enter the island, so each edge that crosses in is one reference a fix must remove. Refuses weak edges, dev/automation roots (DevTools console, a11y cache, dev globals) and dev edges (React DEV `_owner`/`_debug*`, Fast Refresh, devtools modules), and follows a WeakMap key->value edge only when the key is itself reachable — conditionally, because a WeakMap value IS retained while its key is live. Every refusal is counted, so "no doors" is distinguishable from "the filter hid them". Run this BEFORE writing a fix, and again after, to show each door is closed.\n\n' +
-      'With `top_islands: N` and no seed, it finds the N largest detached DOM islands itself and lists the doors into each: one pass for the detached nodes, one walk to split them into islands, one walk of the live graph for all N door lists. No detached-DOM census runs, so it answers on heaps where `memlab_detached_dom` runs out of time; each step is bounded, and the reply says which bound cut it short.',
+      'With `top_islands: N` and no seed, it finds the N largest detached DOM islands itself and lists the doors into each: one pass for the detached nodes, one walk to split them into islands, one walk of the live graph for all N door lists, continued through the other islands so a door held through one of them still counts. No detached-DOM census runs, so it answers on heaps where `memlab_detached_dom` runs out of time; each step is bounded, and the reply says which bound cut it short.',
     {
       top_islands: z
         .number()
