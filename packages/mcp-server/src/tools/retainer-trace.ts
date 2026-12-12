@@ -208,19 +208,20 @@ function edgeTypeOf(
  * The app-meaningful nodes of a root-first path, each with the edges into
  * it from the previous kept node joined (`.items[3]`); V8 storage edges
  * (`elements`, `table`, `context`, …) are dropped from the label. The target
- * is always kept, and so is its direct holder when nothing else is and the
- * app could cut it; a root, `system / …` or V8-storage holder is not kept.
+ * is always kept and, when nothing else is, so is the nearest holder above it
+ * that the app could cut; a root, `system / …` or V8-storage holder is not.
  */
 export function compactRetainerHops(steps: readonly PathStep[]): CompactHop[] {
   const last = steps.length - 1;
   if (last < 0) return [];
   const keep = steps.map((st, i) => i === last || isAppMeaningful(st.node));
-  if (
-    last > 0 &&
-    keep.filter(Boolean).length === 1 &&
-    isCuttableHolder(steps[last - 1].node)
-  ) {
-    keep[last - 1] = true;
+  if (keep.filter(Boolean).length === 1) {
+    for (let i = last - 1; i >= 0; i--) {
+      if (isCuttableHolder(steps[i].node)) {
+        keep[i] = true;
+        break;
+      }
+    }
   }
   const out: CompactHop[] = [];
   let via = '';

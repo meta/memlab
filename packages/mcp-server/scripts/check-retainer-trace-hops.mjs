@@ -260,3 +260,35 @@ test('compact: a root or V8 internal is never forced in as the holder to cut', (
   );
   assert.match(retainerFixSentence(hops), /Fix: cut `Array\[3\]` \(@15\)/);
 });
+
+test('compact: a cuttable holder above a storage node is kept', () => {
+  const fake = (id, name, type) => ({
+    id,
+    name,
+    type,
+    self_size: 40,
+    retainedSize: 40,
+    forEachReference: () => {},
+  });
+  const hops = compactRetainerHops([
+    {node: fake(1, '', 'synthetic'), edgeName: 4, edgeType: 'element'},
+    {
+      node: fake(15, 'Array', 'object'),
+      edgeName: 'elements',
+      edgeType: 'internal',
+    },
+    {
+      node: fake(17, '(object elements)', 'array'),
+      edgeName: 3,
+      edgeType: 'element',
+    },
+    {node: fake(901, 'TargetFixture', 'object')},
+  ]);
+  assert.deepEqual(
+    hops.map(h => h.node.id),
+    [15, 901],
+  );
+  const fix = retainerFixSentence(hops);
+  assert.match(fix, /Fix: cut `Array\[3\]` \(@15\)/, fix);
+  assert.doesNotMatch(fix, /No holder on this path/);
+});
