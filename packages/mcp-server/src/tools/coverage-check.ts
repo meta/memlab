@@ -21,9 +21,12 @@ import {
   toolResult,
 } from '../utils.js';
 
-/** One finding or not_problem of a draft report. */
+/**
+ * One finding, not_problem or unverified lead of a draft report. An
+ * `unverified` item names a lead without accounting for it.
+ */
 export interface DraftItem {
-  kind: 'finding' | 'not_problem';
+  kind: 'finding' | 'not_problem' | 'unverified';
   label: string;
   text: string;
 }
@@ -36,22 +39,40 @@ const NP_HEADING =
 // `- LoggerImpl.logs — not_problem: FAIL bounded: …` anywhere in the draft.
 const INLINE_NP = /\bnot[_ -]problem\s*:/i;
 
+// `- FooCache — ignored: unverified (no retainer path or no bytes)`: a leak
+// claim without its proof. It sits under the Ignored heading but is an open
+// lead, not a ruled-out one, so it never accounts for the lead.
+const UNVERIFIED = /\bignored\s*:\s*unverified\b/i;
+
+const LABEL_PREFIX: Record<DraftItem['kind'], string> = {
+  finding: '§',
+  not_problem: 'NP',
+  unverified: 'UV',
+};
+
 /**
  * report.json (`findings`, `not_problems`), else markdown split by heading. A
- * line with `not_problem:` is a not_problem of its own, in any section.
+ * line with `not_problem:` is a not_problem of its own, in any section, and a
+ * line with `ignored: unverified` is an unverified item of its own, even under
+ * an Ignored heading (a not_problem entry of report.json with it, too).
  */
 export function parseDraft(raw: string): DraftItem[] {
   try {
     const j = JSON.parse(raw) as {findings?: unknown; not_problems?: unknown};
     const list = (v: unknown, kind: DraftItem['kind']): DraftItem[] =>
-      (Array.isArray(v) ? v : []).map((f, i) => ({
-        kind,
-        label:
-          kind === 'finding'
-            ? String((f as {id?: unknown})?.id ?? `F${i + 1}`)
-            : `NP${i + 1}`,
-        text: JSON.stringify(f),
-      }));
+      (Array.isArray(v) ? v : []).map((f, i) => {
+        const text = JSON.stringify(f);
+        return kind === 'not_problem' && UNVERIFIED.test(text)
+          ? {kind: 'unverified', label: `UV${i + 1}`, text}
+          : {
+              kind,
+              label:
+                kind === 'finding'
+                  ? String((f as {id?: unknown})?.id ?? `F${i + 1}`)
+                  : `NP${i + 1}`,
+              text,
+            };
+      });
     if (Array.isArray(j.findings) || Array.isArray(j.not_problems)) {
       return [
         ...list(j.findings, 'finding'),
@@ -68,19 +89,28 @@ export function parseDraft(raw: string): DraftItem[] {
     const h = /^(#{1,6})\s+(.*)/.exec(line);
     if (h != null && np != null && h[1].length <= np) np = null;
     if (h != null && np == null && NP_HEADING.test(h[2])) np = h[1].length;
-    const inline = h == null && np == null && INLINE_NP.test(line);
-    const kind = np != null || inline ? 'not_problem' : 'finding';
+    const unverified = h == null && UNVERIFIED.test(line);
+    const inline =
+      h == null && np == null && !unverified && INLINE_NP.test(line);
+    const kind: DraftItem['kind'] = unverified
+      ? 'unverified'
+      : np != null || inline
+        ? 'not_problem'
+        : 'finding';
     const bullet = np != null && /^\s{0,3}([-*]|\d+\.)\s/.test(line);
     const start =
-      items.length === 0 || h != null || bullet || inline || afterInline;
-    afterInline = inline;
+      items.length === 0 ||
+      h != null ||
+      bullet ||
+      inline ||
+      unverified ||
+      afterInline;
+    // Outside a not-problems section the next line is not part of it; inside
+    // one, an indented continuation stays with its bullet.
+    afterInline = inline || (unverified && np == null);
     if (start) {
       const n = items.filter(x => x.kind === kind).length + 1;
-      items.push({
-        kind,
-        label: `${kind === 'finding' ? '§' : 'NP'}${n}`,
-        text: '',
-      });
+      items.push({kind, label: `${LABEL_PREFIX[kind]}${n}`, text: ''});
     }
     items[items.length - 1].text += `${line}\n`;
   }
@@ -135,7 +165,10 @@ const hasTerm = (text: string, t: string) =>
   new RegExp(`(^|[^A-Za-z0-9_$])${esc(t)}($|[^a-z0-9_$])`, 'i').test(text) ||
   (t.length >= 8 && text.toLowerCase().includes(t.toLowerCase()));
 
-/** The first finding, else not_problem, naming the lead by @id or name. */
+/**
+ * The first finding, else not_problem, else unverified item naming the lead
+ * by @id or name. Only the first two account for it.
+ */
 export function itemFor(l: RecordedLead, items: DraftItem[]): DraftItem | null {
   const {strong, weak} = leadTerms(l);
   const named = (it: DraftItem) =>
@@ -145,6 +178,7 @@ export function itemFor(l: RecordedLead, items: DraftItem[]): DraftItem | null {
   return (
     items.find(it => it.kind === 'finding' && named(it)) ??
     items.find(it => it.kind === 'not_problem' && named(it)) ??
+    items.find(it => it.kind === 'unverified' && named(it)) ??
     null
   );
 }
@@ -235,10 +269,12 @@ export function coverageReport(
   const many = new Set(all.map(l => l.snapshot)).size > 1;
   const covered = new Map<string, Set<string>>();
   const npOnly: Array<[Row, DraftItem]> = [];
+  const unverified: Array<[Row, DraftItem]> = [];
   const open: Row[] = [];
   for (const l of all) {
     const it = itemFor(l, items);
     if (it == null) open.push(l);
+    else if (it.kind === 'unverified') unverified.push([l, it]);
     else if (it.kind === 'not_problem') npOnly.push([l, it]);
     else
       covered.set(
@@ -247,12 +283,16 @@ export function coverageReport(
       );
   }
   const findings = items.filter(i => i.kind === 'finding').length;
+  const nps = items.filter(i => i.kind === 'not_problem').length;
   const named = open.filter(l => leadTerms(l).strong.length > 0);
   const bare = open.filter(l => !named.includes(l));
+  const range = `${all.length} leads (≥ ${formatBytes(minBytes)})`;
   const lines = [
-    `## Coverage check: ${open.length} of ${all.length} leads (≥ ${formatBytes(minBytes)}) are not in the draft (${findings} findings, ${items.length - findings} not_problems)`,
+    unverified.length > 0
+      ? `## Coverage check: ${open.length + unverified.length} of ${range} are open: ${open.length} not in the draft, ${unverified.length} unverified (${findings} findings, ${nps} not_problems)`
+      : `## Coverage check: ${open.length} of ${range} are not in the draft (${findings} findings, ${nps} not_problems)`,
     '',
-    '- Leads to check, not issues: each is a row a tool printed this session, including bottom-up ones (shape clusters, shapes that grew by count, duplicate subscriptions). Drill it, then account for it: a finding (only a memlab_validate_finding PASS may be called a production leak), a not_problem with evidence (`not_problem: FAIL <class>: <reason>` from memlab_validate_finding closes it), or `ignored: <reason>` under an Ignored heading.',
+    '- Leads to check, not issues: each is a row a tool printed this session, including bottom-up ones (shape clusters, shapes that grew by count, duplicate subscriptions). Drill it, then account for it: a finding (only a memlab_validate_finding PASS may be called a production leak), a not_problem with evidence (`not_problem: FAIL <class>: <reason>` from memlab_validate_finding closes it), or `ignored: <reason>` under an Ignored heading. `ignored: unverified …` does not account for a lead: it stays open until a retainer path and a byte figure prove it or evidence rules it out.',
   ];
   // A lead with evidence (dead, copies, growth) before one that is only big.
   const signal = named.filter(l => EVIDENCE.has(l.kind));
@@ -303,6 +343,37 @@ export function coverageReport(
       `- Also not covered, no holder name to match (by @id only): ${ids.join(', ')}${bare.length > 12 ? ', …' : ''}`,
     );
   }
+  if (unverified.length > 0) {
+    lines.push(
+      '',
+      `### Open, unverified in the draft: ${unverified.length}, largest first (named only as \`ignored: unverified\`: prove it with a retainer path and a byte figure, or rule it out with evidence)`,
+      '',
+      markdownTable(
+        [
+          'Lead',
+          'Node',
+          'Bytes',
+          'Why it surfaced',
+          'Draft item',
+          'Check with',
+        ],
+        unverified
+          .slice(0, limit)
+          .map(([l, it]) => [
+            what(l, 44),
+            node(l),
+            formatBytes(l.bytes),
+            cell(l.why, 50),
+            it.label,
+            `\`${checkCall(l, many)}\``,
+          ]),
+        new Set([2]),
+      ),
+      ...(unverified.length > limit
+        ? [`… ${unverified.length - limit} more (raise \`limit\`).`]
+        : []),
+    );
+  }
   if (npOnly.length > 0) {
     lines.push(
       '',
@@ -337,7 +408,7 @@ export function coverageReport(
 export function registerCoverageCheck(server: McpServer): void {
   server.tool(
     'memlab_coverage_check',
-    'Run before the final report: lists the leads memlab tools surfaced this session (sweep, including its shape clusters; residual, largest_objects, framework_buffers, growth anchors, duplicated_strings, collection_diff, the shapes diff_snapshots saw grow by count, duplicate_subscriptions) that the draft does not name, largest first, with why each surfaced and the call that checks it. Leads named only in not_problems are listed too, marked ⚠ when the reason is "bounded"/"expected"/"normal" but the lead says dead, duplicate, finished or growing. ' +
+    'Run before the final report: lists the leads memlab tools surfaced this session (sweep, including its shape clusters; residual, largest_objects, framework_buffers, growth anchors, duplicated_strings, collection_diff, the shapes diff_snapshots saw grow by count, duplicate_subscriptions) that the draft does not name, largest first, with why each surfaced and the call that checks it. Leads named only in not_problems are listed too, marked ⚠ when the reason is "bounded"/"expected"/"normal" but the lead says dead, duplicate, finished or growing. A lead named only on an `ignored: unverified …` line (a leak claim with no retainer path or no byte figure) stays OPEN and is listed as unverified, even under an Ignored heading; any other `ignored: <reason>` under an Ignored heading accounts for it. ' +
       'Matching is by @id, holder and class names. Leads are not issues: drill each before adding it.',
     {
       report_path: z

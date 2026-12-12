@@ -79,6 +79,12 @@ The assistant picks the tools, runs them, and explains what it finds.
 - **What grows across the whole series?** One background job lists every
   growing cluster with its bytes per cycle, its source module and whether it
   is already a known finding, and writes them to one markdown file.
+- **Did the report account for every lead?** Before the final report, the
+  server lists each lead its tools surfaced that the draft never names,
+  largest first, with the call that checks it. A lead is accounted for only
+  by a finding, by a not-problem with evidence, or by an ignored item with a
+  reason. One marked `ignored: unverified` (a leak claim without a retainer
+  path or a byte figure) stays open, and is listed as unverified.
 
 ## See It in Action
 

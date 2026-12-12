@@ -427,3 +427,39 @@ test('bottom-up leads: a shape that grew by count is listed with its check', () 
   assert.match(out, /with a signal/);
   assert.match(out, /memlab_population_diff/);
 });
+
+test('an `ignored: unverified` line keeps its lead open, under any heading', () => {
+  const items = parseDraft(
+    '# Findings\n## F1 the queue\nbody\n\n## Ignored\n' +
+      '- PendingCacheFixture @612345 grows: Ignored: Unverified (no retainer path or no bytes)\n' +
+      '  it was the largest holder in s3\n' +
+      '- ignored: dispatcherFunc records, instrumentation is off in production\n',
+  );
+  const unverified = items.find(i => /PendingCacheFixture/.test(i.text));
+  assert.equal(unverified?.kind, 'unverified');
+  assert.match(unverified.text, /largest holder in s3/);
+  assert.equal(
+    items.find(i => /dispatcherFunc/.test(i.text))?.kind,
+    'not_problem',
+  );
+  const json = parseDraft(
+    JSON.stringify({
+      findings: [],
+      not_problems: [
+        {summary: 'PendingCacheFixture', reason: 'ignored: unverified'},
+      ],
+    }),
+  );
+  assert.equal(json[0].kind, 'unverified');
+
+  const leads = [
+    lead({label: 'PendingCacheFixture', ids: [612345], bytes: 900_000}),
+    lead({label: 'a{dispatcherFunc, interceptor}', ids: [537369]}),
+  ];
+  const md = coverageReport(leads, items, 64 * 1024, 20);
+  assert.match(md, /^## Coverage check: 1 of 2 leads .* are open/m, md);
+  assert.match(md, /1 unverified/, md);
+  assert.match(md, /### Open, unverified in the draft: 1/, md);
+  assert.match(md, /\| PendingCacheFixture +\| @612345 \|/, md);
+  assert.doesNotMatch(md, /Covered only in not_problems \(2/, md);
+});
