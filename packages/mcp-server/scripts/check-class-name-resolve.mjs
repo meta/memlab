@@ -65,7 +65,13 @@ class ResolveCaseFixture {}
 // Two classes that differ only in case: a lower-case request is ambiguous.
 class AmbiguousCaseFixture {}
 class AMBIGUOUSCASEFIXTURE {}
+// A string's node name is its content. Built at run time, so the heap holds
+// these as data and not as source literals.
+class StringShadowFixture {}
 globalThis.__resolveFixture = {
+  shadow: new StringShadowFixture(),
+  shadowName: ['string', 'shadow', 'fixture'].join(''),
+  caseName: ['js', 'ArrayBufferData'].join(''),
   plain: Array.from({length: 5}, () => new ResolveCaseFixture()),
   a: new AmbiguousCaseFixture(),
   b: new AMBIGUOUSCASEFIXTURE(),
@@ -108,6 +114,27 @@ test('resolveClassName: exact, case, spacing, prefix and ambiguous', async () =>
     resolveClassName(snap, 'jsarraybufferdata', cohortClassLabel).name,
     'system / JSArrayBufferData',
   );
+});
+
+test('resolveClassName: a string equal to the request is data, not a class', async () => {
+  await callTool(registerLoadSnapshot, {file_path: file, quiet: true});
+  const snap = getSnapshot();
+  const shadow = resolveClassName(snap, 'stringshadowfixture');
+  assert.equal(shadow.resolved, true);
+  assert.equal(shadow.name, 'StringShadowFixture');
+  // A case-variant string does not take the case tier from the prefix one.
+  assert.equal(
+    resolveClassName(snap, 'JSArrayBufferData').name,
+    'system / JSArrayBufferData',
+  );
+  // Asked for by value, a string is still found as itself.
+  const byValue = await callTool(registerFindNodesByClass, {
+    class_name: 'stringshadowfixture',
+    node_type: 'string',
+    output_mode: 'count',
+  });
+  assert.doesNotMatch(byValue, /Resolved/, byValue);
+  assert.match(byValue, /"stringshadowfixture": 1 instances?/, byValue);
 });
 
 test('find_nodes_by_class uses a unique near miss and says so', async () => {

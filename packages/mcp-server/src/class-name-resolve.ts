@@ -32,6 +32,18 @@ export interface ClassNameResolution {
 
 const MAX_NAME = 200;
 
+/**
+ * Node types whose name is their value, not a class: a string's name is its
+ * content, so a string equal to the request would count as the class.
+ */
+export const VALUE_NAME_TYPES: ReadonlySet<string> = new Set([
+  'string',
+  'concatenated string',
+  'sliced string',
+  'number',
+  'regexp',
+]);
+
 /** Lower case, spaces around `/` made one each side, trimmed. */
 function fold(name: string): string {
   return name
@@ -46,7 +58,8 @@ function fold(name: string): string {
  * in order, a name equal to it but for case and spacing around `/`, then a
  * name whose LAST ` / ` segment is it (`system / JSArrayBufferData` for
  * `JSArrayBufferData`); the first tier with exactly one distinct name
- * resolves, a tier with several stops (ambiguous).
+ * resolves, a tier with several stops (ambiguous). Nodes of a
+ * {@link VALUE_NAME_TYPES} type take no part.
  */
 export function resolveClassName(
   snapshot: IHeapSnapshot,
@@ -60,6 +73,7 @@ export function resolveClassName(
   let exact = false;
   if (want === '') return {name: requested, resolved: false, ambiguous: []};
   snapshot.nodes.forEach(node => {
+    if (VALUE_NAME_TYPES.has(node.type)) return;
     const label = labelOf(node);
     if (label === requested) {
       exact = true;

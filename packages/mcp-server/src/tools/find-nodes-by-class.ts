@@ -16,7 +16,11 @@ import {z} from 'zod';
 import {nodeRef, pageInfo, structuredResult} from '../structured.js';
 import {offsetParam, pageFooter, type Page} from '../pagination.js';
 import {getSnapshot} from '../heap-state.js';
-import {resolveClassName, resolvedNote} from '../class-name-resolve.js';
+import {
+  resolveClassName,
+  resolvedNote,
+  VALUE_NAME_TYPES,
+} from '../class-name-resolve.js';
 import {
   filterLargestObjects,
   serializeNodeSummary,
@@ -93,7 +97,12 @@ export function registerFindNodesByClass(server: McpServer): void {
         const snapshot = getSnapshot();
         let class_name = requestedClassName;
         let resolvedLine: string | null = null;
-        if (class_name != null) {
+        // A string's name is its content: one asked for by value is not a
+        // class name to resolve.
+        if (
+          class_name != null &&
+          (node_type == null || !VALUE_NAME_TYPES.has(node_type))
+        ) {
           const r = resolveClassName(snapshot, class_name);
           if (r.resolved) {
             resolvedLine = resolvedNote(class_name, r.name);
