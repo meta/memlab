@@ -289,7 +289,7 @@ export function registerCohortOwners(server: McpServer): void {
         const lines: string[] = [
           `## Cohort owners — ${where.split('/').pop()}`,
           '',
-          `_Per class: ${selectionPhrase(select, n)}, each mapped to its owner and tallied by the owner's shortest-path label${order === 'bytes' ? ', rows ranked by instance bytes' : ''}. "Held via" is the \`Class.edge\` most of the row's instances hang off (the nearest named hop on their shortest path). "Instance retained" sums the instances' own retained sizes (one inside another counts in both); "Share" is that over the tallied instances. "Owner retained" sums the distinct owners' retained sizes. ⚙ harness = the measurement harness's own wrappers or state; dev-only = a devtools module, or every owner under the label held only by dev roots._`,
+          `_Per class: ${selectionPhrase(select, n)}, each mapped to its owner and tallied by the owner's shortest-path label${order === 'bytes' ? ', rows ranked by instance bytes' : ''}. "Held via" is the \`Class.edge\` most of the row's instances${order === 'bytes' ? ' by bytes' : ''} hang off (the nearest named hop on their shortest path). "Instance retained" sums the instances' own retained sizes (one inside another counts in both); "Share" is that over the tallied instances. "Owner retained" sums the distinct owners' retained sizes. ⚙ harness = the measurement harness's own wrappers or state; dev-only = a devtools module, or every owner under the label held only by dev roots._`,
         ];
         for (const r of results) {
           const g = wanted.get(r.name);

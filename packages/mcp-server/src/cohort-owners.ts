@@ -121,7 +121,8 @@ export function cohortOwners(
       bytes: number;
       owners: Map<number, IHeapNode>;
       example: IHeapNode;
-      via: Map<string, number>;
+      /** Per holding edge: instances and their retained bytes. */
+      via: Map<string, {count: number; bytes: number}>;
     }
   >();
   let sampled = 0;
@@ -156,13 +157,18 @@ export function cohortOwners(
         bytes: node.retainedSize,
         owners: new Map([[holder.id, holder]]),
         example: holder,
-        via: new Map([[via, 1]]),
+        via: new Map([[via, {count: 1, bytes: node.retainedSize}]]),
       });
     } else {
       e.count++;
       e.bytes += node.retainedSize;
       e.owners.set(holder.id, holder);
-      e.via.set(via, (e.via.get(via) ?? 0) + 1);
+      const v = e.via.get(via);
+      if (v == null) e.via.set(via, {count: 1, bytes: node.retainedSize});
+      else {
+        v.count++;
+        v.bytes += node.retainedSize;
+      }
     }
   }
   const rows: CohortOwnerRow[] = [...byLabel].map(([label, e]) => {
@@ -177,12 +183,14 @@ export function cohortOwners(
     // One dev-held owner among production-reachable ones does not make the
     // label a dev artifact: the others are still the app's.
     const devOnly = devOwners > 0 && devOwners === e.owners.size;
+    // The edge named is the one holding the most of what the rows rank by.
     let topVia = '';
-    let topViaCount = -1;
-    for (const [via, c] of e.via) {
-      if (c > topViaCount) {
+    let topViaScore = -1;
+    for (const [via, v] of e.via) {
+      const score = opts.order === 'bytes' ? v.bytes : v.count;
+      if (score > topViaScore) {
         topVia = via;
-        topViaCount = c;
+        topViaScore = score;
       }
     }
     return {

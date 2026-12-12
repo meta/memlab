@@ -135,6 +135,38 @@ test('largest + bytes ranks the few big buffers first; count ranks the many', as
   });
 });
 
+class TwoEdgeHolderFixture {
+  constructor() {
+    this.pool = Array.from({length: 300}, (_, i) => new ArrayBuffer(SMALL + i));
+    this.cache = Array.from(
+      {length: 12},
+      (_, i) => new Uint8Array(new ArrayBuffer(BIG + 64 + i)),
+    );
+  }
+}
+
+test('order: bytes names the edge that holds the most bytes in Held via', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cohort-via-'));
+  globalThis.__fixtureTwoEdgeHolder = new TwoEdgeHolderFixture();
+  const two = v8.writeHeapSnapshot(path.join(dir, 'two.heapsnapshot'));
+  delete globalThis.__fixtureTwoEdgeHolder;
+  try {
+    await withSnapshotAt(two, snap => {
+      const held = stores(snap).filter(
+        n => nearestOwner(n)?.node.name === 'TwoEdgeHolderFixture',
+      );
+      assert.equal(held.length, 312);
+      const byBytes = cohortOwners(snap, held, {top: 1, order: 'bytes'});
+      assert.equal(byBytes.rows[0].heldVia, 'TwoEdgeHolderFixture.cache');
+      assert.equal(byBytes.rows[0].moreHolders, 1);
+      const byCount = cohortOwners(snap, held, {top: 1});
+      assert.equal(byCount.rows[0].heldVia, 'TwoEdgeHolderFixture.pool');
+    });
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
 test('spreadSample keeps every node up to n, else spreads n over the ids', () => {
   const nodes = Array.from({length: 10}, (_, i) => ({id: 10 - i}));
   assert.equal(spreadSample(nodes, 20).length, 10);
