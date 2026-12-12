@@ -161,28 +161,40 @@ export const leadTerms = (l: RecordedLead) =>
   terms([l.label, l.path ?? '', l.name ?? '', l.edge ?? ''].join(' '));
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const hasWord = (text: string, t: string) =>
+  new RegExp(`(^|[^A-Za-z0-9_$])${esc(t)}($|[^a-z0-9_$])`, 'i').test(text);
 const hasTerm = (text: string, t: string) =>
-  new RegExp(`(^|[^A-Za-z0-9_$])${esc(t)}($|[^a-z0-9_$])`, 'i').test(text) ||
+  hasWord(text, t) ||
   (t.length >= 8 && text.toLowerCase().includes(t.toLowerCase()));
 
 /**
  * The first unverified item, else finding, else not_problem naming the lead
  * by @id or name. An `ignored: unverified` line wins: another item that only
- * mentions the lead must not close it. Only findings and not_problems
- * account for a lead.
+ * mentions the lead must not close it. Items naming the lead exactly (by @id
+ * or a whole-word term) are tried before items that only contain a term as a
+ * substring, so an unverified line about a longer name cannot reopen a lead
+ * an exact finding covers. Only findings and not_problems account for a lead.
  */
 export function itemFor(l: RecordedLead, items: DraftItem[]): DraftItem | null {
   const {strong, weak} = leadTerms(l);
-  const named = (it: DraftItem) =>
-    l.ids.some(id => id > 99 && new RegExp(`\\b${id}\\b`).test(it.text)) ||
-    strong.some(t => hasTerm(it.text, t)) ||
-    weak.filter(t => hasTerm(it.text, t)).length >= 2;
-  return (
-    items.find(it => it.kind === 'unverified' && named(it)) ??
-    items.find(it => it.kind === 'finding' && named(it)) ??
-    items.find(it => it.kind === 'not_problem' && named(it)) ??
-    null
-  );
+  const byId = (it: DraftItem) =>
+    l.ids.some(id => id > 99 && new RegExp(`\\b${id}\\b`).test(it.text));
+  const named = (it: DraftItem, has: typeof hasTerm) =>
+    byId(it) ||
+    strong.some(t => has(it.text, t)) ||
+    weak.filter(t => has(it.text, t)).length >= 2;
+  const KINDS: Array<DraftItem['kind']> = [
+    'unverified',
+    'finding',
+    'not_problem',
+  ];
+  for (const has of [hasWord, hasTerm]) {
+    for (const kind of KINDS) {
+      const it = items.find(i => i.kind === kind && named(i, has));
+      if (it != null) return it;
+    }
+  }
+  return null;
 }
 
 const SOFT_REASON =

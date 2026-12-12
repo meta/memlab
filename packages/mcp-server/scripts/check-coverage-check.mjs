@@ -476,3 +476,14 @@ test('an `ignored: unverified` lead stays open when another item mentions it', (
   assert.match(md, /1 unverified/, md);
   assert.doesNotMatch(md, /Covered by findings/, md);
 });
+
+test('an unverified line about a longer name does not reopen a lead an exact finding covers', () => {
+  const items = parseDraft(
+    '# Findings\n## F2 CacheFixture retained by Router @700001\nGrows by 1 entry per open.\n\n## Ignored\n' +
+      '- PendingCacheFixture @612345 — ignored: unverified (no retainer path or no bytes)\n',
+  );
+  const cache = lead({label: 'CacheFixture', ids: [700001]});
+  assert.equal(itemFor(cache, items)?.kind, 'finding');
+  const pending = lead({label: 'PendingCacheFixture', ids: [612345]});
+  assert.equal(itemFor(pending, items)?.kind, 'unverified');
+});
