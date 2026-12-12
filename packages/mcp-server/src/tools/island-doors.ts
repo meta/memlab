@@ -332,13 +332,19 @@ function populationOwners(
  *    exclusion hides exactly the case where a live key holds a value that points
  *    back into the island.
  */
-function findDoors(
+export function findDoors(
   snapshot: IHeapSnapshot,
   island: NodeIndexSet,
   devRoots: DevRoots,
   islandIdOf: (node: IHeapNode) => number = () => 0,
   islandCount = 1,
-): {doors: Map<string, Door>; excluded: Excluded; liveNodes: number} {
+): {
+  doors: Map<string, Door>;
+  excluded: Excluded;
+  liveNodes: number;
+  /** Set when the budget stopped the walks through the other islands. */
+  throughIslands: {done: number; of: number} | null;
+} {
   const reached = new NodeIndexSet(snapshot.nodes.length);
   const isReachedId = (id: number): boolean => {
     const node = snapshot.getNodeById(id);
@@ -351,7 +357,7 @@ function findDoors(
   const devEdgeTargets: IHeapNode[] = [];
   const devModules = devModuleNodes(snapshot);
   // Ephemeron edges whose key was not yet known reachable when we met them.
-  let deferred: Array<{from: IHeapNode; edge: IHeapEdge; keyId: number}> = [];
+  let deferred: Deferred[] = [];
   // With several islands: the members the walk above crossed into, where the
   // per-island walks below start.
   const entered = new NodeIndexSet(islandCount > 1 ? snapshot.nodes.length : 0);
@@ -469,71 +475,6 @@ function findDoors(
     drain();
     if (!progressed || deferred.length === 0) break;
   }
-  for (const item of deferred) {
-    const to = item.edge.toNode;
-    if (to != null && island.has(to)) excluded.deadKeyEphemeron++;
-  }
-
-  // The walk above refuses every island at once, so it misses a door into
-  // island B whose holder is reachable only THROUGH island A (A's div ->
-  // listener closure -> B's span). For each island, continue from the members
-  // of the other islands that walk crossed into, entering them and refusing
-  // only this island. Nodes the shared walk reached are not walked again, so
-  // each island costs only the part of the heap that hangs off the others.
-  if (islandCount > 1) {
-    // Which island's walk last entered each node, as k + 1 (at most 50).
-    const mark = new Uint8Array(snapshot.nodes.length);
-    for (let k = 0; k < islandCount; k++) {
-      const stamp = k + 1;
-      const isLive = (n: IHeapNode) =>
-        reached.has(n) || mark[n.nodeIndex] === stamp;
-      const isMine = (n: IHeapNode) => island.has(n) && islandIdOf(n) === k;
-      const local: IHeapNode[] = [];
-      let waiting: Array<{from: IHeapNode; edge: IHeapEdge; keyId: number}> =
-        [];
-      const enter = (n: IHeapNode) => {
-        mark[n.nodeIndex] = stamp;
-        if (!isDevCutSink(devRoots, n.id)) local.push(n);
-      };
-      const step = (from: IHeapNode, edge: IHeapEdge): void => {
-        const to = edge.toNode;
-        if (to == null || edge.type === 'weak') return;
-        if (devStepReason(edge, from, devModules) != null) return;
-        const eph = parseEphemeronEdge(String(edge.name_or_index));
-        if (eph != null) {
-          const key = snapshot.getNodeById(eph.keyId);
-          if (key == null || !isLive(key)) {
-            waiting.push({from, edge, keyId: eph.keyId});
-            return;
-          }
-        }
-        if (isMine(to)) recordDoor(from, edge, to);
-        else if (!isLive(to)) enter(to);
-      };
-      for (const n of enteredList) {
-        if (!isMine(n) && mark[n.nodeIndex] !== stamp) enter(n);
-      }
-      if (local.length === 0) continue;
-      let replay = deferred.slice();
-      for (;;) {
-        while (local.length > 0) {
-          const node = local.pop() as IHeapNode;
-          tickAnalysis();
-          node.forEachReference((edge: IHeapEdge) => step(node, edge));
-        }
-        const before = waiting.length + replay.length;
-        const items = replay.concat(waiting);
-        waiting = [];
-        replay = [];
-        for (const item of items) {
-          tickAnalysis();
-          step(item.from, item.edge);
-        }
-        if (local.length === 0 && waiting.length >= before) break;
-      }
-    }
-  }
-
   // Crossings into the island from anything reachable only through a dev root
   // or dev edge. Counting only the dev root's DIRECT pointers reported 0 for a
   // Fast Refresh path (`$RefreshSig$ -> allSignaturesByType -> getCustomHooks
@@ -563,7 +504,113 @@ function findDoors(
     });
   }
 
-  return {doors, excluded, liveNodes: reached.size};
+  // The walks above refuse every island at once, so they miss a door into
+  // island B whose holder is reachable only THROUGH island A (A's div ->
+  // listener closure -> B's span). For each island, continue from the members
+  // of the other islands the shared walk crossed into, entering them and
+  // refusing only this island. Nodes the shared walk reached are not walked
+  // again, and a deferred WeakMap edge is replayed only when its key is
+  // entered. This runs last and keeps everything found so far when the
+  // budget runs out: it only adds doors.
+  let throughIslands: {done: number; of: number} | null = null;
+  const doorFromDeferred = new Set<Deferred>();
+  if (islandCount > 1) {
+    const sharedByKey = new Map<number, Deferred[]>();
+    for (const item of deferred) {
+      const list = sharedByKey.get(item.keyId) ?? [];
+      list.push(item);
+      sharedByKey.set(item.keyId, list);
+    }
+    // Which island's walk last entered each node, as k + 1 (at most 50).
+    const mark = new Uint8Array(snapshot.nodes.length);
+    let k = 0;
+    try {
+      for (; k < islandCount; k++) {
+        const stamp = k + 1;
+        const isLive = (n: IHeapNode) =>
+          reached.has(n) || mark[n.nodeIndex] === stamp;
+        const isMine = (n: IHeapNode) => island.has(n) && islandIdOf(n) === k;
+        const local: IHeapNode[] = [];
+        const ready: Deferred[] = [];
+        const waitingByKey = new Map<number, Deferred[]>();
+        const enter = (n: IHeapNode) => {
+          mark[n.nodeIndex] = stamp;
+          ready.push(...(sharedByKey.get(n.id) ?? []));
+          const waiting = waitingByKey.get(n.id);
+          if (waiting != null) {
+            ready.push(...waiting);
+            waitingByKey.delete(n.id);
+          }
+          if (!isDevCutSink(devRoots, n.id)) local.push(n);
+        };
+        /** Returns true when the edge is a door into island k. */
+        const step = (from: IHeapNode, edge: IHeapEdge): boolean => {
+          const to = edge.toNode;
+          if (to == null) return false;
+          if (edge.type === 'weak') {
+            if (isMine(to)) excluded.weak++;
+            return false;
+          }
+          if (devStepReason(edge, from, devModules) != null) {
+            if (isMine(to)) excluded.devOnly++;
+            return false;
+          }
+          const eph = parseEphemeronEdge(String(edge.name_or_index));
+          if (eph != null) {
+            const key = snapshot.getNodeById(eph.keyId);
+            if (key == null || !isLive(key)) {
+              const list = waitingByKey.get(eph.keyId) ?? [];
+              list.push({from, edge, keyId: eph.keyId});
+              waitingByKey.set(eph.keyId, list);
+              return false;
+            }
+          }
+          if (isMine(to)) {
+            recordDoor(from, edge, to);
+            return true;
+          }
+          if (!isLive(to)) enter(to);
+          return false;
+        };
+        for (const n of enteredList) {
+          if (!isMine(n) && mark[n.nodeIndex] !== stamp) enter(n);
+        }
+        while (local.length > 0 || ready.length > 0) {
+          const item = ready.pop();
+          if (item != null) {
+            tickAnalysis();
+            if (step(item.from, item.edge)) doorFromDeferred.add(item);
+            continue;
+          }
+          const node = local.pop() as IHeapNode;
+          tickAnalysis();
+          node.forEachReference((edge: IHeapEdge) => {
+            step(node, edge);
+          });
+        }
+      }
+    } catch (err) {
+      if (!(err instanceof ScanTimeoutError)) throw err;
+      throughIslands = {done: k, of: islandCount};
+    }
+  }
+  // A WeakMap edge whose key no walk reached, unless a walk through another
+  // island reached its key and recorded it as a door.
+  for (const item of deferred) {
+    const to = item.edge.toNode;
+    if (to != null && island.has(to) && !doorFromDeferred.has(item)) {
+      excluded.deadKeyEphemeron++;
+    }
+  }
+
+  return {doors, excluded, liveNodes: reached.size, throughIslands};
+}
+
+/** A WeakMap key->value edge met before its key was known reachable. */
+interface Deferred {
+  from: IHeapNode;
+  edge: IHeapEdge;
+  keyId: number;
 }
 
 /** One detached island found by `top_islands`, sized without a census. */
@@ -633,39 +680,6 @@ function topIslandsReport(
   let grouped = 0;
   let capped = false;
   let groupStopped = false;
-  // Whether a node or any of its dominators is a member of island `memoFor`,
-  // memoized along each dominator chain walked: a member counts toward the
-  // island's retained size only when no member dominates it, even through
-  // live nodes that are not members.
-  const memoFor = new Int32Array(total).fill(-1);
-  const memoVal = new Uint8Array(total);
-  const chain: number[] = [];
-  const hasMemberAbove = (node: IHeapNode, id: number): boolean => {
-    chain.length = 0;
-    let cur: IHeapNode | null = node.dominatorNode ?? null;
-    let prev = node.nodeIndex;
-    let found = false;
-    while (cur != null && cur.nodeIndex !== prev) {
-      tickAnalysis();
-      const i = cur.nodeIndex;
-      if (memoFor[i] === id) {
-        found = memoVal[i] === 1;
-        break;
-      }
-      chain.push(i);
-      if (islandOf[i] === id) {
-        found = true;
-        break;
-      }
-      prev = i;
-      cur = cur.dominatorNode ?? null;
-    }
-    for (const i of chain) {
-      memoFor[i] = id;
-      memoVal[i] = found ? 1 : 0;
-    }
-    return found;
-  };
   try {
     for (const start of detached) {
       if (islandOf[start] >= 0) continue;
@@ -693,7 +707,6 @@ function topIslandsReport(
       }
       grouped += members.length;
       let self = 0;
-      let retained = 0;
       let seedIndex = start;
       let seedRetained = -1;
       const names = new Map<string, number>();
@@ -701,7 +714,6 @@ function topIslandsReport(
         const n = snapshot.nodes.get(i);
         if (n == null) continue;
         self += n.self_size;
-        if (!hasMemberAbove(n, id)) retained += n.retainedSize;
         if (n.retainedSize > seedRetained) {
           seedRetained = n.retainedSize;
           seedIndex = i;
@@ -713,7 +725,7 @@ function topIslandsReport(
         seedIndex,
         nodes: members.length,
         self,
-        retained,
+        retained: 0,
         names: [...names].sort((a, b) => b[1] - a[1]).slice(0, 3),
       });
     }
@@ -721,6 +733,64 @@ function topIslandsReport(
     if (!(err instanceof ScanTimeoutError)) throw err;
     groupStopped = true;
   }
+
+  // 3. Size each island once every island is known: a member counts only
+  // when no member of its own island is among its dominators, even through
+  // live nodes that are not members. The nearest grouped member at or above
+  // each chain node is cached for every island at once, so a chain is walked
+  // once, and a lookup jumps from member to member.
+  budget.arm(0.3, reserveMs);
+  const nearestCache = new Map<number, number>();
+  const domOf = (n: IHeapNode): IHeapNode | null => {
+    const d = n.dominatorNode ?? null;
+    return d == null || d.nodeIndex === n.nodeIndex ? null : d;
+  };
+  const nearestMember = (start: IHeapNode | null): number => {
+    const path: number[] = [];
+    let found = -1;
+    for (let cur = start; cur != null; cur = domOf(cur)) {
+      tickAnalysis();
+      const i = cur.nodeIndex;
+      if (islandOf[i] >= 0) {
+        found = i;
+        break;
+      }
+      const cached = nearestCache.get(i);
+      if (cached !== undefined) {
+        found = cached;
+        break;
+      }
+      path.push(i);
+    }
+    for (const i of path) nearestCache.set(i, found);
+    return found;
+  };
+  const hasMemberAbove = (node: IHeapNode, id: number): boolean => {
+    for (let m = nearestMember(domOf(node)); m >= 0;) {
+      if (islandOf[m] === id) return true;
+      const member = snapshot.nodes.get(m);
+      m = member == null ? -1 : nearestMember(domOf(member));
+    }
+    return false;
+  };
+  let sized = 0;
+  let sizeStopped = false;
+  try {
+    for (; sized < islands.length; sized++) {
+      let retained = 0;
+      for (const i of membersOf[sized]) {
+        const n = snapshot.nodes.get(i);
+        if (n != null && !hasMemberAbove(n, sized)) retained += n.retainedSize;
+      }
+      islands[sized].retained = retained;
+    }
+  } catch (err) {
+    if (!(err instanceof ScanTimeoutError)) throw err;
+    sizeStopped = true;
+  }
+  const unsized = islands.length - sized;
+  islands.length = sized;
+  membersOf.length = sized;
 
   // The island ids of the top N, by retained then self size.
   const ranked = islands
@@ -734,7 +804,7 @@ function topIslandsReport(
     .slice(0, opts.top);
   const rankOf = new Map(ranked.map((r, k) => [r.id, k]));
 
-  // 3. One walk for the doors into all of them. An island the budget cut
+  // 4. One walk for the doors into all of them. An island the budget cut
   // off mid-walk in step 2 was never added, so every ranked one is whole.
   budget.arm(1, reserveMs);
   const inTop = new NodeIndexSet(total);
@@ -753,6 +823,10 @@ function topIslandsReport(
         ranked.length,
       );
       doors = [...found.doors.values()];
+      if (found.throughIslands != null) {
+        const {done, of} = found.throughIslands;
+        doorsWhy = `the walks through the other islands ran out of the budget after ${formatNumber(done)} of ${formatNumber(of)} island(s), so a door held only through another island may be missing from the rest`;
+      }
     } catch (err) {
       if (!(err instanceof ScanTimeoutError)) throw err;
       doorsWhy =
@@ -782,6 +856,11 @@ function topIslandsReport(
   if (groupStopped) {
     bounds.push(
       `splitting the detached nodes into islands ran out of its share of the budget after ${formatNumber(grouped)} of ${formatNumber(detached.length)}; the rest are not ranked`,
+    );
+  }
+  if (sizeStopped) {
+    bounds.push(
+      `sizing the islands by retained size ran out of its share of the budget after ${formatNumber(sized)} of ${formatNumber(sized + unsized)}; the rest are not ranked`,
     );
   }
   if (doorsWhy != null) bounds.push(doorsWhy);

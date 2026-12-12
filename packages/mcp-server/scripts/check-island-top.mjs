@@ -36,7 +36,9 @@ if (!fs.existsSync(path.join(dist, 'tools', 'island-doors.js'))) {
   process.exit(1);
 }
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
-const {registerIslandDoors} = await load('tools/island-doors.js');
+const {registerIslandDoors, findDoors} = await load('tools/island-doors.js');
+const {NodeIndexSet} = await load('node-index-set.js');
+const {collectDevRoots} = await load('tools/dev-artifacts.js');
 const {withSnapshotAt} = await load('snapshot-borrow.js');
 const {beginAnalysisBudget, endAnalysisBudget} =
   await load('analysis-budget.js');
@@ -208,4 +210,154 @@ test('a member dominated through a live node is not counted twice', async () => 
   // root div dominates all of it, so the island retains 54,072 B, once.
   const retained = rows[0].split('|')[5].trim();
   assert.equal(retained, '52.8 KB', rows[0]);
+});
+
+// Six islands of 500 nodes: every phase but the door step stays under one
+// budget sample, and the walks through the other islands (6 x 2,500 nodes)
+// do not.
+const many = writeDetachedSnapshot(path.join(dir, 'many.heapsnapshot'), {
+  islands: Array.from({length: 6}, (_, k) => ({
+    nodes: 500,
+    holder: `HolderFixture${k}`,
+  })),
+});
+
+test('walks through other islands that run out keep the doors found so far', async () => {
+  const {text, isError} = await onFastClock(() =>
+    call({top_islands: 6, timeout_ms: 8}, 8, many),
+  );
+  assert.equal(isError, false, text);
+  assert.match(text, /PARTIAL — a lower bound/, text);
+  assert.match(
+    text,
+    /the walks through the other islands ran out of the budget after \d of 6 island\(s\)/,
+    text,
+  );
+  const rows = tableRows(text);
+  assert.equal(rows.length, 6, text);
+  for (const row of rows) assert.match(row, /\| +1 \| @\d+ +\|$/, text);
+  assert.match(text, /`HolderFixture\d` @\d+ +\| `element`/);
+});
+
+/**
+ * A copy of `from` with its edges rewritten: `edit(edge, nodeNamed)` gets
+ * each edge as `{from, type, name, to}` (names, not indexes) and may change
+ * `type`, `name` or `to`.
+ */
+function rewriteEdges(from, to, edit) {
+  const j = JSON.parse(fs.readFileSync(from, 'utf8'));
+  const edgeTypes = j.snapshot.meta.edge_types[0];
+  const str = i => j.strings[i];
+  const strIndex = v => {
+    const i = j.strings.indexOf(v);
+    return i >= 0 ? i : j.strings.push(v) - 1;
+  };
+  const names = [];
+  const ids = [];
+  for (let n = 0; n < j.nodes.length; n += 7) {
+    names.push(str(j.nodes[n + 1]));
+    ids.push(j.nodes[n + 2]);
+  }
+  const nodeNamed = name => {
+    const i = names.indexOf(name);
+    assert.ok(i >= 0, name);
+    return {index: i, id: ids[i]};
+  };
+  let e = 0;
+  for (let n = 0; n < names.length; n++) {
+    for (let k = 0; k < j.nodes[n * 7 + 4]; k++, e += 3) {
+      const type = edgeTypes[j.edges[e]];
+      const numeric = type === 'element' || type === 'hidden';
+      const edge = {
+        from: names[n],
+        type,
+        name: numeric ? j.edges[e + 1] : str(j.edges[e + 1]),
+        to: j.edges[e + 2] / 7,
+      };
+      if (edit(edge, nodeNamed) === false) continue;
+      j.edges[e] = edgeTypes.indexOf(edge.type);
+      j.edges[e + 1] =
+        edge.type === 'element' || edge.type === 'hidden'
+          ? edge.name
+          : strIndex(String(edge.name));
+      j.edges[e + 2] = edge.to * 7;
+    }
+  }
+  fs.writeFileSync(to, JSON.stringify(j));
+  return to;
+}
+
+/** findDoors over every detached island of `at`, one id per component. */
+function doorsOfAllIslands(at) {
+  return withSnapshotAt(at, snapshot => {
+    const set = new NodeIndexSet(snapshot.nodes.length);
+    const islandOf = new Map();
+    const detached = n =>
+      n != null && (n.is_detached || n.name.startsWith('Detached '));
+    let count = 0;
+    snapshot.nodes.forEach(node => {
+      if (!detached(node) || islandOf.has(node.nodeIndex)) return;
+      const id = count++;
+      islandOf.set(node.nodeIndex, id);
+      const stack = [node];
+      while (stack.length > 0) {
+        const x = stack.pop();
+        set.add(x);
+        const see = o => {
+          if (!detached(o) || islandOf.has(o.nodeIndex)) return;
+          islandOf.set(o.nodeIndex, id);
+          stack.push(o);
+        };
+        x.forEachReference(edge => see(edge.toNode));
+        for (const edge of x.referrers) see(edge.fromNode);
+      }
+    });
+    assert.equal(count, 2);
+    return findDoors(
+      snapshot,
+      set,
+      collectDevRoots(snapshot),
+      n => islandOf.get(n.nodeIndex) ?? -1,
+      count,
+    );
+  });
+}
+
+test('a weak edge reached only through another island is counted as refused', async () => {
+  const weak = rewriteEdges(
+    linked,
+    path.join(dir, 'weak.heapsnapshot'),
+    edge => {
+      if (edge.from !== 'ListenerFixture') return false;
+      edge.type = 'weak';
+    },
+  );
+  const found = await doorsOfAllIslands(weak);
+  const doors = [...found.doors.values()];
+  assert.ok(!doors.some(d => d.holderName === 'ListenerFixture'));
+  assert.equal(found.excluded.weak, 1);
+});
+
+test('a WeakMap edge whose key is held through another island is a door, not a dead key', async () => {
+  // The window's `global` slot becomes a WeakMap entry into the unheld
+  // island, keyed by the expando object that only the other island reaches.
+  const file = rewriteEdges(
+    linked,
+    path.join(dir, 'deadkey.heapsnapshot'),
+    (edge, nodeNamed) => {
+      if (edge.name !== 'global') return false;
+      const key = nodeNamed('ExpandoFixture');
+      const target = nodeNamed('HTMLDivElement');
+      edge.type = 'internal';
+      edge.name = `part of key (ExpandoFixture @${key.id}) -> value (HTMLDivElement @${target.id}) pair in WeakMap (table @1)`;
+      edge.to = target.index;
+    },
+  );
+  const found = await doorsOfAllIslands(file);
+  const doors = [...found.doors.values()];
+  assert.ok(
+    doors.some(d => /part of key \(ExpandoFixture/.test(d.edgeName)),
+    JSON.stringify(doors.map(d => d.edgeName)),
+  );
+  assert.equal(found.excluded.deadKeyEphemeron, 0);
 });
