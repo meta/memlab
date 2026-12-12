@@ -180,6 +180,14 @@ export function isAppMeaningful(node: IHeapNode): boolean {
   );
 }
 
+/**
+ * Whether the app can cut a reference held by this node: an app-meaningful
+ * node or a plain `Array`, but no root, `system / …` node or V8 storage.
+ */
+function isCuttableHolder(node: IHeapNode): boolean {
+  return isAppMeaningful(node) || (node.name === 'Array' && node.id > 3);
+}
+
 /** The type of the `from → to` edge named `name`, when the path lost it. */
 function edgeTypeOf(
   from: IHeapNode,
@@ -200,13 +208,20 @@ function edgeTypeOf(
  * The app-meaningful nodes of a root-first path, each with the edges into
  * it from the previous kept node joined (`.items[3]`); V8 storage edges
  * (`elements`, `table`, `context`, …) are dropped from the label. The target
- * is always kept, and so is its direct holder when nothing else is.
+ * is always kept, and so is its direct holder when nothing else is and the
+ * app could cut it; a root, `system / …` or V8-storage holder is not kept.
  */
 export function compactRetainerHops(steps: readonly PathStep[]): CompactHop[] {
   const last = steps.length - 1;
   if (last < 0) return [];
   const keep = steps.map((st, i) => i === last || isAppMeaningful(st.node));
-  if (last > 0 && keep.filter(Boolean).length === 1) keep[last - 1] = true;
+  if (
+    last > 0 &&
+    keep.filter(Boolean).length === 1 &&
+    isCuttableHolder(steps[last - 1].node)
+  ) {
+    keep[last - 1] = true;
+  }
   const out: CompactHop[] = [];
   let via = '';
   let viaClosure = false;
@@ -450,7 +465,7 @@ export function registerRetainerTrace(server: McpServer): void {
         .optional()
         .default(false)
         .describe(
-          'Shortest mode: print only the app-meaningful nodes on one line (root → … → holder → object; `system /` internals, `(…)` and synthetic nodes, V8 storage and plain `Array` hops skipped, their edges joined as `.items[3]`), then one "Fix: cut …" sentence naming the holder and the edge to cut. Default false (the full trace).',
+          'Shortest mode: print only the app-meaningful nodes on one line (root → … → holder → object; `system /` internals, `(…)` and synthetic nodes, V8 storage and plain `Array` hops skipped, their edges joined as `.items[3]`), then one "Fix: cut …" sentence naming the holder and the edge to cut, or "No holder on this path" when only roots and V8 internals hold it. Default false (the full trace).',
         ),
     },
     async ({

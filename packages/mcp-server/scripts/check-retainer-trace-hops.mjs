@@ -35,7 +35,8 @@ if (!fs.existsSync(path.join(dist, 'tools/retainer-trace.js'))) {
   process.exit(1);
 }
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
-const {registerRetainerTrace} = await load('tools/retainer-trace.js');
+const {registerRetainerTrace, compactRetainerHops, retainerFixSentence} =
+  await load('tools/retainer-trace.js');
 const {registerLoadSnapshot} = await load('tools/load-snapshot.js');
 const {getSnapshot} = await load('heap-state.js');
 
@@ -212,4 +213,50 @@ test('the default trace has no compact line or fix sentence', async () => {
   assert.doesNotMatch(text, /^root → /m);
   assert.doesNotMatch(text, /Fix: cut/);
   assert.doesNotMatch(text, /compact \(/);
+});
+
+test('compact: a root or V8 internal is never forced in as the holder to cut', () => {
+  const fake = (id, name, type) => ({
+    id,
+    name,
+    type,
+    self_size: 40,
+    retainedSize: 40,
+    forEachReference: () => {},
+  });
+  const target = fake(901, 'TargetFixture', 'object');
+  const holders = [
+    fake(9, '(Global handles)', 'synthetic'),
+    fake(11, 'system / Context', 'object'),
+    fake(13, '', 'array'),
+  ];
+  for (const holder of holders) {
+    const hops = compactRetainerHops([
+      {node: fake(1, '', 'synthetic'), edgeName: 4, edgeType: 'element'},
+      {node: holder, edgeName: 12, edgeType: 'element'},
+      {node: target},
+    ]);
+    assert.deepEqual(
+      hops.map(h => h.node.id),
+      [901],
+      holder.name || holder.type,
+    );
+    const fix = retainerFixSentence(hops);
+    assert.match(
+      fix,
+      /No holder on this path\.\*\* @901 .* hangs directly off a root/,
+    );
+    assert.doesNotMatch(fix, /Fix: cut/);
+  }
+  // A plain `Array` is an object the app can clear, so it is still kept.
+  const hops = compactRetainerHops([
+    {node: fake(1, '', 'synthetic'), edgeName: 4, edgeType: 'element'},
+    {node: fake(15, 'Array', 'object'), edgeName: 3, edgeType: 'element'},
+    {node: target},
+  ]);
+  assert.deepEqual(
+    hops.map(h => h.node.id),
+    [15, 901],
+  );
+  assert.match(retainerFixSentence(hops), /Fix: cut `Array\[3\]` \(@15\)/);
 });
