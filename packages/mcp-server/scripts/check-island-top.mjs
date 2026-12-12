@@ -178,6 +178,52 @@ test('a budget that runs out yields the islands found so far, labelled PARTIAL',
   assert.doesNotMatch(text, /×199/, 'not the one after it');
 });
 
+/**
+ * Run `fn` on a clock that ticks 1 ms per read for the first `n` reads and
+ * then 1,000 s per read, so every budget checked after read `n` has run out.
+ */
+async function onClockBreakingAt(n, fn) {
+  const realNow = Date.now;
+  let reads = 0;
+  Date.now = () => 1e12 + (++reads <= n ? reads : n + (reads - n) * 1e6);
+  try {
+    return await fn();
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+test('a grouping that runs out inside the first island says detached nodes were found', async () => {
+  const one = writeDetachedSnapshot(path.join(dir, 'one-big.heapsnapshot'), {
+    islands: [{nodes: 20000, holder: 'BigPanelFixture'}],
+  });
+  let scanDone = 0;
+  for (let n = 1; n <= 12; n++) {
+    const {text, isError} = await onClockBreakingAt(n, () =>
+      call({top_islands: 3, timeout_ms: 60000}, 60000, one),
+    );
+    assert.equal(isError, false, text);
+    if (!/splitting the detached nodes into islands ran out/.test(text)) {
+      continue;
+    }
+    assert.doesNotMatch(
+      text,
+      /No detached (DOM nodes found|node in the part)/,
+      text,
+    );
+    assert.match(
+      text,
+      /[\d,]+ detached node\(s\) found, but none was split into a whole island within the budget/,
+      text,
+    );
+    if (!/the scan for detached nodes ran out/.test(text)) scanDone++;
+  }
+  assert.ok(
+    scanDone > 0,
+    'no clock break let the scan finish and cut the grouping',
+  );
+});
+
 test('top_islands does not take a seed', async () => {
   const {text, isError} = await call({top_islands: 2, seed_node_ids: [5]});
   assert.equal(isError, true);

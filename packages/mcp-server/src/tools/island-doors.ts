@@ -872,9 +872,11 @@ function topIslandsReport(
   );
   if (ranked.length === 0) {
     lines.push(
-      scanStopped
-        ? 'No detached node in the part of the heap scanned.'
-        : 'No detached DOM nodes found.',
+      detached.length > 0
+        ? `${formatNumber(detached.length)} detached node(s) found, but none was split into a whole island within the budget: pass a larger \`timeout_ms\`, or seed one with \`memlab_island_doors({seed_node_ids: [${nodeAt(detached[0])?.id ?? '?'}]})\`.`
+        : scanStopped
+          ? 'No detached node in the part of the heap scanned.'
+          : 'No detached DOM nodes found.',
     );
     return lines.join('\n');
   }
