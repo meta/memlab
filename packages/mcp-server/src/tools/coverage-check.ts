@@ -166,8 +166,10 @@ const hasTerm = (text: string, t: string) =>
   (t.length >= 8 && text.toLowerCase().includes(t.toLowerCase()));
 
 /**
- * The first finding, else not_problem, else unverified item naming the lead
- * by @id or name. Only the first two account for it.
+ * The first unverified item, else finding, else not_problem naming the lead
+ * by @id or name. An `ignored: unverified` line wins: another item that only
+ * mentions the lead must not close it. Only findings and not_problems
+ * account for a lead.
  */
 export function itemFor(l: RecordedLead, items: DraftItem[]): DraftItem | null {
   const {strong, weak} = leadTerms(l);
@@ -176,9 +178,9 @@ export function itemFor(l: RecordedLead, items: DraftItem[]): DraftItem | null {
     strong.some(t => hasTerm(it.text, t)) ||
     weak.filter(t => hasTerm(it.text, t)).length >= 2;
   return (
+    items.find(it => it.kind === 'unverified' && named(it)) ??
     items.find(it => it.kind === 'finding' && named(it)) ??
     items.find(it => it.kind === 'not_problem' && named(it)) ??
-    items.find(it => it.kind === 'unverified' && named(it)) ??
     null
   );
 }
@@ -408,7 +410,7 @@ export function coverageReport(
 export function registerCoverageCheck(server: McpServer): void {
   server.tool(
     'memlab_coverage_check',
-    'Run before the final report: lists the leads memlab tools surfaced this session (sweep, including its shape clusters; residual, largest_objects, framework_buffers, growth anchors, duplicated_strings, collection_diff, the shapes diff_snapshots saw grow by count, duplicate_subscriptions) that the draft does not name, largest first, with why each surfaced and the call that checks it. Leads named only in not_problems are listed too, marked ⚠ when the reason is "bounded"/"expected"/"normal" but the lead says dead, duplicate, finished or growing. A lead named only on an `ignored: unverified …` line (a leak claim with no retainer path or no byte figure) stays OPEN and is listed as unverified, even under an Ignored heading; any other `ignored: <reason>` under an Ignored heading accounts for it. ' +
+    'Run before the final report: lists the leads memlab tools surfaced this session (sweep, including its shape clusters; residual, largest_objects, framework_buffers, growth anchors, duplicated_strings, collection_diff, the shapes diff_snapshots saw grow by count, duplicate_subscriptions) that the draft does not name, largest first, with why each surfaced and the call that checks it. Leads named only in not_problems are listed too, marked ⚠ when the reason is "bounded"/"expected"/"normal" but the lead says dead, duplicate, finished or growing. A lead named on an `ignored: unverified …` line (a leak claim with no retainer path or no byte figure) stays OPEN and is listed as unverified, even under an Ignored heading and even when a finding or not_problem also mentions it; any other `ignored: <reason>` under an Ignored heading accounts for it. ' +
       'Matching is by @id, holder and class names. Leads are not issues: drill each before adding it.',
     {
       report_path: z

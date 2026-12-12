@@ -189,7 +189,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_coverage_check',
-        'Before the final report: the leads tools surfaced this session that the draft never names, largest first, and not_problems whose "bounded"/"expected" reason the lead contradicts. A not_problem citing a leak-gate FAIL (`not_problem: FAIL <class>: <reason>`) closes its lead.',
+        'Before the final report: the leads tools surfaced this session that the draft never names, largest first, and not_problems whose "bounded"/"expected" reason the lead contradicts. A not_problem citing a leak-gate FAIL (`not_problem: FAIL <class>: <reason>`) closes its lead, and so does `ignored: <reason>` under an Ignored heading, except `ignored: unverified …` (a leak claim with no retainer path or no byte figure): that lead stays open and is listed as unverified, even when another item also mentions it.',
       ],
       [
         'memlab_app_config',

@@ -463,3 +463,16 @@ test('an `ignored: unverified` line keeps its lead open, under any heading', () 
   assert.match(md, /\| PendingCacheFixture +\| @612345 \|/, md);
   assert.doesNotMatch(md, /Covered only in not_problems \(2/, md);
 });
+
+test('an `ignored: unverified` lead stays open when another item mentions it', () => {
+  const items = parseDraft(
+    '# Findings\n## F1 Timer queue\nThe queue is drained by PendingCacheFixture readers.\n\n## Ignored\n' +
+      '- PendingCacheFixture @612345 — ignored: unverified (no retainer path or no bytes)\n' +
+      '- KeyIndexFixture — not_problem: FAIL bounded: keyed by PendingCacheFixture entries\n',
+  );
+  const pending = lead({label: 'PendingCacheFixture', ids: [612345]});
+  assert.equal(itemFor(pending, items)?.kind, 'unverified');
+  const md = coverageReport([pending], items, 64 * 1024, 20);
+  assert.match(md, /1 unverified/, md);
+  assert.doesNotMatch(md, /Covered by findings/, md);
+});
