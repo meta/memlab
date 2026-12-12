@@ -560,6 +560,21 @@ test('a marker that opens a numbered or bulleted unverified line takes the name 
   assert.equal(itemFor(timer, items)?.kind, 'unverified');
 });
 
+test('an `ignored: unverified` marker with bold, italics or backticks is still unverified', () => {
+  const pending = lead({label: 'PendingCacheFixture', ids: [612345]});
+  for (const marker of [
+    '**Ignored:** unverified',
+    '**ignored**: unverified',
+    '_ignored_: _unverified_',
+    '`ignored`: `unverified`',
+  ]) {
+    const items = parseDraft(
+      `# Findings\n## Ignored\n- PendingCacheFixture @612345 — ${marker} (no retainer path)\n`,
+    );
+    assert.equal(itemFor(pending, items)?.kind, 'unverified', marker);
+  }
+});
+
 test('an unverified line about a longer name does not reopen a lead an exact finding covers', () => {
   const items = parseDraft(
     '# Findings\n## F2 CacheFixture retained by Router @700001\nGrows by 1 entry per open.\n\n## Ignored\n' +

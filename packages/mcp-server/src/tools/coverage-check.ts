@@ -46,8 +46,10 @@ const INLINE_NP = /\bnot[_ -]problem\s*:/i;
 
 // `- FooCache — ignored: unverified (no retainer path or no bytes)`: a leak
 // claim without its proof. It sits under the Ignored heading but is an open
-// lead, not a ruled-out one, so it never accounts for the lead.
-const UNVERIFIED = /\bignored\s*:\s*unverified\b/i;
+// lead, not a ruled-out one, so it never accounts for the lead. Bold,
+// italics or backticks around either word (`**Ignored:** unverified`) count.
+const UNVERIFIED =
+  /(?<![A-Za-z0-9])ignored[\s*_`]*:[\s*_`]*unverified(?![A-Za-z0-9])/i;
 
 /**
  * What an unverified line is about: its text before the marker, past a list
@@ -62,7 +64,7 @@ function markerSubject(text: string): string {
     return head;
   }
   const after = text.slice(m.index + m[0].length);
-  return (/^[\s:,;—–-]*([^(\n]*)/.exec(after)?.[1] ?? '').trim();
+  return (/^[\s:,;—–*_`-]*([^(\n]*)/.exec(after)?.[1] ?? '').trim();
 }
 
 /** An unverified line's subject, else all of it. */
