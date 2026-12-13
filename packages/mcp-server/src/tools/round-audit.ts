@@ -93,6 +93,12 @@ interface RunManifest {
     verified?: number;
     absent?: number;
     absent_props?: string[];
+    /**
+     * The declared gates when the app gates server-side (`gk_allowlist`):
+     * the runner applies none of them in-page, so it writes no `verified`
+     * count, and only `gate_state.json` can say which ones were on.
+     */
+    server_side?: Array<{gate?: string}>;
   };
   /**
    * The app-memory snapshot the round took its gates from, when the app keeps
@@ -209,6 +215,91 @@ export interface ExternalGateState {
   /** Gate name -> why it could not be verified. Each one is a caveat. */
   not_verified?: Record<string, unknown>;
   note?: string;
+}
+
+/**
+ * The gating check for a round whose declared gates are set out of band:
+ * each one counts as verified only when `gate_state.json` records it (in-page
+ * or via the resolved config) and not as `false`. A round that applied
+ * nothing in-page used to read "0/N prop(s) verified in-page. The round ran
+ * with every declared prop applied and read back." at status ok.
+ */
+export function outOfBandGatingCheck(
+  summary: NonNullable<RunManifest['gating_summary']>,
+  external: ExternalGateState | null | undefined,
+): AuditCheck {
+  const declared = summary.declared ?? 0;
+  const names = (summary.server_side ?? [])
+    .map(g => g.gate)
+    .filter((g): g is string => typeof g === 'string' && g !== '');
+  const inPage = external?.verified_in_page ?? {};
+  const viaConfig = external?.verified_via_resolved_config ?? {};
+  const notVerified = external?.not_verified ?? {};
+  // An in-page FALSE read-back blocks even when the resolved config also
+  // lists the gate: the page is what the round measured.
+  const readFalse = [
+    ...new Set(
+      [...Object.entries(inPage), ...Object.entries(viaConfig)]
+        .filter(([, v]) => v === false)
+        .map(([k]) => k),
+    ),
+  ];
+  const good = (record: Record<string, unknown>) =>
+    Object.keys(record).filter(k => record[k] !== false);
+  const verified = new Set([...good(inPage), ...good(viaConfig)]);
+  const recorded = new Set([
+    ...Object.keys(inPage),
+    ...Object.keys(viaConfig),
+    ...Object.keys(notVerified),
+  ]);
+  const unrecorded = names.filter(n => !recorded.has(n));
+  const verifiedCount =
+    names.length > 0
+      ? names.filter(n => verified.has(n)).length
+      : Math.min(verified.size, declared);
+  const lead = `${verifiedCount}/${declared} declared gate(s) verified out of band`;
+  const serverSide =
+    ' The app gates server-side, so the runner applies nothing in-page.';
+  if (external == null) {
+    return {
+      name: 'gating',
+      status: 'caveat',
+      detail:
+        `${lead}: there is no gate_state.json next to run.json, so nothing shows ` +
+        'the declared gates were on.' +
+        serverSide +
+        ' Verify them at runtime and write gate_state.json (keys: verified_in_page, ' +
+        'verified_via_resolved_config, not_verified).',
+    };
+  }
+  if (readFalse.length > 0) {
+    return {
+      name: 'gating',
+      status: 'blocking',
+      detail:
+        `gate_state.json records ${readFalse.length} gate(s) read back as FALSE ` +
+        `(${readFalse.join(', ')}). The round measured the wrong arm.`,
+    };
+  }
+  const short = (v: unknown) => {
+    const text = typeof v === 'string' ? v : JSON.stringify(v);
+    return text.length > 120 ? `${text.slice(0, 117)}...` : text;
+  };
+  const gaps = [
+    ...Object.entries(notVerified).map(([k, v]) => `${k} (${short(v)})`),
+    ...unrecorded.map(n => `${n} (not in gate_state.json)`),
+  ];
+  return {
+    name: 'gating',
+    status: gaps.length > 0 || verifiedCount < declared ? 'caveat' : 'ok',
+    detail:
+      `${lead} (gate_state.json: ${good(inPage).length} in-page, ` +
+      `${good(viaConfig).length} via the resolved config)` +
+      (gaps.length > 0
+        ? `; ${gaps.length} NOT verified: ${gaps.join('; ')}. Each is a gap in what this round can claim.`
+        : '.') +
+      serverSide,
+  };
 }
 
 export function auditManifest(
@@ -439,7 +530,14 @@ export function auditManifest(
   // reported "0/0 prop(s) verified in-page. The round ran with every declared
   // prop applied and read back." at status `ok` — a clean bill for a round that
   // gated nothing. It belongs with the no-summary case below, which says so.
-  if (summary?.declared != null && summary.declared > 0) {
+  if (
+    summary?.declared != null &&
+    summary.declared > 0 &&
+    summary.verified == null &&
+    (m.gating_mechanism === 'gk_allowlist' || summary.server_side != null)
+  ) {
+    checks.push(outOfBandGatingCheck(summary, external));
+  } else if (summary?.declared != null && summary.declared > 0) {
     const verified = summary.verified ?? 0;
     const absent = summary.absent ?? 0;
     checks.push({

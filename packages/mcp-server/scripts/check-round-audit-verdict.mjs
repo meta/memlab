@@ -462,3 +462,88 @@ test('the gating memory stamp is an INFO row that does not move the verdict', ()
     undefined,
   );
 });
+
+test('server-side gates are verified from gate_state.json, not assumed', () => {
+  const serverSide = () => ({
+    ...base(),
+    gating_mechanism: 'gk_allowlist',
+    gating_summary: {
+      declared: 5,
+      server_side: ['gate_a', 'gate_b', 'gate_c', 'gate_d', 'gate_e'].map(
+        gate => ({gate}),
+      ),
+    },
+  });
+  const gating = audit => audit.checks.find(c => c.name === 'gating');
+  const allTrue = () =>
+    Object.fromEntries(
+      ['gate_a', 'gate_b', 'gate_c', 'gate_d', 'gate_e'].map(g => [g, true]),
+    );
+  // Before: "0/5 prop(s) verified in-page ... every declared prop applied
+  // and read back", status ok, although nothing was applied in-page.
+  const none = gating(auditManifest(serverSide()));
+  assert.equal(none.status, 'caveat');
+  assert.match(
+    none.detail,
+    /^0\/5 declared gate\(s\) verified out of band: there is no gate_state\.json/,
+  );
+  assert.doesNotMatch(none.detail, /every declared prop applied/);
+
+  const state = {
+    verified_in_page: {gate_a: true, gate_b: true},
+    verified_via_resolved_config: {
+      gate_c: 'config.timeout === 10000',
+      gate_d: 'config.flag === true',
+    },
+    not_verified: {gate_e: 'no element on the page to read it from'},
+  };
+  const partial = gating(auditManifest(serverSide(), state));
+  assert.equal(partial.status, 'caveat');
+  assert.match(
+    partial.detail,
+    /^4\/5 declared gate\(s\) verified out of band \(gate_state\.json: 2 in-page, 2 via the resolved config\); 1 NOT verified: gate_e \(no element on the page to read it from\)/,
+  );
+
+  const all = gating(
+    auditManifest(serverSide(), {
+      ...state,
+      not_verified: {},
+      verified_in_page: {...state.verified_in_page, gate_e: true},
+    }),
+  );
+  assert.equal(all.status, 'ok');
+  assert.match(all.detail, /^5\/5 declared gate\(s\) verified out of band/);
+
+  const missing = gating(
+    auditManifest(serverSide(), {verified_in_page: {gate_a: true}}),
+  );
+  assert.equal(missing.status, 'caveat');
+  assert.match(missing.detail, /^1\/5 declared/);
+  assert.match(
+    missing.detail,
+    /4 NOT verified: gate_b \(not in gate_state\.json\)/,
+  );
+
+  const wrong = gating(
+    auditManifest(serverSide(), {...state, verified_in_page: {gate_a: false}}),
+  );
+  assert.equal(wrong.status, 'blocking');
+  assert.match(wrong.detail, /1 gate\(s\) read back as FALSE \(gate_a\)/);
+
+  // A config entry for the same gate does not hide the in-page FALSE.
+  const hidden = gating(
+    auditManifest(serverSide(), {
+      verified_in_page: {...allTrue(), gate_a: false},
+      verified_via_resolved_config: {gate_a: 'cfg ok'},
+    }),
+  );
+  assert.equal(hidden.status, 'blocking');
+  assert.match(hidden.detail, /1 gate\(s\) read back as FALSE \(gate_a\)/);
+
+  // A runner that applied its gates in-page keeps its own summary.
+  assert.equal(gating(auditManifest(base(), state)).status, 'ok');
+  assert.match(
+    gating(auditManifest(base(), state)).detail,
+    /^1\/1 prop\(s\) verified in-page/,
+  );
+});

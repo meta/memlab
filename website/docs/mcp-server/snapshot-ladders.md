@@ -392,6 +392,12 @@ is at least 25% larger than any scanned so far.
   printed in full in the first round of a sweep that records them. Later
   rounds name them by id on one line, so a sweep's log does not repeat them
   every round. Re-auditing the first round prints them again.
+- When a round's flags are set outside the page (run.json `gating_mechanism:
+  "gk_allowlist"`), the runner reads none of them back, so the audit counts a
+  declared flag as verified only when `gate_state.json` next to run.json
+  records it (`verified_in_page` or `verified_via_resolved_config`). A flag
+  listed in `not_verified`, or missing from the file, leaves the round
+  CAVEATED and is named; a flag recorded as `false` blocks.
 - A round run under a request-failing fault (`codeload-fail`, `xhr-fail`) is
   UNTRUSTWORTHY when the fault matched 0 requests: the app never requested
   what the pattern names, so the round ran unfaulted.
