@@ -163,6 +163,38 @@ function extraDevGlobalNames(): Set<string> {
   );
 }
 
+/**
+ * A call's `dev_roots`: node-name regexes for dev-only tools the app keeps on
+ * ordinary objects (an auditor or profiler that only a dev build runs), which
+ * no built-in family can know about. Invalid patterns are dropped here; the
+ * tools reject them before they get this far.
+ */
+function declaredDevRootPatterns(patterns: readonly string[] = []): RegExp[] {
+  const out: RegExp[] = [];
+  for (const p of patterns) {
+    try {
+      out.push(new RegExp(p));
+    } catch {
+      // Reported by `invalidDevRootPattern`.
+    }
+  }
+  return out;
+}
+
+/** The first of `patterns` that is not a valid regex, or null. */
+export function invalidDevRootPattern(
+  patterns: readonly string[] = [],
+): string | null {
+  for (const p of patterns) {
+    try {
+      new RegExp(p);
+    } catch {
+      return p;
+    }
+  }
+  return null;
+}
+
 function extraDevNodePattern(): RegExp | null {
   const raw = process.env.MEMLAB_DEV_ARTIFACT_NODE_PATTERN;
   if (raw == null || raw.trim() === '') return null;
@@ -229,6 +261,8 @@ export interface DevRoots {
    * path runs through the wrapper.
    */
   passThrough?: Set<number>;
+  /** The roots `dev_roots` declared (see `cutDeclaredDominated`). */
+  declared?: Set<number>;
 }
 
 export interface DevRootOptions {
@@ -237,6 +271,11 @@ export interface DevRootOptions {
    * `MEMLAB_HARNESS_AS_APP=1` turns it off.
    */
   harness?: boolean;
+  /**
+   * Node-name regexes whose matching objects are dev roots too (`dev_roots`):
+   * what they alone retain is Dev/automation-retained.
+   */
+  devRoots?: readonly string[];
 }
 
 export type DevRootCategory =
@@ -252,7 +291,7 @@ export type DevRootCategory =
 const CATEGORY_LABEL: Record<DevRootCategory, string> = {
   console: 'DevTools console (CDP inspector)',
   a11y: 'a11y / CDP automation cache',
-  devGlobal: 'dev/extension global',
+  devGlobal: 'dev/extension global or declared dev root',
   reactDebugStack: 'React DEV owner stack (_debugStack)',
   reactFastRefresh: 'React Fast Refresh registry ($RefreshSig$)',
   harness: 'automation/devtools bridge (test harness)',
@@ -340,6 +379,8 @@ export function collectDevRoots(
   }
   const extraGlobals = extraDevGlobalNames();
   const extraNodeRe = extraDevNodePattern();
+  const declaredRes = declaredDevRootPatterns(opts.devRoots);
+  const declared = new Set<number>();
   snapshot.nodes.forEach(node => {
     if (node.id <= 3) return;
     // A string node's "name" is its CONTENT, so the node-name patterns below
@@ -360,6 +401,15 @@ export function collectDevRoots(
         `${rootLabel(node.name)} (dev-tools bridge; absent in production)`,
       );
       categoryById.set(node.id, 'devGlobal');
+    }
+    if (
+      !nameIsContent &&
+      node.type === 'object' &&
+      declaredRes.some(re => re.test(node.name))
+    ) {
+      byId.set(node.id, `${rootLabel(node.name)} (declared dev root)`);
+      categoryById.set(node.id, 'devGlobal');
+      declared.add(node.id);
     }
     const isGlobal =
       node.name.startsWith('Window ') ||
@@ -486,7 +536,12 @@ export function collectDevRoots(
     }
   });
   for (const id of byId.keys()) passThrough.delete(id);
-  return {byId, categoryById, passThrough};
+  return {
+    byId,
+    categoryById,
+    passThrough,
+    ...(declared.size > 0 ? {declared} : {}),
+  };
 }
 
 /**
@@ -599,6 +654,7 @@ export function cachedDevReach(
     opts.harness ?? harnessClassifyEnabled(),
     process.env.MEMLAB_DEV_ARTIFACT_GLOBALS ?? '',
     process.env.MEMLAB_DEV_ARTIFACT_NODE_PATTERN ?? '',
+    ...(opts.devRoots ?? []),
   ].join('\u0000');
   let bySnap = devReachCache.get(snapshot);
   if (bySnap == null) {
@@ -611,6 +667,7 @@ export function cachedDevReach(
   const graph = hasDevSignal(snapshot, devRoots)
     ? buildDevCutGraph(snapshot, devRoots)
     : null;
+  if (graph != null) cutDeclaredDominated(snapshot, devRoots, graph.reached);
   const out = {devRoots, reached: graph?.reached ?? null, graph};
   bySnap.set(key, out);
   return out;
@@ -653,7 +710,51 @@ export function computeReachableWithoutDevRoots(
   snapshot: IHeapSnapshot,
   devRoots: DevRoots,
 ): Uint8Array {
-  return buildDevCutGraph(snapshot, devRoots).reached;
+  const {reached} = buildDevCutGraph(snapshot, devRoots);
+  cutDeclaredDominated(snapshot, devRoots, reached);
+  return reached;
+}
+
+/**
+ * Marks what a declared dev root dominates as dev-only. The cut graph still
+ * reaches it when the only other edges into it are weak: optimized code of
+ * the dev tool itself embeds its own collections weakly, and the weak pass
+ * calls those production-reachable. Measured, a dev-only auditor's 39,769
+ * retained entries were all reached that way and stayed App. A dominated
+ * node has no strong path that avoids the root, so it goes with it.
+ */
+function cutDeclaredDominated(
+  snapshot: IHeapSnapshot,
+  devRoots: DevRoots,
+  reached: Uint8Array,
+): void {
+  const declared = devRoots.declared;
+  if (declared == null || declared.size === 0) return;
+  // -2 unknown, 0 not under a declared root, 1 under one.
+  const under = new Int8Array(snapshot.nodes.length).fill(-2);
+  const path: number[] = [];
+  snapshot.nodes.forEach((node: IHeapNode) => {
+    path.length = 0;
+    let cur: IHeapNode | null = node.dominatorNode ?? null;
+    let answer = 0;
+    for (let hops = 0; cur != null && hops < 100_000; hops++) {
+      const idx = cur.nodeIndex;
+      if (under[idx] !== -2) {
+        answer = under[idx];
+        break;
+      }
+      if (declared.has(cur.id)) {
+        answer = 1;
+        break;
+      }
+      path.push(idx);
+      const dom: IHeapNode | null = cur.dominatorNode ?? null;
+      if (dom == null || dom.nodeIndex === idx) break;
+      cur = dom;
+    }
+    for (const p of path) under[p] = answer;
+    if (answer === 1) reached[node.nodeIndex] = 0;
+  });
 }
 
 export interface ToolingSplit {
@@ -1054,7 +1155,10 @@ export function classifyDevOnly(
  * list is silence: a family nobody thought of contributes 0 bytes and reads
  * exactly like "there are no artifacts in this snapshot".
  */
-function explainCoverage(devRoots: DevRoots): string {
+function explainCoverage(
+  devRoots: DevRoots,
+  declared: readonly string[] = [],
+): string {
   const seen = new Map<DevRootCategory, number>();
   for (const cat of devRoots.categoryById.values()) {
     seen.set(cat, (seen.get(cat) ?? 0) + 1);
@@ -1111,7 +1215,13 @@ function explainCoverage(devRoots: DevRoots): string {
     '',
     extraGlobals.length > 0 || extraPattern
       ? `Deployment additions in effect: ${extraGlobals.length > 0 ? `globals [${extraGlobals.join(', ')}]` : ''}${extraGlobals.length > 0 && extraPattern ? '; ' : ''}${extraPattern ? `node pattern /${extraPattern}/` : ''}.`
-      : '_No deployment additions configured. If a family below reads "none found" but you know the surface has one, teach it: `MEMLAB_DEV_ARTIFACT_GLOBALS=name1,name2` for a window global, `MEMLAB_DEV_ARTIFACT_NODE_PATTERN=regex` for a module/bridge reached through the app\'s own registry._',
+      : '_No deployment additions configured. If a family below reads "none found" but you know the surface has one, teach it: `MEMLAB_DEV_ARTIFACT_GLOBALS=name1,name2` for a window global, `MEMLAB_DEV_ARTIFACT_NODE_PATTERN=regex` for a module/bridge reached through the app\'s own registry, or `dev_roots` for one app\'s dev-only objects._',
+    ...(declared.length > 0
+      ? [
+          '',
+          `Declared dev roots for this call (\`dev_roots\`): ${declared.map(p => `/${p}/`).join(', ')}.`,
+        ]
+      : []),
     '',
     '_"none found" means no ROOT for that family exists in this capture — it does not mean the family was ruled out for the objects you are looking at._',
   ];
@@ -1244,6 +1354,14 @@ function formatToolingSplit(
   return lines.join('\n');
 }
 
+/** The `dev_roots` parameter `memlab_dev_artifacts` and `memlab_artifact_budget` share. */
+export const DEV_ROOTS_PARAM = z
+  .array(z.string())
+  .optional()
+  .describe(
+    "Node-name regexes for an app's own dev-only objects (an auditor or profiler that only its dev build runs, kept on an ordinary object no built-in family recognises). Each matching object is a dev root, so what it alone retains is Dev/automation-retained, not App. The analysis battery passes run.json `dev_roots`.",
+  );
+
 export function registerDevArtifacts(server: McpServer): void {
   server.tool(
     'memlab_dev_artifacts',
@@ -1296,6 +1414,7 @@ export function registerDevArtifacts(server: McpServer): void {
         .describe(
           'Headline totals and the per-source breakdown ONLY (DEFAULT TRUE). This is the largest single output of any tool here and the ranked table is re-read for a number that is already in the headline; pass false for the per-object classification table and the below-threshold aggregation',
         ),
+      dev_roots: DEV_ROOTS_PARAM,
     },
     async ({
       limit,
@@ -1305,12 +1424,19 @@ export function registerDevArtifacts(server: McpServer): void {
       explain,
       node_ids,
       summary_only,
+      dev_roots,
     }) => {
       try {
+        const bad = invalidDevRootPattern(dev_roots);
+        if (bad != null) {
+          return errorResult(
+            new Error(`dev_roots: ${JSON.stringify(bad)} is not a valid regex`),
+          );
+        }
         const snapshot = getSnapshot();
         const meta = getSnapshotMetadata();
         const totalSize = meta?.totalSize ?? 0;
-        const devReach = cachedDevReach(snapshot);
+        const devReach = cachedDevReach(snapshot, {devRoots: dev_roots});
         const {devRoots} = devReach;
 
         const askedIds = node_ids != null && node_ids.length > 0;
@@ -1330,7 +1456,7 @@ export function registerDevArtifacts(server: McpServer): void {
                 ? '\n\n**Named dev-build patterns** (tag — what it is):\n' +
                   patterns.map(p => `- ${p}`).join('\n')
                 : '') +
-              (explain ? '\n\n' + explainCoverage(devRoots) : ''),
+              (explain ? '\n\n' + explainCoverage(devRoots, dev_roots) : ''),
           );
         }
 
@@ -1514,7 +1640,7 @@ export function registerDevArtifacts(server: McpServer): void {
               ' are withheld. Re-run with `summary_only: false` for them._',
           );
           if (explain) {
-            lines.push('', explainCoverage(devRoots));
+            lines.push('', explainCoverage(devRoots, dev_roots));
           }
           return toolResult(lines.join('\n'));
         }
@@ -1581,7 +1707,7 @@ export function registerDevArtifacts(server: McpServer): void {
           '_"dev-only" = the object\'s dominator chain passes through a dev/extension global, a Blink a11y cache, or an inspector "DevTools console" global handle, so every retainer path goes through it. Dev-global-retained objects would be GC\'d in production; a11y-cache and DevTools-console retention are automation/inspector-inflated (the a11y tree is materialized by CDP; console-logged objects are held by the attached inspector) and not present in a normal user session with DevTools closed. Either way, discount from production leak totals. Verify with `memlab_retainer_trace`._',
         );
         if (explain) {
-          lines.push('', explainCoverage(devRoots));
+          lines.push('', explainCoverage(devRoots, dev_roots));
         }
 
         return toolResult(lines.join('\n'));

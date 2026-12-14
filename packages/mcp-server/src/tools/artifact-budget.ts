@@ -15,6 +15,7 @@ import {loadFamilies} from '../known-families.js';
 import type {KnownFamily} from '../known-families.js';
 import {z} from 'zod';
 import {artifactLabel} from '../artifact-classes.js';
+import {DEV_ROOTS_PARAM, invalidDevRootPattern} from './dev-artifacts.js';
 import {computeHeapBudget, devFamilyBytes} from '../heap-budget.js';
 import type {IHeapSnapshot} from '@memlab/core';
 import {findDeclaredCollection} from './positive-controls.js';
@@ -57,7 +58,7 @@ import {
 const DEV_FAMILY_LABEL: Record<string, string> = {
   console: 'DevTools console (CDP inspector)',
   a11y: 'a11y / CDP automation cache',
-  devGlobal: 'dev/extension global',
+  devGlobal: 'dev/extension global or declared dev root',
   reactDebugStack: 'React DEV owner stack (_debugStack)',
   reactFastRefresh: 'React Fast Refresh registry ($RefreshSig$)',
   harness: 'automation/devtools bridge (test harness)',
@@ -170,6 +171,7 @@ export function registerArtifactBudget(server: McpServer): void {
         .describe(
           "Count the measurement harness's injected wrappers (functions marked `__memlabHarness`, or `{self, key, orig}` pass-through closures) and `__memlab*` globals as App. Default false: they are Dev/automation-retained, and the functions they wrap stay App. `MEMLAB_HARNESS_AS_APP=1` sets it for every tool.",
         ),
+      dev_roots: DEV_ROOTS_PARAM,
     },
     async ({
       target,
@@ -178,8 +180,15 @@ export function registerArtifactBudget(server: McpServer): void {
       windows,
       families,
       harness_as_app,
+      dev_roots,
     }) => {
       try {
+        const bad = invalidDevRootPattern(dev_roots);
+        if (bad != null) {
+          return errorResult(
+            new Error(`dev_roots: ${JSON.stringify(bad)} is not a valid regex`),
+          );
+        }
         const paths = baseline != null ? [baseline, target] : [target];
         const {rungs, largestMB} = resolveRungs(paths, max_file_size_mb);
         const targetRung = rungs[rungs.length - 1];
@@ -203,10 +212,12 @@ export function registerArtifactBudget(server: McpServer): void {
           // The unremoved reachability walk is the same for every window.
           let reach: Reachability | null = null;
           return {
-            budget: computeHeapBudget(
-              snap,
-              harness_as_app ? {harness: false} : {},
-            ),
+            budget: computeHeapBudget(snap, {
+              ...(harness_as_app ? {harness: false} : {}),
+              ...(dev_roots != null && dev_roots.length > 0
+                ? {devRoots: dev_roots}
+                : {}),
+            }),
             excluded:
               excludable.length > 0
                 ? excludedFamilies(snap, excludable, () => '')

@@ -172,6 +172,8 @@ export interface RunManifest {
   runaway: string | null;
   /** run.json `families_file`: the app's known-families file, if any. */
   familiesFile: string | null;
+  /** run.json `dev_roots`: node-name regexes of the app's dev-only objects. */
+  devRoots: string[];
   /**
    * Milliseconds since navigation at the moment the BASELINE rung was taken.
    *
@@ -711,6 +713,7 @@ export function loadRunManifest(runDir: string): RunManifest {
     runaway: parseRunaway(raw.samples),
     familiesFile:
       typeof raw.families_file === 'string' ? raw.families_file : null,
+    devRoots: asStringArray(raw.dev_roots),
     settleIdle: parseSettleIdle(
       settleRaw as Record<string, unknown> | null | undefined,
       raw.settle_curve,

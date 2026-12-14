@@ -507,7 +507,9 @@ function buildPlan(
   hasInvariants = false,
   windows: Array<{name: string; edge: string; value_keys: string[]}> = [],
   familiesFile: string | null = null,
+  devRoots: string[] = [],
 ): Step[] {
+  const devRootArgs = devRoots.length > 0 ? {dev_roots: devRoots} : {};
   const ladder: Step[] = [
     // FIRST, deliberately. On one app 59-75% of the heap is not the
     // application at all, and `app_delta` ran between 7% and 86% of the
@@ -521,6 +523,7 @@ function buildPlan(
         baseline: baseRung,
         ...(windows.length > 0 ? {windows} : {}),
         ...(familiesFile != null ? {families: familiesFile} : {}),
+        ...devRootArgs,
       },
     },
     {tool: 'memlab_round_audit', args: {run_dir: runDir}},
@@ -614,7 +617,7 @@ function buildPlan(
       },
     },
     {tool: 'memlab_app_heap', args: {}},
-    {tool: 'memlab_dev_artifacts', args: {}},
+    {tool: 'memlab_dev_artifacts', args: {...devRootArgs}},
     {tool: 'memlab_cache_analysis', args: {}},
     {tool: 'memlab_stale_collections', args: {}},
     {tool: 'memlab_growth_signals', args: {}},
@@ -1859,6 +1862,7 @@ export function registerAnalysisBattery(server: McpServer): void {
             .filter(c => c.kind === 'map-size')
             .map(c => ({name: c.name, edge: c.edge, value_keys: c.valueKeys})),
           manifest.familiesFile,
+          manifest.devRoots,
         );
         const optimizationReason =
           profile === 'standard' && ab == null

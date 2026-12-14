@@ -72,6 +72,14 @@ The assistant picks the tools, runs them, and explains what it finds.
   each ladder and census table marks a matching row with its family and
   verdict (time-bounded, development-only, a known leak), even when only the
   snapshots were handed over.
+- **Is it the app, or a development tool the app runs?** Some apps run their
+  own tool only in a development build, such as an auditor that remembers
+  every element it checked. It sits on an ordinary object, so it counts as
+  app memory and a development build looks like a leak. Name its class in
+  `dev_roots` (for example `["^MyDevAuditor$"]`) on `memlab_artifact_budget`
+  or `memlab_dev_artifacts`, or list it as `dev_roots` in the run's
+  `run.json`. Memory that only it keeps alive then counts as development
+  tooling, and the app's growth leaves it out.
 - **Which tool explains this growth?** For each class that grows, the leak
   report names the dedicated tool to run next (listener duplicates, detached
   DOM, pending promises, timers, React update queues), with its arguments
