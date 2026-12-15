@@ -26,6 +26,8 @@
 import os from 'os';
 import fs from 'fs';
 import {Worker} from 'node:worker_threads';
+import path from 'path';
+import {currentProgress, withHeartbeat} from './progress.js';
 import {indexCacheEnabled, sidecarLooksCurrent} from './snapshot-index.js';
 
 /** Bytes of memory a parse is assumed to need per byte of snapshot. */
@@ -140,14 +142,28 @@ export async function prewarmSidecars(
     return result;
   }
   const queue = [...missing];
+  const total = missing.length;
+  const progress = currentProgress();
+  const done = (): number => result.built + result.failed.length;
   const run = async (): Promise<void> => {
     for (let t = queue.shift(); t != null; t = queue.shift()) {
+      const rungStarted = Date.now();
       const failure = await buildOne(t);
       if (failure == null) result.built++;
       else result.failed.push(`${t.localPath}: ${failure}`);
+      progress.note?.(
+        `prewarm: ${failure == null ? 'parsed' : 'FAILED'} ${done()}/${total} ${path.basename(t.localPath)} in ${Math.round((Date.now() - rungStarted) / 1000)}s`,
+      );
     }
   };
-  await Promise.all(Array.from({length: concurrency}, run));
+  progress.note?.(
+    `prewarm: parsing ${total} rungs in ${concurrency} parallel workers`,
+  );
+  await withHeartbeat(
+    s =>
+      `prewarm: ${done()}/${total} rungs parsed, ${Math.min(concurrency, total - done())} parsing, ${s}s so far`,
+    () => Promise.all(Array.from({length: concurrency}, run)),
+  );
   result.ms = Date.now() - started;
   return result;
 }

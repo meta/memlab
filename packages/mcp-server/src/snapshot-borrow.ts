@@ -491,7 +491,7 @@ export async function withSnapshotAt<T>(
       const name = localPath.replace(/^.*\//, '');
       const started = Date.now();
       currentProgress().note?.(
-        `loading ${name} (the parse and dominator pass block without further output)`,
+        `loading ${name} (the file read notes progress every ~10s; the graph build and dominator pass after it block without output)`,
       );
       // Ends once the graph is registered: a concurrent reader then reuses it.
       endParse = beginParse(localPath);

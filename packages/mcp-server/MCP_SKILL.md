@@ -380,6 +380,12 @@ returns instantly to confirm the server is responsive and to watch RSS. If the
 server is genuinely wedged by a prior long/interrupted call, a fresh server
 instance fully recovers it (restart and reload the snapshot).
 
+A large snapshot parses for minutes. The server prints `still parsing <file>
+(<size>): <n>s so far` every 10 s while it reads the file, and `prewarm: parsed
+k/N` as parallel rung parses finish; only the graph build after the read is
+silent. A parse that printed one of these recently is alive: wait for it (or
+check `memlab_server_status`) instead of killing it.
+
 ## Step 3: Deep Dive
 
 When you've identified a suspicious node or pattern, use these tools for

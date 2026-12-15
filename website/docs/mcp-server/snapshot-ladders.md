@@ -613,6 +613,14 @@ loaded, is refused with the list of residents and their aliases. Rungs that need
 parse are parsed one at a time, and each one is reported as a progress step
 when the client sent a progress token.
 
+A large snapshot can take minutes to parse. While its file is read, the
+server writes `still parsing <file> (<size>): <n>s so far` every 10 seconds
+(`MEMLAB_PROGRESS_HEARTBEAT_MS` changes the interval), and a ladder whose rungs
+are parsed in parallel workers reports `prewarm: parsed k/N <rung>` as each
+finishes. Only the graph build after the read is silent, so a call that
+stopped printing for a short while is still working; do not kill it.
+`memlab_leak_report` parses its settle rung in the same parallel pass.
+
 Inside the program, `helpers.rung` is `{label, index, of, cycles, isSettle}`
 for the rung it is running on, and `helpers.isSettle` is true on the settle
 rung, so one program can treat the settle rung apart (in `memlab_eval` they

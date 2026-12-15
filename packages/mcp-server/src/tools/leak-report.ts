@@ -81,6 +81,8 @@ import {
   type SequenceRow,
 } from './sequence-analysis.js';
 import {resolveRungs, withSnapshotAt} from '../snapshot-borrow.js';
+import {classMapOf, readSidecarAsync} from '../snapshot-index.js';
+import {resolveSnapshotPath} from './load-snapshot.js';
 import {
   excludableFamilies,
   excludedFamilies,
@@ -1150,7 +1152,19 @@ export function registerLeakReport(server: McpServer): void {
         const excludable = excludableFamilies(knownFamilies);
         const excluded: ExcludedFamily[][] = [];
         const progress = makeProgressReporter(extra, 'leak_report');
+        const settleToPrewarm =
+          include_settle !== false && inputs.manifest != null
+            ? settleRungForSegment(
+                inputs.manifest,
+                inputs.segment,
+                inputs.segmentCount,
+              ).path
+            : null;
         const {steps, rows, cachedRungs} = await computeSequenceTrends(paths, {
+          alsoPrewarm:
+            settleToPrewarm != null && fs.existsSync(settleToPrewarm)
+              ? [settleToPrewarm]
+              : [],
           minGrowthCount: min_growth_count,
           monotonicOnly: monotonic_only,
           maxFileSizeMB: max_file_size_mb,
@@ -1527,15 +1541,25 @@ export function registerLeakReport(server: McpServer): void {
                 `the settle rung at ${settlePath} did not resolve (commonly over \`max_file_size_mb\`)`,
               );
             }
-            settledCounts = await withSnapshotAt(
-              settleRungs[0].localPath,
-              snap => {
-                const {hist} = buildHistogram(snap);
-                const out = new Map<string, number>();
-                for (const [k, v] of hist) out.set(k, v.count);
-                return out;
-              },
+            // Its sidecar, when the rungs' parallel prewarm built one, holds
+            // the same per-class counts without a parse.
+            const settleSidecar = await readSidecarAsync(
+              resolveSnapshotPath(settlePath).sidecarBase,
             );
+            settledCounts =
+              settleSidecar != null
+                ? new Map(
+                    [...classMapOf(settleSidecar)].map(([k, v]) => [
+                      k,
+                      v.count,
+                    ]),
+                  )
+                : await withSnapshotAt(settleRungs[0].localPath, snap => {
+                    const {hist} = buildHistogram(snap);
+                    const out = new Map<string, number>();
+                    for (const [k, v] of hist) out.set(k, v.count);
+                    return out;
+                  });
           } catch (e) {
             settleError = e instanceof Error ? e.message : String(e);
           }

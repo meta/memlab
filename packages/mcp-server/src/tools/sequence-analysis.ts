@@ -38,7 +38,7 @@ import {
   toolResult,
 } from '../utils.js';
 import {resolveLadderPaths} from './ladder.js';
-import {makeProgressReporter} from '../progress.js';
+import {makeProgressReporter, withParseHeartbeat} from '../progress.js';
 import type {ProgressReporter} from '../progress.js';
 import {findResidentByPath, getSnapshotByHandle} from '../heap-state.js';
 import {
@@ -244,6 +244,11 @@ export async function computeSequenceTrends(
     progress?: ProgressReporter;
     /** Runs on the per-rung histograms before any trend is computed. */
     adjust?: (steps: SequenceStep[]) => Promise<void>;
+    /**
+     * More snapshots the caller reads next (a settle rung), whose sidecars
+     * are built in the same parallel pass as the rungs'.
+     */
+    alsoPrewarm?: string[];
   },
 ): Promise<SequenceTrends> {
   const toolName = opts.toolName ?? 'memlab_sequence_analysis';
@@ -270,7 +275,10 @@ export async function computeSequenceTrends(
   // Rungs without a sidecar are parsed in parallel workers first, so the
   // loop below reads each from its sidecar instead of parsing serially.
   // Resident graphs are skipped: reusing them inline costs nothing.
-  const prewarmTargets = resolvedPaths.flatMap(p => {
+  const prewarmTargets = [
+    ...resolvedPaths,
+    ...(opts.alsoPrewarm ?? []),
+  ].flatMap(p => {
     try {
       const r = resolveSnapshotPath(p);
       return findResidentByPath(r.localPath) != null
@@ -371,12 +379,14 @@ export async function computeSequenceTrends(
     const useLight = opts.light !== false;
     const snapshot =
       residentSnapshot ??
-      (useLight
-        ? await memlabUtils.getSnapshotFromFile(local, {
-            buildNodeIdIndex: true,
-            verbose: false,
-          })
-        : await getFullHeapFromFile(local));
+      (await withParseHeartbeat(local, () =>
+        useLight
+          ? memlabUtils.getSnapshotFromFile(local, {
+              buildNodeIdIndex: true,
+              verbose: false,
+            })
+          : getFullHeapFromFile(local),
+      ));
     const {hist, nodeCount, totalSize} = buildHistogram(snapshot);
     // Written from the graph we already have open, so the sidecar costs one
     // extra pass rather than an extra parse — and the next tool over this

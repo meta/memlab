@@ -1946,7 +1946,7 @@ export function registerLoadSnapshot(server: McpServer): void {
         progress.phase(
           3,
           PHASES,
-          `parsing ${formatBytes(fileStat.size)} — this phase is synchronous and emits no further updates until it completes`,
+          `parsing ${formatBytes(fileStat.size)} — the file read notes progress every ~10s; the graph build after it is synchronous and silent until it completes`,
         );
 
         // Baseline for the predicted-vs-actual calibration below, taken HERE

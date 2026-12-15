@@ -38,6 +38,7 @@ import {
   getHeapHeadroomMB,
   peekSnapshotCounts,
 } from './load-snapshot.js';
+import {currentProgress} from '../progress.js';
 import {artifactLabel, type ArtifactKind} from '../artifact-classes.js';
 import {
   errorResult,
@@ -512,6 +513,7 @@ export function registerAnalyzeRun(server: McpServer): void {
             minGrowthCount: 1,
             maxFileSizeMB: max_file_size_mb,
             toolName: 'memlab_analyze_run',
+            progress: currentProgress(),
           });
           growers = trends.rows.slice(0, top).map(r => ({
             name: r.name,

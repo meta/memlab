@@ -28,9 +28,16 @@
  * and a phase that is about to block says so. That is still the information the
  * caller needs ("it is in the dominator pass, which is expected to be silent"),
  * but it is not a live percentage and must not be presented as one.
+ *
+ * The file read before a parse's graph build does yield, and so do parallel
+ * sidecar builds in worker threads: `withHeartbeat` notes every
+ * `MEMLAB_PROGRESS_HEARTBEAT_MS` (default 10 s) that such work is still
+ * running, so a slow parse of a large snapshot is visibly alive.
  */
 
 import {AsyncLocalStorage} from 'node:async_hooks';
+import fs from 'fs';
+import path from 'path';
 
 interface ProgressCapableExtra {
   _meta?: {progressToken?: string | number};
@@ -140,4 +147,57 @@ export function makeProgressReporter(
       });
     },
   };
+}
+
+const DEFAULT_HEARTBEAT_MS = 10_000;
+
+/** `MEMLAB_PROGRESS_HEARTBEAT_MS`; 0 turns heartbeats off. */
+function heartbeatMs(): number {
+  const raw = process.env.MEMLAB_PROGRESS_HEARTBEAT_MS;
+  const ms = raw == null || raw.trim() === '' ? NaN : Number(raw);
+  return Number.isFinite(ms) && ms >= 0 ? ms : DEFAULT_HEARTBEAT_MS;
+}
+
+/**
+ * Run `fn`, and while it runs note `describe(elapsed seconds)` on the current
+ * call's reporter every heartbeat interval. A heartbeat fires only while the
+ * event loop is free: during a file read or while workers run, not inside a
+ * synchronous graph build.
+ */
+export async function withHeartbeat<T>(
+  describe: (elapsedS: number) => string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const progress = currentProgress();
+  const every = heartbeatMs();
+  if (progress.note == null || every <= 0) return fn();
+  const started = Date.now();
+  const timer = setInterval(
+    () => progress.note?.(describe(Math.round((Date.now() - started) / 1000))),
+    every,
+  );
+  timer.unref();
+  try {
+    return await fn();
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+/** `withHeartbeat` for parsing the snapshot in `file`, naming it and its size. */
+export function withParseHeartbeat<T>(
+  file: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  let mb = '?';
+  try {
+    mb = String(Math.round(fs.statSync(file).size / 1048576));
+  } catch {
+    // An unreadable file fails in `fn`, which says why.
+  }
+  const name = path.basename(file);
+  return withHeartbeat(
+    s => `still parsing ${name} (${mb} MB): ${s}s so far`,
+    fn,
+  );
 }

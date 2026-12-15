@@ -16,6 +16,8 @@
  * than guesses.
  */
 
+import {withParseHeartbeat} from './progress.js';
+
 interface LoadRecord {
   file: string;
   kind: string;
@@ -171,7 +173,7 @@ export async function timedLoad<T extends {nodes?: {length: number}}>(
   let nodes = 0;
   let failed = true;
   try {
-    const result = await fn();
+    const result = await withParseHeartbeat(file, fn);
     nodes = result.nodes?.length ?? 0;
     failed = false;
     return result;
