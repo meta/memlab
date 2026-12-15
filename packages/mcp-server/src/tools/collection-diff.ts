@@ -669,7 +669,12 @@ export function dominantCapture(
 ): DominantCapture | null {
   const counts = new Map<
     string,
-    {count: number; viaClosure: boolean; example: IHeapNode}
+    {
+      count: number;
+      closures: number;
+      example: IHeapNode;
+      closure: IHeapNode | null;
+    }
   >();
   let sampled = 0;
   for (const el of elements) {
@@ -687,19 +692,30 @@ export function dominantCapture(
       continue;
     }
     for (const name of names) {
-      const c = counts.get(name);
-      if (c == null) counts.set(name, {count: 1, viaClosure, example: el});
-      else c.count++;
+      let c = counts.get(name);
+      if (c == null) {
+        c = {count: 0, closures: 0, example: el, closure: null};
+        counts.set(name, c);
+      }
+      c.count++;
+      if (viaClosure) {
+        c.closures++;
+        c.closure ??= el;
+      }
     }
   }
   const top = [...counts].sort((a, b) => b[1].count - a[1].count)[0];
   if (top == null) return null;
+  // Most entries of the class reach it through closures: name it that way
+  // and trace one of those closures, whichever kind of entry came first.
+  const viaClosure = top[1].closures * 2 > top[1].count;
   return {
     className: top[0],
     count: top[1].count,
     sampled,
-    viaClosure: top[1].viaClosure,
-    example: top[1].example,
+    viaClosure,
+    example:
+      viaClosure && top[1].closure != null ? top[1].closure : top[1].example,
   };
 }
 
@@ -1029,9 +1045,9 @@ async function profileShownKeys(
   last: Map<string, CollectionStat>,
   localPath: string,
   snapshot: IHeapSnapshot | null,
-): Promise<void> {
+): Promise<IHeapSnapshot | null> {
   const entry = peekCensus(localPath);
-  if (entry != null && keysFromCache(shown, last, entry)) return;
+  if (entry != null && keysFromCache(shown, last, entry)) return snapshot;
   const graph =
     snapshot ??
     (await memlabUtils.getSnapshotFromFile(localPath, {
@@ -1040,6 +1056,39 @@ async function profileShownKeys(
     }));
   profileRowKeys(shown, last, graph);
   if (entry != null) storeKeyProfiles(shown, last, entry);
+  return graph;
+}
+
+/**
+ * The payload section for these rows on this exact file (path, size, mtime),
+ * so a repeated call on censused rungs is not a full parse of the last rung.
+ */
+const payloadCache = new Map<string, string[]>();
+const PAYLOAD_CACHE_MAX = 32;
+
+function payloadCacheKey(
+  localPath: string,
+  rows: readonly Row[],
+): string | null {
+  try {
+    const st = fs.statSync(localPath);
+    const sigs = rows
+      .slice(0, PAYLOAD_ROWS)
+      .map(r => r.moduleLabel ?? r.sig)
+      .join('\u0000');
+    return `${path.resolve(localPath)}|${st.size}|${st.mtimeMs}|${sigs}`;
+  } catch {
+    return null;
+  }
+}
+
+function rememberPayload(key: string | null, lines: string[]): void {
+  if (key == null) return;
+  if (payloadCache.size >= PAYLOAD_CACHE_MAX) {
+    const oldest = payloadCache.keys().next().value;
+    if (oldest != null) payloadCache.delete(oldest);
+  }
+  payloadCache.set(key, lines);
 }
 
 // `formatBytes` refuses negatives (it prints N/A), and an estimated delta can
@@ -1361,7 +1410,7 @@ export function registerCollectionDiff(server: McpServer): void {
         if (monotonic_only) rows = rows.filter(r => r.monotonic);
         const shown = rows.slice(0, limit);
         if (key_profile && lastLocal != null) {
-          await profileShownKeys(
+          lastSnapshot = await profileShownKeys(
             shown,
             perRung[perRung.length - 1],
             lastLocal,
@@ -1377,17 +1426,32 @@ export function registerCollectionDiff(server: McpServer): void {
         }
         let payloadLines: string[] = [];
         if (include_payload && lastLocal != null && shown.length > 0) {
-          const graph =
-            lastSnapshot ??
-            (await memlabUtils.getSnapshotFromFile(lastLocal, {
-              buildNodeIdIndex: true,
-              verbose: false,
-            }));
-          payloadLines = capturedPayloadLines(
-            shown,
-            perRung[perRung.length - 1],
-            graph,
-          );
+          const key = payloadCacheKey(lastLocal, shown);
+          const hit = key != null ? payloadCache.get(key) : undefined;
+          if (hit != null) {
+            payloadLines = hit;
+          } else {
+            if (lastSnapshot == null) {
+              armScanBudgetFor(
+                scaledTimeoutMs(
+                  fs.statSync(lastLocal).size / (1024 * 1024),
+                  timeout_ms,
+                ),
+              );
+            }
+            const graph =
+              lastSnapshot ??
+              (await memlabUtils.getSnapshotFromFile(lastLocal, {
+                buildNodeIdIndex: true,
+                verbose: false,
+              }));
+            payloadLines = capturedPayloadLines(
+              shown,
+              perRung[perRung.length - 1],
+              graph,
+            );
+            rememberPayload(key, payloadLines);
+          }
         }
         const showKeys = shown.some(r => r.keys != null);
         for (const r of shown.slice(0, 15)) {

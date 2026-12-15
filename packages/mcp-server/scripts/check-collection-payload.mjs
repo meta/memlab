@@ -80,6 +80,22 @@ test('closures count as the objects their scopes capture', () => {
   assert.equal(dominantCapture([blockFn]).className, 'StoreFixture');
 });
 
+test('closure capture is decided by the majority, not the first entry', () => {
+  const source = node('object', 'DataSourceFixture');
+  const elems = [source, ...Array.from({length: 5}, () => closureOver(source))];
+  const d = dominantCapture(elems);
+  assert.equal(d.className, 'DataSourceFixture');
+  assert.equal(d.count, 6);
+  assert.equal(d.viaClosure, true);
+  assert.equal(d.example.type, 'closure', 'the sample traces a closure');
+  const mostlyDirect = dominantCapture([
+    closureOver(source),
+    node('object', 'DataSourceFixture'),
+    node('object', 'DataSourceFixture'),
+  ]);
+  assert.equal(mostlyDirect.viaClosure, false);
+});
+
 class DataSourceFixture {
   constructor(i) {
     this.rows = [i];
@@ -155,4 +171,15 @@ test('a growing subscriber set is named by the class its closures capture', asyn
     off.content.map(c => c.text ?? '').join('\n'),
     /What the growing collections hold/,
   );
+  // Censused rungs again: the payload comes back without a fresh parse.
+  const again = await handler(
+    schema.parse({run_dir: dir, include_settle: false, limit: 50}),
+    {},
+  );
+  const againLine = again.content
+    .map(c => c.text ?? '')
+    .join('\n')
+    .split('\n')
+    .find(l => l.startsWith('- `') && l.includes('subscribers'));
+  assert.equal(againLine, line);
 });
