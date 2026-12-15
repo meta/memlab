@@ -314,3 +314,100 @@ test('suggestions count top-level list items only', () => {
   assert.equal(countSuggestions('- a\n* b\n+ c\n1. d\n2) e'), 5);
   assert.equal(countSuggestions('  - nested\n-not a list\nprose'), 0);
 });
+
+const {resetFeedbackStatusForTests} = await load('feedback-status.js');
+
+/** Run `fn` with `MEMLAB_FEEDBACK_STATUS_CMD` set to `cmd` (unset for null). */
+async function withStatusCmd(cmd, fn) {
+  const saved = process.env.MEMLAB_FEEDBACK_STATUS_CMD;
+  if (cmd == null) delete process.env.MEMLAB_FEEDBACK_STATUS_CMD;
+  else process.env.MEMLAB_FEEDBACK_STATUS_CMD = cmd;
+  resetFeedbackStatusForTests();
+  try {
+    return await fn();
+  } finally {
+    if (saved == null) delete process.env.MEMLAB_FEEDBACK_STATUS_CMD;
+    else process.env.MEMLAB_FEEDBACK_STATUS_CMD = saved;
+    resetFeedbackStatusForTests();
+  }
+}
+
+/** A status command that prints `body` and counts its runs in `<dir>/runs`. */
+function statusStub(body) {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'status.json'), JSON.stringify(body));
+  const cmd = `echo run >> '${path.join(dir, 'runs')}'; cat '${path.join(dir, 'status.json')}'`;
+  const runs = () =>
+    fs.existsSync(path.join(dir, 'runs'))
+      ? fs
+          .readFileSync(path.join(dir, 'runs'), 'utf8')
+          .split('\n')
+          .filter(Boolean).length
+      : 0;
+  return {cmd, runs};
+}
+
+test('without a status command, the prompt has no status and status mode says why', async () => {
+  await withStatusCmd(null, async () => {
+    const prompt = await call('memlab_feedback', {prompt: true});
+    assert.doesNotMatch(prompt.text, /What became of past feedback/);
+    const status = await call('memlab_feedback', {status: true});
+    assert.equal(status.isError, false);
+    assert.match(status.text, /sets no `MEMLAB_FEEDBACK_STATUS_CMD`/);
+  });
+  assert.equal(records().length, 0);
+});
+
+test('the prompt shows what became of past feedback, read once per process', async () => {
+  const stub = statusStub({
+    feedback: [
+      {
+        id: 'aaaa000000000001',
+        status: 'resolved',
+        resolution: {
+          status: 'resolved',
+          diffs: ['change-12'],
+          note: 'parse progress lines',
+          at: '2026-12-10T01:00:00Z',
+        },
+      },
+      {
+        id: 'aaaa000000000002',
+        status: 'declined',
+        note: 'out of scope',
+        resolved_at: '2026-12-11T01:00:00Z',
+      },
+      {id: 'aaaa000000000003', status: 'open'},
+      {id: 'aaaa000000000004', status: 'resolved', diffs: ['change-13']},
+      {status: 'open'},
+    ],
+  });
+  await withStatusCmd(stub.cmd, async () => {
+    const prompt = await call('memlab_feedback', {prompt: true});
+    assert.match(
+      prompt.text,
+      /\*\*What became of past feedback:\*\* 2 of 4 suggestion submission\(s\) resolved, 1 declined, 1 open\./,
+    );
+    assert.match(
+      prompt.text,
+      /- `aaaa000000000002` declined 2026-12-11 out of scope\n- `aaaa000000000001` resolved 2026-12-10 by change-12: parse progress lines/,
+    );
+    assert.match(prompt.text, /build on it rather than repeat it/);
+    const status = await call('memlab_feedback', {status: true});
+    assert.match(status.text, /^\*\*What became of past feedback:\*\*/);
+    assert.equal(stub.runs(), 1);
+  });
+  assert.equal(records().length, 0);
+});
+
+test('a status command that fails or prints no list is silent in the prompt', async () => {
+  for (const cmd of ['exit 3', "echo 'not json'", 'echo "{}"']) {
+    await withStatusCmd(cmd, async () => {
+      const prompt = await call('memlab_feedback', {prompt: true});
+      assert.equal(prompt.isError, false);
+      assert.doesNotMatch(prompt.text, /What became of past feedback/);
+      const status = await call('memlab_feedback', {status: true});
+      assert.match(status.text, /failed or printed no list/, cmd);
+    });
+  }
+});

@@ -829,7 +829,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_feedback',
-        'Before you finish a session that used memlab: send your suggestions for improving memlab (tools, skills, harness) to the leak-hunt runs app, one submission per call, scrubbed on this host. `prompt: true` returns what to cover; `areas` tags them; `round_dir` stores them with a round.',
+        'Before you finish a session that used memlab: send your suggestions for improving memlab (tools, skills, harness) to the leak-hunt runs app, one submission per call, scrubbed on this host. `prompt: true` returns what to cover (and, where the host reports it, what became of past feedback; `status: true` only that); `areas` tags them; `round_dir` stores them with a round.',
       ],
       [
         'memlab_validate_finding',

@@ -21,6 +21,10 @@ import {
   noteFeedbackSubmitted,
   unknownAreas,
 } from '../feedback.js';
+import {
+  feedbackStatusCommand,
+  feedbackStatusSummary,
+} from '../feedback-status.js';
 import {scrubNote} from '../note-scrub.js';
 import {sessionUsage} from '../perf-stats.js';
 import {
@@ -63,7 +67,13 @@ export function registerMemlabFeedback(server: McpServer): void {
         .boolean()
         .optional()
         .describe(
-          'true: return what the feedback should cover, and record nothing.',
+          'true: return what the feedback should cover (and, where the host reports it, what became of past feedback), and record nothing.',
+        ),
+      status: z
+        .boolean()
+        .optional()
+        .describe(
+          'true: return only what became of past feedback (resolved, declined, open), as `MEMLAB_FEEDBACK_STATUS_CMD` reports it, and record nothing.',
         ),
       text: z
         .string()
@@ -87,7 +97,23 @@ export function registerMemlabFeedback(server: McpServer): void {
     },
     async params => {
       try {
-        if (params.prompt === true) return toolResult(promptText(), null);
+        if (params.status === true) {
+          const lines = await feedbackStatusSummary();
+          return toolResult(
+            lines?.join('\n') ??
+              (feedbackStatusCommand() == null
+                ? 'No feedback status is available: this host sets no `MEMLAB_FEEDBACK_STATUS_CMD`.'
+                : 'No feedback status is available: `MEMLAB_FEEDBACK_STATUS_CMD` failed or printed no list.'),
+            null,
+          );
+        }
+        if (params.prompt === true) {
+          const lines = await feedbackStatusSummary();
+          return toolResult(
+            [promptText(), ...(lines != null ? ['', ...lines] : [])].join('\n'),
+            null,
+          );
+        }
         const text = params.text ?? '';
         if (text.trim() === '') {
           return errorResult(

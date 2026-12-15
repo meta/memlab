@@ -361,6 +361,13 @@ recorded, `memlab_server_status` says so and the first answer of a closing
 tool (the leak report, hunt report, round digest, verdict table or report
 lint) ends with a one-line pointer to it.
 
+A host that keeps what became of earlier feedback can show it to the agent:
+set `MEMLAB_FEEDBACK_STATUS_CMD` to a command that prints a JSON list of
+`{id, status, note, diffs, resolved_at}`. `memlab_feedback({prompt: true})`
+then adds how many past submissions were resolved, declined or are still
+open, with the latest resolutions, and `memlab_feedback({status: true})`
+returns only that. Without the command, or when it fails, nothing is added.
+
 A wrapper that uploads the session records `--record` writes can report each
 attempt in a JSON status file, `MEMLAB_UPLOAD_STATUS_FILE`:
 `{at, exit, rounds: [{round_key, label, status, error}], error, fix, log}`,
