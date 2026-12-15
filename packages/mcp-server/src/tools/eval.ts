@@ -21,6 +21,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import vm from 'node:vm';
+import v8 from 'node:v8';
 import memlabCore from '@memlab/core';
 const {utils, NumericSet} = memlabCore;
 import {
@@ -33,6 +34,7 @@ import {cachedDevReach} from './dev-artifacts.js';
 import {sizeInput, withSizeHint} from '../byte-size.js';
 import {spillResult} from '../result-spill.js';
 import {compactMarkdownTable} from '../terse-output.js';
+import {structuredResult} from '../structured.js';
 import {withSnapshotRef} from '../snapshot-ref.js';
 import {rankMatches} from './match-object.js';
 import {minifiedSignal} from '../minified.js';
@@ -691,6 +693,51 @@ class BudgetExceeded extends Error {
   }
 }
 
+/** Which limit stopped an eval. */
+export type EvalStop = 'timeout' | 'max_nodes' | 'memory';
+
+/**
+ * An eval runs in the server's own V8 heap, beside every resident snapshot,
+ * so a walk that accumulates without bound takes the whole session down when
+ * it runs out. The walks stop once the heap passes this share of its limit.
+ */
+export const EVAL_HEAP_FRACTION = 0.9;
+let evalHeapFraction = EVAL_HEAP_FRACTION;
+export function setEvalHeapFractionForTest(fraction: number): void {
+  evalHeapFraction = fraction;
+}
+/** Node and edge visits between two heap readings. */
+const HEAP_CHECK_MASK = (1 << 16) - 1;
+let heapTicks = 0;
+let memoryStop: {usedBytes: number; limitBytes: number} | null = null;
+
+function mbText(bytes: number): string {
+  return `${formatNumber(Math.round(bytes / (1024 * 1024)))} MB`;
+}
+
+class MemoryExceeded extends Error {
+  constructor(stop: {usedBytes: number; limitBytes: number}) {
+    super(
+      `the server heap reached ${mbText(stop.usedBytes)} of its ${mbText(stop.limitBytes)} limit`,
+    );
+    this.name = 'MemoryExceeded';
+  }
+}
+
+/** Throws `MemoryExceeded` once the heap is past `evalHeapFraction`. */
+function heapTick(): void {
+  if (memoryStop != null) throw new MemoryExceeded(memoryStop);
+  if ((++heapTicks & HEAP_CHECK_MASK) !== 0) return;
+  const s = v8.getHeapStatistics();
+  if (
+    s.heap_size_limit > 0 &&
+    s.used_heap_size > evalHeapFraction * s.heap_size_limit
+  ) {
+    memoryStop = {usedBytes: s.used_heap_size, limitBytes: s.heap_size_limit};
+    throw new MemoryExceeded(memoryStop);
+  }
+}
+
 const NODE_PROPERTY_ALIASES: Record<string, string> = {
   referrer_count: 'numOfReferrers',
 };
@@ -1286,6 +1333,8 @@ let edgeSkips: EdgeSkipTally = {
 let evalContext: vm.Context | null = null;
 
 function resetEdgeSkips(): void {
+  heapTicks = 0;
+  memoryStop = null;
   edgeSkips = {iteration: 0, malformed: 0, target: 0, firstError: null};
   idMisses = new Map();
   walkStats = {edges: 0, startedAt: Date.now()};
@@ -1723,6 +1772,7 @@ function wrapEdgeIterable(iterable: unknown): unknown {
               continue;
             }
             walkStats.edges++;
+            heapTick();
             return {done: false, value: wrapEdge(result.value)};
           }
         },
@@ -1810,6 +1860,7 @@ function admitNode(budget: VisitBudget, node: unknown): boolean {
     budget.exceeded = true;
     throw new BudgetExceeded(budget.max);
   }
+  heapTick();
   return true;
 }
 
@@ -1838,6 +1889,7 @@ function* iterateEdges(
       throw new BudgetExceeded(budget.max);
     }
     walkStats.edges++;
+    heapTick();
     yield wrapEdge(edges.get(i));
   }
 }
@@ -2907,7 +2959,8 @@ export function registerEval(server: McpServer): void {
       'result = {count: ids.length, distinct: Object.keys(sigs).length};\n```\n' +
       '**Multi-step exploration:** pass `save_as` to keep a result set server-side and `helpers.load(name)` to read it back in a later call, so intermediate id lists never have to be printed to the transcript. `mode:"list_saved"` lists them. ' +
       'Runs on a LIGHT snapshot too (counts, names, types, self sizes, string values, edge walks). Code referencing retained sizes, dominators or path edges is refused up front there rather than returning zeros. ' +
-      'Pass `max_nodes` to bound a full-heap walk — on overrun the partial `result` is returned with a warning instead of failing, so a broad scan is safe to attempt. Every call reports `nodes_visited`.',
+      'Pass `max_nodes` to bound a full-heap walk — on overrun the partial `result` is returned with a warning instead of failing, so a broad scan is safe to attempt. Every call reports `nodes_visited`. ' +
+      '**Limits and their defaults:** `timeout_ms` scales with the graph (60 s floor, ~1 s per 40k nodes); `max_nodes` is 6 full passes (at least 20,000,000 visits); a walk stops when the server heap passes 90% of its limit; `max_result_bytes` is 8 KB. A run a limit stopped returns its partial `result` with `structuredContent.error = {kind: "timeout" | "max_nodes" | "memory", limit, elapsed_ms, nodes_visited, edges_visited, partial}`, or that error alone (an error result) when there was nothing to return.',
     {
       mode: z
         .enum(['eval', 'describe_env', 'recipes', 'list_saved', 'lint'])
@@ -3651,7 +3704,7 @@ export async function runEval({
    * tabulates it. `stopped`: the run was cut short at its wall clock or its
    * `max_nodes`, so the value is a floor, not a reading.
    */
-  onResult?: (value: unknown, stopped: 'timeout' | 'max_nodes' | null) => void;
+  onResult?: (value: unknown, stopped: EvalStop | null) => void;
   /**
    * `helpers.rung` for this run (`memlab_eval_across` passes each rung's).
    * Unset: read from the active snapshot's file name.
@@ -7856,6 +7909,7 @@ export async function runEval({
     // A budget abort is a controlled stop, not a failure: whatever the code
     // had already assigned to `result` is still returned, annotated below.
     let wallClockTimedOut = false;
+    let memoryStopped = false;
     let salvagedNames: string[] = [];
     const reserved = new Set(Object.keys(sandbox));
     try {
@@ -7907,6 +7961,8 @@ export async function runEval({
         }
         if (sandbox.result === undefined) throw err;
         wallClockTimedOut = true;
+      } else if (err instanceof MemoryExceeded) {
+        memoryStopped = true;
       } else if (!(err instanceof BudgetExceeded)) {
         // Keyed on the error itself, never on `budget.exceeded`: code that
         // catches the abort and then throws for an unrelated reason must
@@ -7918,6 +7974,14 @@ export async function runEval({
     // Actionable hint when nothing was assigned to `result` (the #1 user
     // error — code that `return`s a value or runs a value-returning IIFE
     // never populates `result`, so output is silently "undefined").
+    if (memoryStopped && sandbox.result === undefined) {
+      return limitErrorResult(
+        `Walk stopped: ${memoryStop != null ? new MemoryExceeded(memoryStop).message : 'the server heap neared its limit'} (an eval may take it to ${Math.round(evalHeapFraction * 100)}%), and the code assigned no \`result\`. ` +
+          'An eval runs in the server process, beside every resident snapshot, so running out would end the session. ' +
+          'Accumulate less (counts rather than node lists), unload snapshots you are done with, or assign to `result` before the loop so a stop returns what was gathered.',
+        limitError('memory', budget, timeout_ms, false),
+      );
+    }
     if (
       sandbox.result === undefined &&
       consoleOutput.length === 0 &&
@@ -7951,16 +8015,21 @@ export async function runEval({
       save_as != null &&
       !budget.exceeded &&
       !wallClockTimedOut &&
+      !memoryStopped &&
       !nothingToSave
     ) {
       setSavedResult(save_as, detachHeapObjects(sandbox.result), currentHandle);
       dropPopulationAcross(save_as);
     }
 
-    onResult?.(
-      sandbox.result,
-      wallClockTimedOut ? 'timeout' : budget.exceeded ? 'max_nodes' : null,
-    );
+    const stopped: EvalStop | null = wallClockTimedOut
+      ? 'timeout'
+      : budget.exceeded
+        ? 'max_nodes'
+        : memoryStopped
+          ? 'memory'
+          : null;
+    onResult?.(sandbox.result, stopped);
     const budgetBytes = max_result_bytes ?? MAX_OUTPUT_SIZE;
     let safeResult: unknown;
     try {
@@ -8123,13 +8192,14 @@ export async function runEval({
       const producedNothing =
         sandbox.result === undefined || sandbox.result === null;
       if (producedNothing) {
-        return errorResult(
+        return limitErrorResult(
           `Walk aborted after ${formatNumber(budget.max)} node visits (max_nodes) and the code assigned no \`result\`. ` +
             'Refusing to return the empty value: an aborted walk that produced nothing is indistinguishable from a genuine empty result, ' +
             'and reads as "this pattern is not in the heap".\n\n' +
             `This snapshot has ${formatNumber(getSnapshotMetadata()?.nodeCount ?? 0)} nodes, so the default budget allows ~6 full passes. ` +
             'Either raise `max_nodes`, narrow the scan with an indexed helper (`helpers.byClass` / `byTypename` / `withProp`) instead of a full ' +
             '`snapshot.nodes` walk, or assign to `result` incrementally so a partial answer is still meaningful — then re-run.',
+          limitError('max_nodes', budget, timeout_ms, false),
         );
       }
       footer.push(
@@ -8236,11 +8306,22 @@ export async function runEval({
           'how a multi-step investigation avoids printing ids into the transcript.',
       );
     }
+    if (memoryStopped) {
+      footer.push(
+        `⚠️ MEMORY LIMIT — the walk was stopped: ${memoryStop != null ? new MemoryExceeded(memoryStop).message : 'the server heap neared its limit'} (an eval may take it to ${Math.round(evalHeapFraction * 100)}%). The value above is PARTIAL. ` +
+          'Accumulate less (counts rather than node lists), or unload snapshots you are done with.' +
+          (save_as != null ? ` Not saved as "${save_as}".` : ''),
+      );
+    }
     if (footer.length > 0) {
       output += '\n\n--- ' + footer.join('\n');
     }
 
-    return toolResult(output);
+    return stopped != null
+      ? structuredResult(output, {
+          error: limitError(stopped, budget, timeout_ms, true),
+        })
+      : toolResult(output);
   } catch (err) {
     const tagged = (err as {memlabWrapperLines?: unknown} | null)
       ?.memlabWrapperLines;
@@ -8253,8 +8334,9 @@ export async function runEval({
           })
         : null;
     if (isScriptTimeout(err)) {
-      return errorResult(
-        new Error(timedOutMessage(code ?? '', timeout_ms, budget)),
+      return limitErrorResult(
+        timedOutMessage(code ?? '', timeout_ms, budget),
+        limitError('timeout', budget, timeout_ms, false),
       );
     }
     return errorResult(new Error(actionableEvalError(err, loc)));
@@ -8338,6 +8420,46 @@ function measureFullWalk(
     perCallMs: times.length > 0 ? times[Math.floor(times.length / 2)] : null,
     sampled: times.length,
   };
+}
+
+/**
+ * `structuredContent.error` of an eval a limit stopped: which limit, its
+ * value (ms, node visits, or heap bytes), and what the run did before it.
+ * `partial` is true when the partial `result` was returned.
+ */
+function limitError(
+  kind: EvalStop,
+  budget: VisitBudget,
+  timeoutMs: number | undefined,
+  partial: boolean,
+): Record<string, unknown> {
+  const limit =
+    kind === 'timeout'
+      ? (timeoutMs ?? null)
+      : kind === 'max_nodes'
+        ? budget.max
+        : memoryStop != null
+          ? Math.round(evalHeapFraction * memoryStop.limitBytes)
+          : null;
+  return {
+    kind,
+    limit,
+    elapsed_ms: Date.now() - walkStats.startedAt,
+    nodes_visited: budget.visited,
+    edges_visited: walkStats.edges,
+    partial,
+    ...(kind === 'memory' && memoryStop != null
+      ? {
+          heap_used_bytes: memoryStop.usedBytes,
+          heap_limit_bytes: memoryStop.limitBytes,
+        }
+      : {}),
+  };
+}
+
+/** An error result that also carries `structuredContent.error`. */
+function limitErrorResult(text: string, error: Record<string, unknown>) {
+  return {...errorResult(new Error(text)), structuredContent: {error}};
 }
 
 /** What a timed-out run did before it was stopped, as one JSON line. */
@@ -9155,6 +9277,7 @@ function describeEnvLines(): string[] {
     'Typical shape: call 1 `save_as:"candidates"` builds the id list; call 2 does `const ids = helpers.load("candidates");` and measures them; call 3 traces only the survivors.',
     '',
     '## Traversal budget',
+    `Limits: \`timeout_ms\` (default scaled: 60 s floor, ~1 s per 40k nodes), \`max_nodes\` (default 6 full passes, at least 20,000,000), and the server heap (walks stop past ${Math.round(EVAL_HEAP_FRACTION * 100)}% of its limit, since an eval shares the process with every resident snapshot). Whichever stops a run is reported as \`structuredContent.error = {kind: "timeout" | "max_nodes" | "memory", limit, elapsed_ms, nodes_visited, edges_visited, partial}\` beside the partial \`result\`, or alone in an error result when there was nothing to return.`,
     'Every call reports `nodes_visited`. Pass `max_nodes` to bound a `snapshot.nodes.forEach` walk: on overrun the walk aborts and the PARTIAL `result` is returned with a warning rather than failing, so a broad exploratory scan is safe to attempt. A partial result is never saved by `save_as`.',
     '**The budget is CUMULATIVE across the whole eval, not per walk.** Two `snapshot.nodes.forEach` passes over a 6.5M-node graph is 13M visits and aborts against the 9M default — a measured session lost a pass to exactly that. Use `helpers.walk` to fuse several questions into ONE pass:',
     '```',

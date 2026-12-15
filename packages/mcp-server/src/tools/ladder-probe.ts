@@ -26,7 +26,12 @@ import {
   pathsHeader,
   toolResult,
 } from '../utils.js';
-import {runEval, scaledWalkBudget, storedFnSources} from './eval.js';
+import {
+  runEval,
+  scaledWalkBudget,
+  storedFnSources,
+  type EvalStop,
+} from './eval.js';
 import {snapshotExists} from '../snapshot-index.js';
 import {resolveLadderPaths} from './ladder.js';
 import fs from 'fs';
@@ -578,7 +583,7 @@ export async function probeRung(
       const budget = maxNodes ?? scaledWalkBudget();
       for (const metric of metrics) {
         try {
-          let stopped: 'timeout' | 'max_nodes' | null = null;
+          let stopped: EvalStop | null = null;
           const res = await runEval({
             mode: 'eval',
             code: metric.code,
@@ -599,8 +604,10 @@ export async function probeRung(
                   error:
                     (stopped === 'timeout'
                       ? `probe timed out after ${timeoutMs}ms`
-                      : `probe walk stopped at max_nodes (${budget})`) +
-                    `, so its value${value == null ? '' : ` ${value}`} is a partial floor, not a reading; raise ${stopped === 'timeout' ? 'timeout_ms' : 'max_nodes'} or narrow the probe`,
+                      : stopped === 'memory'
+                        ? 'probe walk stopped at the server memory limit'
+                        : `probe walk stopped at max_nodes (${budget})`) +
+                    `, so its value${value == null ? '' : ` ${value}`} is a partial floor, not a reading; ${stopped === 'memory' ? 'accumulate less' : `raise ${stopped === 'timeout' ? 'timeout_ms' : 'max_nodes'}`} or narrow the probe`,
                 }
               : value == null
                 ? {

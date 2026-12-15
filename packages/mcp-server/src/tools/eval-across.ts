@@ -878,7 +878,7 @@ async function runEvalAcross({
                   stopped == null
                     ? growthInput(v)
                     : {
-                        error: `stopped at its ${stopped === 'timeout' ? 'timeout' : 'max_nodes'} with a partial value, which is not a reading`,
+                        error: `stopped at its ${stopped === 'timeout' ? 'timeout' : stopped === 'memory' ? 'memory limit' : 'max_nodes'} with a partial value, which is not a reading`,
                       };
               }
               if (format === 'json') {

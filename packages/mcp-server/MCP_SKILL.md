@@ -377,6 +377,12 @@ violating them yields opaque errors:
   dropped on unload): build an index once with `ctx.idx ??= new Map(...)`.
 - **Two snapshots in one eval:** `compare_to: <handle|path>` binds `a` (active)
   and `b`; `h.match(nodeOfA)` finds its counterpart in `b` (ids differ per capture).
+- **Limits (defaults):** `timeout_ms` scaled (60 s floor, ~1 s per 40k nodes),
+  `max_nodes` 6 full passes (>= 20M), the server heap at 90% of its limit,
+  `max_result_bytes` 8 KB. A stopped run returns `structuredContent.error =
+  {kind: "timeout"|"max_nodes"|"memory", limit, elapsed_ms, nodes_visited,
+  edges_visited, partial}` with the partial `result`, or as an error when
+  nothing was assigned.
 - **Return rows as `{table: rows, total}`** to get one compact markdown table
   ("showing N of total", bounded by `max_result_bytes`) instead of indented JSON.
 - Run `memlab_eval({mode:"describe_env"})` to print the in-scope globals, the

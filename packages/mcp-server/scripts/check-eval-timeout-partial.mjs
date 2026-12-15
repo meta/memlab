@@ -13,7 +13,9 @@
  * `result`, or the code's top-level variables when `result` was never
  * assigned, plus `{edges_visited, nodes_visited, elapsed_ms}`; a node's
  * `references` / `referrers` iterate lazily over the snapshot's edge arrays;
- * the lint pass estimates a per-edge `stableKey` loop (eval-cost.ts).
+ * the lint pass estimates a per-edge `stableKey` loop (eval-cost.ts). A run
+ * that a limit stopped (timeout, max_nodes, server memory) also carries
+ * `structuredContent.error = {kind, limit, elapsed_ms, nodes_visited, ...}`.
  *
  *   npm run build-pkg && node scripts/check-eval-timeout-partial.mjs
  *
@@ -37,7 +39,12 @@ if (!fs.existsSync(path.join(dist, 'tools', 'eval.js'))) {
   process.exit(1);
 }
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
-const {lazyEdgesForTest, runEval} = await load('tools/eval.js');
+const {
+  lazyEdgesForTest,
+  runEval,
+  setEvalHeapFractionForTest,
+  EVAL_HEAP_FRACTION,
+} = await load('tools/eval.js');
 const {FULL_HEAP_WALK, edgeLoopCostHints, pathWalksPerEdge} =
   await load('eval-cost.js');
 const {withSnapshotAt} = await load('snapshot-borrow.js');
@@ -78,6 +85,7 @@ async function evalOn(args) {
     value: value === undefined ? undefined : JSON.parse(JSON.stringify(value)),
     text,
     isError: r.isError === true,
+    error: r.structuredContent?.error,
   };
 }
 
@@ -142,6 +150,87 @@ test('a timeout keeps the partial result and reports edges, nodes, elapsed', asy
   assert.ok(stats.edges_visited >= value.seen, text);
   assert.ok(stats.elapsed_ms >= 300, text);
   assert.equal(typeof stats.nodes_visited, 'number');
+});
+
+test('a stopped run reports which limit as structuredContent.error', async () => {
+  const timeout = await evalOn({
+    code: `${dict} const n = snapshot.getNodeById(dict); result = {seen: 0}; for (;;) { for (const e of n.references) result.seen++; }`,
+    timeout_ms: 300,
+  });
+  assert.equal(timeout.error.kind, 'timeout', timeout.text);
+  assert.equal(timeout.error.limit, 300);
+  assert.equal(timeout.error.partial, true);
+  assert.ok(timeout.error.edges_visited > 0);
+  assert.ok(timeout.error.elapsed_ms >= 200);
+  const nothing = await evalOn({
+    code: 'for (;;) {} result = 1;',
+    timeout_ms: 300,
+  });
+  assert.equal(nothing.isError, true);
+  assert.deepEqual(
+    [nothing.error.kind, nothing.error.limit, nothing.error.partial],
+    ['timeout', 300, false],
+  );
+  const walk =
+    'result = {n: 0}; snapshot.nodes.forEach(() => { result.n++; });';
+  const nodes = await evalOn({code: walk, max_nodes: 1000});
+  assert.deepEqual(
+    [
+      nodes.error.kind,
+      nodes.error.limit,
+      nodes.error.partial,
+      nodes.error.nodes_visited,
+    ],
+    ['max_nodes', 1000, true, 1001],
+    nodes.text,
+  );
+  assert.equal(nodes.value.n, 1000);
+  const noValue = await evalOn({
+    code: 'let n = 0; snapshot.nodes.forEach(() => { n++; }); result = n;',
+    max_nodes: 1000,
+  });
+  assert.equal(noValue.isError, true, noValue.text);
+  assert.deepEqual(
+    [noValue.error.kind, noValue.error.partial],
+    ['max_nodes', false],
+  );
+  const clean = await evalOn({code: 'result = 1;'});
+  assert.equal(clean.error, undefined, clean.text);
+});
+
+test('a walk past the server heap limit stops with kind "memory"', async () => {
+  assert.equal(EVAL_HEAP_FRACTION, 0.9);
+  setEvalHeapFractionForTest(1e-6);
+  try {
+    const partial = await evalOn({
+      code: 'result = {n: 0}; snapshot.nodes.forEach(() => { result.n++; });',
+    });
+    assert.equal(partial.isError, false, partial.text);
+    assert.equal(partial.error.kind, 'memory', partial.text);
+    assert.equal(partial.error.partial, true);
+    assert.ok(partial.error.heap_used_bytes > 0);
+    assert.equal(
+      partial.error.limit,
+      Math.round(1e-6 * partial.error.heap_limit_bytes),
+    );
+    assert.ok(partial.value.n > 0 && partial.value.n <= 65536, partial.text);
+    assert.match(
+      partial.text,
+      /MEMORY LIMIT — the walk was stopped: the server heap reached/,
+    );
+    const none = await evalOn({
+      code: 'let n = 0; snapshot.nodes.forEach(() => { n++; }); result = n;',
+    });
+    assert.equal(none.isError, true, none.text);
+    assert.deepEqual([none.error.kind, none.error.partial], ['memory', false]);
+    assert.match(none.text, /and the code assigned no `result`/);
+  } finally {
+    setEvalHeapFractionForTest(EVAL_HEAP_FRACTION);
+  }
+  const after = await evalOn({
+    code: 'result = {n: 0}; snapshot.nodes.forEach(() => { result.n++; });',
+  });
+  assert.equal(after.error, undefined, after.text);
 });
 
 test('a timeout before `result =` returns the top-level variables', async () => {
