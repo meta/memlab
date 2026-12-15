@@ -227,6 +227,7 @@ export interface ExternalGateState {
 export function outOfBandGatingCheck(
   summary: NonNullable<RunManifest['gating_summary']>,
   external: ExternalGateState | null | undefined,
+  ab = false,
 ): AuditCheck {
   const declared = summary.declared ?? 0;
   const names = (summary.server_side ?? [])
@@ -261,12 +262,17 @@ export function outOfBandGatingCheck(
   const serverSide =
     ' The app gates server-side, so the runner applies nothing in-page.';
   if (external == null) {
+    // An A/B compares a fix arm against a control: with nothing showing the
+    // fix's gates were on, the comparison may be of two control arms.
     return {
       name: 'gating',
-      status: 'caveat',
+      status: ab ? 'blocking' : 'caveat',
       detail:
         `${lead}: there is no gate_state.json next to run.json, so nothing shows ` +
-        'the declared gates were on.' +
+        'the declared gates were on' +
+        (ab
+          ? ', and this is an A/B round, whose fix arm may have run with the fix off.'
+          : '.') +
         serverSide +
         ' Verify them at runtime and write gate_state.json (keys: verified_in_page, ' +
         'verified_via_resolved_config, not_verified).',
@@ -536,7 +542,7 @@ export function auditManifest(
     summary.verified == null &&
     (m.gating_mechanism === 'gk_allowlist' || summary.server_side != null)
   ) {
-    checks.push(outOfBandGatingCheck(summary, external));
+    checks.push(outOfBandGatingCheck(summary, external, abArms(m) != null));
   } else if (summary?.declared != null && summary.declared > 0) {
     const verified = summary.verified ?? 0;
     const absent = summary.absent ?? 0;

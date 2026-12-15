@@ -540,6 +540,24 @@ test('server-side gates are verified from gate_state.json, not assumed', () => {
   assert.equal(hidden.status, 'blocking');
   assert.match(hidden.detail, /1 gate\(s\) read back as FALSE \(gate_a\)/);
 
+  // An A/B round with no gate_state.json may have run its fix arm with the
+  // fix off: that blocks, where a plain round only caveats.
+  const abNone = gating(
+    auditManifest({
+      ...serverSide(),
+      ab: {off: {rungs: [0, 1]}, on: {rungs: [2, 3]}},
+    }),
+  );
+  assert.equal(abNone.status, 'blocking');
+  assert.match(
+    abNone.detail,
+    /this is an A\/B round, whose fix arm may have run/,
+  );
+  assert.equal(
+    gating(auditManifest({...serverSide(), ab: {}})).status,
+    'caveat',
+  );
+
   // A runner that applied its gates in-page keeps its own summary.
   assert.equal(gating(auditManifest(base(), state)).status, 'ok');
   assert.match(
