@@ -66,6 +66,7 @@ const SESSION_TOOLS = new Set([
  * one study, each time right after a sibling tool had accepted it.
  */
 const OPTIONAL_MULTI_SNAPSHOT_TOOLS = new Set([
+  'memlab_allocation_sites',
   'memlab_detached_dom',
   'memlab_sweep',
 ]);

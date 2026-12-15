@@ -299,7 +299,7 @@ On a minified build, variable names are mangled but record fields are not. A pro
 
 ## Getting a Heap Snapshot
 
-Both `.heapsnapshot` files and `.heaptimeline` files (snapshots recorded with allocation tracking on) load, and either suffix may be left off a handle. `memlab_allocation_sites` reads the allocation stacks such a capture carries.
+Both `.heapsnapshot` files and `.heaptimeline` files (snapshots recorded with allocation tracking on) load, and either suffix may be left off a handle. `memlab_allocation_sites` reads the allocation stacks such a capture carries. Given a hunt round's `run_dir`, it reads the rung that round's run.json `alloc_rung` names (a final rung the runner captured with allocation tracking on over its last cycles), so `class_name` of a class that grows names the line of code its new instances come from.
 
 ### Chrome DevTools
 
