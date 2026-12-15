@@ -350,6 +350,28 @@ function taggedEdge(
   return tag !== '' ? `${name} ${tag}` : name;
 }
 
+/**
+ * A production path's steps as trace items. The cut graph names a weak edge
+ * `name (weak)` for its own printers; here the edge type carries it, and the
+ * trace adds `[weak]` itself, so the suffix is dropped.
+ */
+export function productionPathItems(
+  steps: ReadonlyArray<{node: IHeapNode; edgeName: string; edgeType?: string}>,
+): PathStep[] {
+  return steps.map((st, i) => ({
+    node: st.node,
+    ...(i < steps.length - 1
+      ? {
+          edgeName:
+            st.edgeType === 'weak'
+              ? st.edgeName.replace(/ \(weak\)$/, '')
+              : st.edgeName,
+          edgeType: st.edgeType,
+        }
+      : {}),
+  }));
+}
+
 /** memlab's shortest path to `node` (the `pathEdge` chain), root first. */
 function pathEdgeSteps(node: IHeapNode): PathStep[] {
   const visited = new Set<number>([node.id]);
@@ -794,12 +816,7 @@ export function registerRetainerTrace(server: McpServer): void {
         const devShortest = reverseItems;
         const rerouted = exclude_dev && production?.kind === 'found';
         if (exclude_dev && production?.kind === 'found') {
-          reverseItems = production.steps.map((st, i) => ({
-            node: st.node,
-            ...(i < production.steps.length - 1
-              ? {edgeName: st.edgeName, edgeType: st.edgeType}
-              : {}),
-          }));
+          reverseItems = productionPathItems(production.steps);
         }
         const ephemeronOnly =
           strong_only &&

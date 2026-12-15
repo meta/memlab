@@ -40,6 +40,7 @@ const {
   compactRetainerHops,
   formatCompactHops,
   retainerFixSentence,
+  productionPathItems,
 } = await load('tools/retainer-trace.js');
 const {registerLoadSnapshot} = await load('tools/load-snapshot.js');
 const {getSnapshot} = await load('heap-state.js');
@@ -633,5 +634,24 @@ test('the ephemeron key trace follows exclude_dev and labels a dev-only strong p
   assert.match(
     keyPath(fallback),
     /\._debugStack → EphemeronKeyFixture @\d+.*No strong path avoids DEV edges/,
+  );
+});
+
+test('a rerouted weak hop is tagged once, by its edge type', () => {
+  const a = {id: 1, name: 'A'};
+  const b = {id: 2, name: 'B'};
+  const c = {id: 3, name: 'C'};
+  const items = productionPathItems([
+    {node: a, edgeName: 'ref (weak)', edgeType: 'weak'},
+    {node: b, edgeName: 'keep', edgeType: 'property'},
+    {node: c, edgeName: ''},
+  ]);
+  assert.deepEqual(
+    items.map(i => [i.edgeName, i.edgeType]),
+    [
+      ['ref', 'weak'],
+      ['keep', 'property'],
+      [undefined, undefined],
+    ],
   );
 });
