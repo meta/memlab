@@ -1244,6 +1244,21 @@ function evalCtx(): Record<string, unknown> {
 
 /** `helpers.<name>` or `h.<name>` in eval code. */
 const HELPER_REF = /(?:\bhelpers|(?<![\w$.])h)\.([A-Za-z_][A-Za-z0-9_]*)/g;
+const HELPERS_ONLY_REF = /\bhelpers\.([A-Za-z_][A-Za-z0-9_]*)/g;
+
+/**
+ * A binding of its own named `h` (a parameter or a variable, as in
+ * `hits.map(h => h.id)`) shadows the shorthand, so its properties are not
+ * helper names.
+ */
+const OWN_H_BINDING =
+  /(?:\b(?:const|let|var)\s+h\b|(?<![\w$.])h\s*=>|\(\s*(?:[\w$]+\s*,\s*)*h\s*(?:,[^()]*)?\)\s*=>|\bfunction\b[^(]*\((?:[^()]*,)?\s*h\s*(?:[,=)]))/;
+
+/** Helper names the code references, ignoring `h.` when `h` is its own. */
+function helperRefs(code: string): string[] {
+  const re = OWN_H_BINDING.test(code) ? HELPERS_ONLY_REF : HELPER_REF;
+  return [...new Set([...code.matchAll(re)].map(m => m[1]))];
+}
 
 /** Names people reach for, mapped to the helper that already does it. */
 const HELPER_SYNONYMS: Record<string, string> = {
@@ -8856,9 +8871,7 @@ function lintEval(
     );
   }
 
-  const referenced = [
-    ...new Set([...code.matchAll(HELPER_REF)].map(m => m[1])),
-  ].sort();
+  const referenced = helperRefs(code).sort();
   if (referenced.length > 0) {
     lines.push(`- **Helpers referenced:** ${referenced.join(', ')}.`);
     const table: readonly string[] = HELPER_NAMES;
@@ -8939,9 +8952,7 @@ export const LINT_REFUSED = 'Refused before the scan:';
 function lintRefusals(source: string, helperNames: string[]): string[] {
   const code = stripComments(source);
   const out: string[] = [];
-  const unknown = [
-    ...new Set([...code.matchAll(HELPER_REF)].map(m => m[1])),
-  ].filter(n => !helperNames.includes(n));
+  const unknown = helperRefs(code).filter(n => !helperNames.includes(n));
   for (const name of unknown) {
     const lower = name.toLowerCase();
     const synonym = HELPER_SYNONYMS[name];

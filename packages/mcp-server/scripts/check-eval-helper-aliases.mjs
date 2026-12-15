@@ -435,6 +435,25 @@ test('h is helpers, and the lint reads h.<name> like helpers.<name>', async () =
   assert.equal(shadowed.value, 3, shadowed.text);
 });
 
+test('a local h of its own is not read as the helpers shorthand', async () => {
+  for (const code of [
+    'result = [{id: 4}, {id: 5}].map(h => h.id);',
+    'result = [{id: 4}].map((h, i) => h.id + i);',
+    'const h = {id: 7}; result = h.id;',
+    'function pick(h) { return h.id; } result = pick({id: 9});',
+  ]) {
+    const r = await evalOn({code});
+    assert.equal(r.isError, false, `${code}\n${r.text}`);
+    assert.doesNotMatch(r.text, /does not exist/, code);
+  }
+  // `helpers.` is still checked when `h` is a local.
+  const bad = await evalOn({
+    code: 'result = [1].map(h => h.id); helpers.retainedd(1);',
+  });
+  assert.equal(bad.isError, true, bad.text);
+  assert.match(bad.text, /`helpers\.retainedd` does not exist/);
+});
+
 test('retained, closureVars and str answer as their targets', async () => {
   const {value, text} = await evalOn({
     code:
