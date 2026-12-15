@@ -80,6 +80,12 @@ The assistant picks the tools, runs them, and explains what it finds.
   or `memlab_dev_artifacts`, or list it as `dev_roots` in the run's
   `run.json`. Memory that only it keeps alive then counts as development
   tooling, and the app's growth leaves it out.
+- **Is a leak that no class names still a finding?** A population a probe
+  counts, such as the pending updates one React component piles up, is
+  shared with every other component's and never ranks in a class table. When
+  it grows steadily across the series, the probe and the leak report list it
+  as a finding with its own id, so it can be looked up in the finding index
+  and a fix can be registered against it.
 - **Which tool explains this growth?** For each class that grows, the leak
   report names the dedicated tool to run next (listener duplicates, detached
   DOM, pending promises, timers, React update queues), with its arguments

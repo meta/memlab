@@ -22,6 +22,8 @@ import {
   withKnownColumn,
 } from '../app-families.js';
 import {structuredResult} from '../structured.js';
+import {probeFindingLines, probeFindingsFor} from '../probe-findings.js';
+import type {ProbeFinding} from '../probe-findings.js';
 import {
   explainedTotals,
   familiesSection,
@@ -1263,6 +1265,28 @@ export function registerLeakReport(server: McpServer): void {
             );
           }
         }
+        // What a probe (`memlab_react_update_queues`) found growing on these
+        // same rungs: populations no class row can name.
+        const probeFound: ProbeFinding[] =
+          probeFindingsFor(
+            steps.map(st => st.localPath),
+            run_dir,
+          ) ?? [];
+        lines.push(...probeFindingLines(probeFound, ladderAxis != null));
+        const probeRecord = probeFound.map(f => ({
+          kind: f.kind,
+          fingerprint: f.fingerprint,
+          keys: Object.fromEntries(
+            Object.entries(f.keys).map(([k, v]) => [
+              k,
+              recordLabel(v, 'object'),
+            ]),
+          ),
+          counts: f.counts,
+          slope: f.slope,
+          r2: f.r2,
+          retained_bytes: f.retained_bytes,
+        }));
         if (n === 2) {
           lines.push(
             '> ⚠️ **Only 2 snapshots: "↑ every step" is monotonic by construction** and cannot separate a real trend from a single GC-band sample. Capture at least a third rung before treating anything here as a leak.',
@@ -1279,6 +1303,7 @@ export function registerLeakReport(server: McpServer): void {
             idle_floor: null,
             leak_candidates: 0,
             rows: [],
+            probe_findings: probeRecord,
           });
           lines.push(
             `No non-artifact class grew by >= ${formatNumber(min_growth_count)} instances across the ladder — no unbounded-growth signal to report.`,
@@ -1289,9 +1314,10 @@ export function registerLeakReport(server: McpServer): void {
               `> 🧹 ${formatNumber(artifactRows.length)} growing class(es) were known measurement artifacts (pass \`include_artifacts: true\` to see them).`,
             );
           }
-          return toolResult(
+          return structuredResult(
             capReportSize(lines.join('\n')),
-            pathsHeader(steps.map(s => s.label)),
+            {trace_targets: [], probe_findings: probeFound},
+            {snapshot: null, header: pathsHeader(steps.map(s => s.label))},
           );
         }
 
@@ -2186,6 +2212,7 @@ export function registerLeakReport(server: McpServer): void {
           idle_floor: showIdleFloor,
           leak_candidates: leakCandidates,
           rows: recordRows,
+          probe_findings: probeRecord,
         });
         if (shapeRows.length > 0 && shapeNote == null) {
           try {
@@ -2657,7 +2684,7 @@ export function registerLeakReport(server: McpServer): void {
               ? `${AUTO_COMPACT_NOTE}\n\n${kept}`
               : kept,
           ),
-          {trace_targets: traceTargets},
+          {trace_targets: traceTargets, probe_findings: probeFound},
           {snapshot: null, header: pathsHeader(steps.map(s => s.label))},
         );
       } catch (err) {

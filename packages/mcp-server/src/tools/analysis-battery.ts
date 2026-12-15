@@ -538,6 +538,10 @@ function buildPlan(
     // most common false positive this battery produces. Drift needs
     // `wait_for_rungs` on a still-driving round and is reported below;
     // losing the settle evidence would happen on every run.
+    // Given the ladder rather than one rung, this returns the breadth-vs-length
+    // verdict instead of a census. Before the leak report, which lists (and
+    // records) the probe findings it computes for the same rungs.
+    {tool: 'memlab_react_update_queues', args: {run_dir: runDir}},
     {
       tool: 'memlab_leak_report',
       args: {run_dir: runDir, limit: 14, compact: false},
@@ -607,7 +611,7 @@ function buildPlan(
     {
       tool: 'memlab_load_snapshot',
       // keep_previous: a replacing load would drop the rungs the ladder steps
-      // kept parsed, and `react_update_queues` below would parse them again.
+      // kept parsed, and `bound_functions` below would parse them again.
       // The retention scope drops the extras when the battery ends.
       args: {
         file_path: finalRung,
@@ -626,11 +630,6 @@ function buildPlan(
       args: {group_by: 'dominator', baseline: baseRung},
     },
     {tool: 'memlab_event_listener_leaks', args: {}},
-    // Given the ladder rather than one rung, this returns the breadth-vs-length
-    // verdict instead of a census. Without it the battery prints a table of
-    // queue counts from which the one question the tool exists to answer —
-    // are chains LENGTHENING or are there just more hooks — cannot be read.
-    {tool: 'memlab_react_update_queues', args: {run_dir: runDir}},
     // `native_bind` is one opaque row in every census; this names whose.
     {tool: 'memlab_bound_functions', args: {run_dir: runDir, limit: 10}},
     {tool: 'memlab_async_census', args: {}},
@@ -979,7 +978,7 @@ const DIGEST_PATTERNS: ReadonlyArray<{tool: RegExp; re: RegExp; max: number}> =
     },
     {
       tool: /leak_report/,
-      re: /^\*\*Settle: |^> ⚠️ \*\*UNSETTLED|^\| [A-Za-z(]/,
+      re: /^\*\*Settle: |^> ⚠️ \*\*UNSETTLED|^\*\*Probe findings|^\| [A-Za-z(]/,
       max: 10,
     },
     // Which candidate, and whether the path shown is its only holder.
@@ -1012,7 +1011,11 @@ const DIGEST_PATTERNS: ReadonlyArray<{tool: RegExp; re: RegExp; max: number}> =
     {tool: /cache_analysis/, re: /^\| @|dev-only/, max: 8},
     {tool: /stale_collections/, re: /^\| @/, max: 5},
     {tool: /growth_signals/, re: /^\| @/, max: 5},
-    {tool: /react_update_queues/, re: /^\*\*Breadth|^\| [A-Za-z]/, max: 7},
+    {
+      tool: /react_update_queues/,
+      re: /^\*\*Breadth|^\*\*Probe findings|^\| [A-Za-z]/,
+      max: 8,
+    },
     {
       tool: /hypothesis/,
       re: /FLIPPED since|^No result changed|^First round for these/,

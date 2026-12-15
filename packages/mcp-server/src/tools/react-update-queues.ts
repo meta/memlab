@@ -17,6 +17,13 @@ import {
   fiberRenderFunction,
 } from '../react-shapes.js';
 import {fixPatternPointer} from '../fix-knowledge.js';
+import {
+  probeFindingLines,
+  probeFindings,
+  rememberProbeFindings,
+} from '../probe-findings.js';
+import type {ProbeFinding} from '../probe-findings.js';
+import {structuredResult} from '../structured.js';
 import {sourceOfNode} from './module-attribution.js';
 import {findModuleSpans} from './module-source.js';
 import fs from 'fs';
@@ -49,6 +56,8 @@ interface QueueReport {
   queueId: number;
   component: string;
   length: number;
+  /** Self size of the chain's records. */
+  bytes: number;
   terminated: 'cycle' | 'end' | 'cap';
 }
 
@@ -64,13 +73,19 @@ interface QueueReport {
 function chainLength(
   head: IHeapNode,
   maxHops: number,
-): {length: number; terminated: 'cycle' | 'end' | 'cap'} {
+): {length: number; bytes: number; terminated: 'cycle' | 'end' | 'cap'} {
   const seen = new Set<number>();
+  let bytes = 0;
   let cur: IHeapNode | null = head;
   while (cur != null) {
-    if (seen.has(cur.id)) return {length: seen.size, terminated: 'cycle'};
-    if (seen.size >= maxHops) return {length: seen.size, terminated: 'cap'};
+    if (seen.has(cur.id)) {
+      return {length: seen.size, bytes, terminated: 'cycle'};
+    }
+    if (seen.size >= maxHops) {
+      return {length: seen.size, bytes, terminated: 'cap'};
+    }
     seen.add(cur.id);
+    bytes += cur.self_size;
     let next: IHeapNode | null = null;
     for (const edge of cur.references) {
       if (String(edge.name_or_index) !== 'next') continue;
@@ -79,13 +94,14 @@ function chainLength(
     }
     cur = next;
   }
-  return {length: seen.size, terminated: 'end'};
+  return {length: seen.size, bytes, terminated: 'end'};
 }
 
 interface Bucket {
   component: string;
   queues: number;
   records: number;
+  bytes: number;
   longest: number;
   capped: number;
   example: number;
@@ -131,6 +147,7 @@ function queueFiber(queue: IHeapNode, maxHops: number): IHeapNode | null {
 interface SiteDetail {
   /** `setX(value)` as it would be written at the call site. */
   call: string;
+  setter: string | null;
   module: string | null;
   bailout: boolean | null;
   statefulOrdinal: number | null;
@@ -162,6 +179,7 @@ function siteDetails(
         : null;
     out.set(b.component, {
       call: `${setter?.variable ?? 'setState'}(${d.lastRenderedState})`,
+      setter: setter?.variable ?? null,
       module,
       bailout: d.bailout,
       statefulOrdinal: d.hook?.statefulOrdinal ?? null,
@@ -244,7 +262,7 @@ function scanUpdateQueues(
       }
     }
     if (head == null) continue;
-    const {length, terminated} = chainLength(head, maxChain);
+    const {length, bytes, terminated} = chainLength(head, maxChain);
     const fiber = queueFiber(queue, maxHops);
     const name =
       fiber != null ? componentLabel(snapshot, fiber, moduleCache) : null;
@@ -256,6 +274,7 @@ function scanUpdateQueues(
       // setters behind one rate.
       component: name ?? setterLabel(snapshot, queue) ?? '(unattributed)',
       length,
+      bytes,
       terminated,
     });
   }
@@ -268,6 +287,7 @@ function scanUpdateQueues(
         component: r.component,
         queues: 0,
         records: 0,
+        bytes: 0,
         longest: 0,
         capped: 0,
         example: r.queueId,
@@ -276,6 +296,7 @@ function scanUpdateQueues(
     }
     b.queues++;
     b.records += r.length;
+    b.bytes += r.bytes;
     if (r.length > b.longest) {
       b.longest = r.length;
       b.example = r.queueId;
@@ -369,7 +390,9 @@ async function ladderReport(args: {
   max_chain: number;
   max_hops: number;
   limit: number;
-}): Promise<ReturnType<typeof toolResult>> {
+}): Promise<
+  ReturnType<typeof toolResult> | ReturnType<typeof structuredResult>
+> {
   const inputs = resolveLadderInputs({
     run_dir: args.run_dir,
     paths: args.paths,
@@ -389,13 +412,15 @@ async function ladderReport(args: {
     // Re-inserted so a report that keeps being reused is evicted last.
     recentLadders.delete(key);
     recentLadders.set(key, prior);
-    return toolResult(
+    return structuredResult(
       [
         `_Same rungs and arguments as a call at ${new Date(prior.at).toLocaleTimeString('en-US', {hour12: false})} in this session (yours, or the analysis battery's step); reused instead of rescanned._`,
         '',
         prior.text,
         ...ladderTrailer(),
       ].join('\n'),
+      {probe_findings: prior.findings},
+      {snapshot: null},
     );
   }
   armScanBudgetFor(scaledTimeoutMs(largestMB));
@@ -544,6 +569,7 @@ async function ladderReport(args: {
         r1: z?.records ?? 0,
         series,
         longest: z?.longest ?? 0,
+        bytes: z?.bytes ?? 0,
       };
     })
     .sort((x, y) => y.r1 - y.r0 - (x.r1 - x.r0));
@@ -601,6 +627,29 @@ async function ladderReport(args: {
       '',
     );
   }
+  const measuredAxis =
+    axis != null && axis.length === perRung.length ? axis : null;
+  const findings = probeFindings(
+    rows.map(r => {
+      const site = sites.get(r.name);
+      return {
+        probe: 'react_update_queues',
+        component: r.name,
+        counts: r.series,
+        hookOrdinal: site?.statefulOrdinal ?? null,
+        setter: site?.setter ?? null,
+        bytes: r.bytes,
+      };
+    }),
+    undefined,
+    measuredAxis,
+  );
+  rememberProbeFindings(
+    rungs.map(r => r.localPath),
+    findings,
+    args.run_dir,
+  );
+  lines.push(...probeFindingLines(findings, measuredAxis != null));
   lines.push(
     '_`Δ/cycle/queue` is the number that TRANSFERS. `Δ/cycle` scales with how many instances this round happened to mount, so it predicts nothing about another surface or about production; per instance per cycle is the unit cost, and multiplying it by the mounted count on any surface predicts that surface. A quotient that lands on a whole number is the mechanism itself — "one record per instance per event" — and is flagged inline._',
     '',
@@ -611,13 +660,17 @@ async function ladderReport(args: {
 
   const text = lines.join('\n');
   if (key != null) {
-    recentLadders.set(key, {at: Date.now(), text});
+    recentLadders.set(key, {at: Date.now(), text, findings});
     for (const k of recentLadders.keys()) {
       if (recentLadders.size <= RECENT_LADDERS) break;
       recentLadders.delete(k);
     }
   }
-  return toolResult([text, ...ladderTrailer()].join('\n'));
+  return structuredResult(
+    [text, ...ladderTrailer()].join('\n'),
+    {probe_findings: findings},
+    {snapshot: null},
+  );
 }
 
 function ladderTrailer(): string[] {
@@ -636,7 +689,10 @@ function ladderTrailer(): string[] {
  * in place changes its size or mtime, and so its key.
  */
 const RECENT_LADDERS = 8;
-const recentLadders = new Map<string, {at: number; text: string}>();
+const recentLadders = new Map<
+  string,
+  {at: number; text: string; findings: ProbeFinding[]}
+>();
 
 function ladderKey(
   rungs: readonly {localPath: string}[],
@@ -951,7 +1007,7 @@ function singleSnapshotReport(
 export function registerReactUpdateQueues(server: McpServer): void {
   server.tool(
     'memlab_react_update_queues',
-    'The React eager-bailout leak family as one report. A `useState` update whose eager comparison bails out still leaves its record on `queue.pending`, which then never drains — four separate findings in this workstream have been that same shape, and each round re-derived the same three things by hand. This returns: how many queues hold a pending chain (BREADTH), how long each chain is (LENGTH), and which component owns it. The breadth-vs-length split is the part that decides the finding — a flat queue count with growing records is accumulation in existing queues, which is the leak; a rising queue count with one record each is just more hooks mounted, which is not. Getting that backwards is the difference between a filing and a retraction. Pass `run_dir` (or `paths`) to read a WHOLE LADDER in one call: breadth and length per rung, the per-cycle rate for each component, and the breadth-vs-length verdict — otherwise that comparison has to be assembled by hand from N single-snapshot calls. The ladder table also reports `Δ/cycle/queue`, the PER-INSTANCE rate: that is the number that transfers between surfaces and predicts production cost, since `Δ/cycle` alone scales with however many instances this round happened to mount. A quotient landing on a whole number is the mechanism ("one record per instance per event") and is flagged inline. Ladder mode also names, per component, the setter of its longest queue on the last rung and whether every pending record is the value already rendered, and lists the linearly growing no-op `setState` sites to guard. A ladder call repeating an earlier one on unchanged rungs (as after `memlab_analysis_battery`) returns that report instead of rescanning. Single-snapshot mode maps each hook to its served source when the snapshot keeps script source: the `useState` declaration (also in transpiled `_useState[1]` form) and the setter\'s call sites, with a guard hint when every pending action equals the rendered state.',
+    'The React eager-bailout leak family as one report. A `useState` update whose eager comparison bails out still leaves its record on `queue.pending`, which then never drains — four separate findings in this workstream have been that same shape, and each round re-derived the same three things by hand. This returns: how many queues hold a pending chain (BREADTH), how long each chain is (LENGTH), and which component owns it. The breadth-vs-length split is the part that decides the finding — a flat queue count with growing records is accumulation in existing queues, which is the leak; a rising queue count with one record each is just more hooks mounted, which is not. Getting that backwards is the difference between a filing and a retraction. Pass `run_dir` (or `paths`) to read a WHOLE LADDER in one call: breadth and length per rung, the per-cycle rate for each component, and the breadth-vs-length verdict — otherwise that comparison has to be assembled by hand from N single-snapshot calls. The ladder table also reports `Δ/cycle/queue`, the PER-INSTANCE rate: that is the number that transfers between surfaces and predicts production cost, since `Δ/cycle` alone scales with however many instances this round happened to mount. A quotient landing on a whole number is the mechanism ("one record per instance per event") and is flagged inline. Ladder mode also names, per component, the setter of its longest queue on the last rung and whether every pending record is the value already rendered, and lists the linearly growing no-op `setState` sites to guard, and lists each component growing linearly as a probe finding with the fingerprint `memlab_finding_index` computes for it (`structuredContent.probe_findings`), which the leak report on the same rungs repeats. A ladder call repeating an earlier one on unchanged rungs (as after `memlab_analysis_battery`) returns that report instead of rescanning. Single-snapshot mode maps each hook to its served source when the snapshot keeps script source: the `useState` declaration (also in transpiled `_useState[1]` form) and the setter\'s call sites, with a guard hint when every pending action equals the rendered state.',
     {
       max_chain: z
         .number()
