@@ -238,7 +238,12 @@ export function parseEdgeRef(
   if (typeof spec !== 'string') {
     return {from: spec.from, name: String(spec.name)};
   }
-  const m = /@?(\d+)\s*(?:\.(.+)|\[([^\]]+)\])\s*$/.exec(spec.trim());
+  // The holder is the LAST `@<id>` (a retainer-trace label can hold digits
+  // and dots before it, as in a script URL), else a bare id at the start.
+  const text = spec.trim();
+  const m =
+    /.*@(\d+)\s*(?:\.(.+)|\[([^\]]+)\])\s*$/.exec(text) ??
+    /^(\d+)\s*(?:\.(.+)|\[([^\]]+)\])\s*$/.exec(text);
   if (m == null) return null;
   return {from: Number(m[1]), name: (m[2] ?? m[3]).trim()};
 }
@@ -250,6 +255,8 @@ export interface EdgeCut {
   nodes: number;
   /** Targets of the cut edge(s) still reachable with them cut. */
   stillHeld: IHeapNode[];
+  /** 1 = reachable from a GC root with the edge cut, by node id. */
+  reachableAfter: Uint8Array;
 }
 
 /**
@@ -286,13 +293,30 @@ export function freedByCuttingEdge(
   const stillHeld = edges
     .map(e => e.toNode)
     .filter(t => t.id <= maxId && after[t.id] === 1);
-  return {edges, bytes, nodes, stillHeld};
+  return {edges, bytes, nodes, stillHeld, reachableAfter: after};
 }
 
-/** The other strong references to `target`, labelled `Class.edge` (at most `max`). */
-function otherHolders(
+/** Whether `target` is on `node`'s dominator chain: `node` lives under it. */
+function dominatedBy(node: IHeapNode, target: IHeapNode): boolean {
+  let cur: IHeapNode | null = node.dominatorNode ?? null;
+  for (let hops = 0; cur != null && hops < 10_000; hops++) {
+    if (cur.id === target.id) return true;
+    const next: IHeapNode | null = cur.dominatorNode ?? null;
+    if (next == null || next.id === cur.id) return false;
+    cur = next;
+  }
+  return false;
+}
+
+/**
+ * The other strong references that keep `target` alive with the edge cut,
+ * labelled `Class.edge` (at most `max`): their holder is still reachable from
+ * a GC root, and is not part of `target`'s own subtree (a back-pointer).
+ */
+export function otherHolders(
   target: IHeapNode,
   ref: EdgeRef,
+  reachableAfter: Uint8Array,
   max = 5,
 ): Array<{label: string; id: number}> {
   const out: Array<{label: string; id: number}> = [];
@@ -300,6 +324,10 @@ function otherHolders(
     if (r.type === 'weak' || r.type === 'shortcut') continue;
     const from = r.fromNode;
     if (from.id === ref.from && String(r.name_or_index) === ref.name) continue;
+    if (from.id >= reachableAfter.length || reachableAfter[from.id] !== 1) {
+      continue;
+    }
+    if (dominatedBy(from, target)) continue;
     out.push({label: holderLabel(from, r), id: from.id});
     if (out.length >= max) break;
   }
@@ -362,7 +390,7 @@ function renderEdgeCut(
       : '**Co-held: cutting it frees 0 B.**',
   );
   for (const t of cut.stillHeld) {
-    const others = otherHolders(t, ref);
+    const others = otherHolders(t, ref, cut.reachableAfter);
     lines.push(
       '',
       `@${t.id} \`${t.name || `(${t.type})`}\` stays reachable through other references` +

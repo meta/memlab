@@ -34,8 +34,13 @@ if (!fs.existsSync(path.join(dist, 'tools', 'what-if.js'))) {
   process.exit(1);
 }
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
-const {freedByCuttingEdge, parseEdgeRef, reachabilityOf, registerWhatIf} =
-  await load('tools/what-if.js');
+const {
+  freedByCuttingEdge,
+  otherHolders,
+  parseEdgeRef,
+  reachabilityOf,
+  registerWhatIf,
+} = await load('tools/what-if.js');
 const {withSnapshotAt} = await load('snapshot-borrow.js');
 const core = (await import('@memlab/core')).default;
 core.config.errorHandling = core.ErrorHandling.Throw;
@@ -79,6 +84,11 @@ test('edge specs: object, id.name, @id[index] and a retainer-trace hop', () => {
     name: 'items',
   });
   assert.equal(parseEdgeRef('items'), null);
+  assert.deepEqual(
+    parseEdgeRef('Window / http://localhost/app.v2.js @123 .foo'),
+    {from: 123, name: 'foo'},
+  );
+  assert.deepEqual(parseEdgeRef('a.v2 @77[4]'), {from: 77, name: '4'});
 });
 
 function fixture() {
@@ -124,6 +134,23 @@ test('a co-held edge frees nothing and reports the target as still held', () => 
     [15],
   );
   assert.equal(freedByCuttingEdge(g.snapshot, {from: 11, name: 'nope'}), null);
+});
+
+test('other holders are reachable after the cut and outside the target', () => {
+  const g = fixture();
+  const shared = g.snapshot.getNodeById(15);
+  const child = g.node(19, 'Child', 10);
+  g.edge(shared, child, 'child');
+  g.edge(child, shared, 'parent');
+  child.dominatorNode = shared;
+  const orphan = g.node(21, 'Orphan', 10);
+  g.edge(orphan, shared, 'stale');
+  const ref = {from: 11, name: 'shared'};
+  const cut = freedByCuttingEdge(g.snapshot, ref);
+  assert.deepEqual(
+    otherHolders(shared, ref, cut.reachableAfter).map(o => o.id),
+    [7],
+  );
 });
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'what-if-edge-'));
