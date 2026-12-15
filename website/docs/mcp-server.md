@@ -109,6 +109,10 @@ The assistant picks the tools, runs them, and explains what it finds.
   report names the dedicated tool to run next (listener duplicates, detached
   DOM, pending promises, timers, React update queues), with its arguments
   filled in.
+- **Can I read the summary first?** The leak report and the hunt report
+  can return one screen — the verdicts, the warnings and the top rows — that
+  ends with the names of their sections, so the rest is read only when it is
+  needed.
 - **What grows across the whole series?** One background job lists every
   growing cluster with its bytes per cycle, its source module and whether it
   is already a known finding, and writes them to one markdown file.

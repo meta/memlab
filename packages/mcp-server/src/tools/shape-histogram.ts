@@ -15,7 +15,13 @@ const {utils, NumericSet} = memlabCore;
 import {z} from 'zod';
 import {sizeInput, withSizeHint} from '../byte-size.js';
 import {pageInfo, structuredResult} from '../structured.js';
-import {offsetParam, pageFooter, paginate} from '../pagination.js';
+import {
+  offsetParam,
+  pageFooter,
+  paginate,
+  pageParam,
+  resolveOffset,
+} from '../pagination.js';
 import {getSnapshot} from '../heap-state.js';
 import {
   formatBytes,
@@ -62,6 +68,7 @@ export function registerShapeHistogram(server: McpServer): void {
         .default(20)
         .describe('Maximum number of shapes to return (default 20)'),
       offset: offsetParam(),
+      page: pageParam(),
       min_count: z
         .number()
         .optional()
@@ -110,7 +117,8 @@ export function registerShapeHistogram(server: McpServer): void {
     },
     async ({
       limit,
-      offset,
+      offset: offsetArg,
+      page: pageToken,
       min_count,
       min_retained_size,
       class_name,
@@ -119,6 +127,7 @@ export function registerShapeHistogram(server: McpServer): void {
       exact_retained_size,
       exclusive_retained,
     }) => {
+      const offset = resolveOffset(offsetArg, pageToken);
       try {
         // Normalize sort aliases so the vocabulary matches other tools.
         const sort =

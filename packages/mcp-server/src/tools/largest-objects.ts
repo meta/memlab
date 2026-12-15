@@ -13,7 +13,13 @@ import type {IHeapNode} from '@memlab/core';
 import {realmTag} from '../realm-tags.js';
 import {z} from 'zod';
 import {nodeRef, structuredResult} from '../structured.js';
-import {offsetParam, openPageFooter} from '../pagination.js';
+import {
+  encodePageToken,
+  offsetParam,
+  openPageFooter,
+  pageParam,
+  resolveOffset,
+} from '../pagination.js';
 import {getSnapshot} from '../heap-state.js';
 import {recordLead} from '../lead-registry.js';
 import {
@@ -43,6 +49,7 @@ export function registerLargestObjects(server: McpServer): void {
         .default(25)
         .describe('Maximum number of objects to return (default 25)'),
       offset: offsetParam(),
+      page: pageParam(),
       node_type: z
         .string()
         .optional()
@@ -73,12 +80,14 @@ export function registerLargestObjects(server: McpServer): void {
     },
     async ({
       limit,
-      offset,
+      offset: offsetArg,
+      page: pageToken,
       node_type,
       exclude_types,
       collapse_subtrees,
       dedupe_nested,
     }) => {
+      const offset = resolveOffset(offsetArg, pageToken);
       try {
         const snapshot = getSnapshot();
 
@@ -324,6 +333,9 @@ export function registerLargestObjects(server: McpServer): void {
               offset: start,
               page_size: limit,
               next_offset: hasMore ? start + groups.length : null,
+              next_page: hasMore
+                ? encodePageToken(start + groups.length)
+                : null,
             },
           },
         );

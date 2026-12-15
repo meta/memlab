@@ -31,8 +31,16 @@ if (!fs.existsSync(built)) {
   );
   process.exit(1);
 }
-const {paginate, pageFooter, pageLines, openPageFooter, offsetParam} =
-  await import(pathToFileURL(built).href);
+const {
+  paginate,
+  pageFooter,
+  pageLines,
+  openPageFooter,
+  offsetParam,
+  encodePageToken,
+  decodePageToken,
+  resolveOffset,
+} = await import(pathToFileURL(built).href);
 
 const rows = Array.from({length: 45}, (_, i) => i);
 
@@ -93,7 +101,7 @@ test('paginate: a typed array pages into a plain array of just the page', () => 
 test('pageFooter: on the grid, names the page and the next offset', () => {
   assert.equal(
     pageFooter(paginate(rows, 0, 20), 'rows'),
-    'Showing 1–20 of 45 rows (page 1 of 3). Next page: `offset: 20`.',
+    'Showing 1–20 of 45 rows (page 1 of 3). Next page: `offset: 20` (`page: "pbzoyMA"`).',
   );
   assert.equal(
     pageFooter(paginate(rows, 40, 20)),
@@ -104,7 +112,7 @@ test('pageFooter: on the grid, names the page and the next offset', () => {
 test('pageFooter: off the grid, drops the page number', () => {
   assert.equal(
     pageFooter(paginate(rows, 5, 20)),
-    'Showing 6–25 of 45. Next page: `offset: 25`.',
+    'Showing 6–25 of 45. Next page: `offset: 25` (`page: "pbzoyNQ"`).',
   );
 });
 
@@ -127,7 +135,7 @@ test('pageFooter: large counts are grouped', () => {
 test('pageLines: the out-of-range notice comes before the footer', () => {
   assert.deepEqual(pageLines(paginate(rows, 99, 20)), [
     '`offset` 99 is past the last of 45; showing the first page.',
-    'Showing 1–20 of 45 (page 1 of 3). Next page: `offset: 20`.',
+    'Showing 1–20 of 45 (page 1 of 3). Next page: `offset: 20` (`page: "pbzoyMA"`).',
   ]);
   assert.deepEqual(pageLines(paginate([], 0, 20)), []);
 });
@@ -135,7 +143,7 @@ test('pageLines: the out-of-range notice comes before the footer', () => {
 test('openPageFooter: no total, and a next offset only when there is more', () => {
   assert.equal(
     openPageFooter(0, 20, true),
-    'Showing 1–20. Next page: `offset: 20`.',
+    'Showing 1–20. Next page: `offset: 20` (`page: "pbzoyMA"`).',
   );
   assert.equal(openPageFooter(20, 5, false), 'Showing 21–25.');
   assert.equal(openPageFooter(0, 0, true), '');
@@ -147,4 +155,15 @@ test('offsetParam: defaults to 0 and accepts only non-negative integers', () => 
   assert.equal(schema.parse(7), 7);
   assert.equal(schema.safeParse(-1).success, false);
   assert.equal(schema.safeParse(1.5).success, false);
+});
+
+test('page tokens: round-trip an offset, refuse anything else', () => {
+  for (const n of [0, 20, 12_345]) {
+    assert.equal(decodePageToken(encodePageToken(n)), n);
+  }
+  assert.throws(() => decodePageToken('20'), /not a page token/);
+  assert.throws(() => decodePageToken('pXXXX'), /not a page token/);
+  assert.equal(resolveOffset(5, undefined), 5);
+  assert.equal(resolveOffset(5, encodePageToken(40)), 40);
+  assert.equal(resolveOffset(undefined, ''), 0);
 });

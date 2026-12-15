@@ -34,7 +34,13 @@ import {
   clipTableColumn,
 } from '../utils.js';
 import {splitClassKey} from './sequence-analysis.js';
-import {offsetParam, pageLines, paginate} from '../pagination.js';
+import {
+  offsetParam,
+  pageLines,
+  paginate,
+  pageParam,
+  resolveOffset,
+} from '../pagination.js';
 import {rowsFormatParam} from '../terse-output.js';
 
 export function registerClassHistogram(server: McpServer): void {
@@ -51,6 +57,7 @@ export function registerClassHistogram(server: McpServer): void {
         .default(20)
         .describe('Maximum number of classes to return (default 20)'),
       offset: offsetParam(),
+      page: pageParam(),
       min_count: z
         .number()
         .optional()
@@ -117,7 +124,8 @@ export function registerClassHistogram(server: McpServer): void {
     },
     async ({
       limit,
-      offset,
+      offset: offsetArg,
+      page: pageToken,
       min_count,
       min_retained_size,
       min_self_size,
@@ -130,6 +138,7 @@ export function registerClassHistogram(server: McpServer): void {
       max_dominator_walk,
       suppress_suggestions,
     }) => {
+      const offset = resolveOffset(offsetArg, pageToken);
       try {
         // Light-safe only without retained sizes: the retained path walks the
         // dominator tree, which a light load never built.

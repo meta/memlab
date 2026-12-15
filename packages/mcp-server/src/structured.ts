@@ -10,7 +10,7 @@
 
 import type {IHeapNode} from '@memlab/core';
 import {getCurrentHandle} from './heap-state.js';
-import type {Page} from './pagination.js';
+import {encodePageToken, type Page} from './pagination.js';
 import {clampLabelTo, toolResult} from './utils.js';
 
 /**
@@ -45,6 +45,8 @@ export interface PageInfo {
   page_size: number;
   total: number;
   next_offset: number | null;
+  /** Opaque token for the next page, accepted as `page`. */
+  next_page: string | null;
 }
 
 export function pageInfo(page: Page<unknown>): PageInfo {
@@ -53,6 +55,8 @@ export function pageInfo(page: Page<unknown>): PageInfo {
     page_size: page.pageSize,
     total: page.total,
     next_offset: page.nextOffset,
+    next_page:
+      page.nextOffset != null ? encodePageToken(page.nextOffset) : null,
   };
 }
 

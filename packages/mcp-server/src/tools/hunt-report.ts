@@ -14,6 +14,7 @@ import path from 'path';
 import {z} from 'zod';
 import {workerHeapOf} from '../run-manifest.js';
 import {devShareLineOfRound} from '../dev-modules.js';
+import {sectionsParam, selectSections} from '../report-sections.js';
 import {
   formatNumber,
   markdownTable,
@@ -186,8 +187,9 @@ export function registerHuntReport(server: McpServer): void {
         .describe(
           'Append the raw ordered interaction log (default false: the per-combo summary is what a reader acts on).',
         ),
+      sections: sectionsParam(),
     },
-    async ({run_json: given, include_interaction_log}) => {
+    async ({run_json: given, include_interaction_log, sections}) => {
       try {
         const run_json =
           fs.existsSync(given) && fs.statSync(given).isDirectory()
@@ -388,7 +390,11 @@ export function registerHuntReport(server: McpServer): void {
           '',
           '**Next:** run `memlab_leak_report` over the rung paths above for the per-class trend, then `memlab_finding_index({action: "check"})` on each candidate before writing it up — a round that re-reports a known leak costs as much as one that finds nothing.',
         );
-        return toolResult(lines.join('\n'));
+        return toolResult(
+          selectSections(lines.join('\n'), sections, {
+            tableSection: 'rung-ladder',
+          }),
+        );
       } catch (err) {
         return errorResult(err);
       }

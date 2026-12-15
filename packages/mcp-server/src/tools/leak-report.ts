@@ -22,6 +22,7 @@ import {
   withKnownColumn,
 } from '../app-families.js';
 import {structuredResult} from '../structured.js';
+import {sectionsParam, selectSections} from '../report-sections.js';
 import {probeFindingLines, probeFindingsFor} from '../probe-findings.js';
 import type {ProbeFinding} from '../probe-findings.js';
 import {
@@ -1116,6 +1117,7 @@ export function registerLeakReport(server: McpServer): void {
         .describe(
           'Per-file size ceiling in MB, matching memlab_load_snapshot / memlab_sequence_analysis defaults. Snapshots are loaded one at a time and dropped before the next.',
         ),
+      sections: sectionsParam(),
       format: jsonFormatParam,
     },
     async (
@@ -1136,9 +1138,13 @@ export function registerLeakReport(server: McpServer): void {
         compact,
         max_file_size_mb,
         format,
+        sections,
       },
       extra,
     ) => {
+      // JSON output is for a program, which wants every section.
+      const cut = (text: string): string =>
+        format === 'json' ? text : selectSections(text, sections);
       try {
         // Read the ladder + cycle axis from run.json when given; see
         // ../run-manifest.ts for why an assumed-even axis is unsafe.
@@ -1379,7 +1385,7 @@ export function registerLeakReport(server: McpServer): void {
           );
           lines.splice(DEV_SHARE_AT, 0, '', devShareLine([], false));
           return structuredResult(
-            capReportSize(lines.join('\n')),
+            capReportSize(cut(lines.join('\n'))),
             {trace_targets: [], probe_findings: probeFound},
             {snapshot: null, header: pathsHeader(steps.map(s => s.label))},
           );
@@ -2766,14 +2772,22 @@ export function registerLeakReport(server: McpServer): void {
               'leak_report',
               run_dir != null && run_dir !== '' ? run_dir : paths.join('\n'),
             ));
-        const kept = isCompact
-          ? compactReportLines(lines.join('\n').split('\n'))
-              .join('\n')
-              .replace(/\n{3,}/g, '\n\n')
-          : lines.join('\n');
+        // Named sections are cut from the full report, not the compact one.
+        const pickSections =
+          format !== 'json' &&
+          sections != null &&
+          sections.length > 0 &&
+          !sections.includes('all');
+        const kept = pickSections
+          ? cut(lines.join('\n'))
+          : isCompact
+            ? compactReportLines(lines.join('\n').split('\n'))
+                .join('\n')
+                .replace(/\n{3,}/g, '\n\n')
+            : lines.join('\n');
         return structuredResult(
           capReportSize(
-            compact == null && isCompact
+            compact == null && isCompact && !pickSections
               ? `${AUTO_COMPACT_NOTE}\n\n${kept}`
               : kept,
           ),

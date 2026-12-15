@@ -16,7 +16,14 @@ import {z} from 'zod';
 import {getSnapshot} from '../heap-state.js';
 import {withSnapshotRef} from '../snapshot-ref.js';
 import {allocationTraces, formatFrame} from '../allocation-traces.js';
-import {offsetParam, pageLines, paginate} from '../pagination.js';
+import {
+  encodePageToken,
+  offsetParam,
+  pageLines,
+  paginate,
+  pageParam,
+  resolveOffset,
+} from '../pagination.js';
 import {structuredResult} from '../structured.js';
 import {textPattern} from './query-objects.js';
 import {errorResult, formatBytes, formatNumber} from '../utils.js';
@@ -103,6 +110,7 @@ export function registerAllocationSites(server: McpServer): void {
         .default(10)
         .describe('Sites per page (default 10).'),
       offset: offsetParam(),
+      page: pageParam(),
       depth: z
         .number()
         .int()
@@ -118,9 +126,11 @@ export function registerAllocationSites(server: McpServer): void {
       node_id,
       sort_by,
       limit,
-      offset,
+      offset: offsetArg,
+      page: pageToken,
       depth,
     }) => {
+      const offset = resolveOffset(offsetArg, pageToken);
       const sites = () =>
         allocationSites({
           class_name,
@@ -262,6 +272,8 @@ function allocationSites({
         page_size: page.pageSize,
         total: page.total,
         next_offset: page.nextOffset,
+        next_page:
+          page.nextOffset != null ? encodePageToken(page.nextOffset) : null,
       },
     });
   } catch (err) {

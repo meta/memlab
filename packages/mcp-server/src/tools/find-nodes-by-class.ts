@@ -14,7 +14,13 @@ import memlabCore from '@memlab/core';
 const {utils, NumericSet} = memlabCore;
 import {z} from 'zod';
 import {nodeRef, pageInfo, structuredResult} from '../structured.js';
-import {offsetParam, pageFooter, type Page} from '../pagination.js';
+import {
+  offsetParam,
+  pageFooter,
+  type Page,
+  pageParam,
+  resolveOffset,
+} from '../pagination.js';
 import {getSnapshot} from '../heap-state.js';
 import {
   resolveClassName,
@@ -78,6 +84,7 @@ export function registerFindNodesByClass(server: McpServer): void {
         .default(20)
         .describe('Maximum number of results (default 20)'),
       offset: offsetParam(),
+      page: pageParam(),
     },
     async ({
       class_name: requestedClassName,
@@ -86,8 +93,10 @@ export function registerFindNodesByClass(server: McpServer): void {
       output_mode,
       limit,
       order,
-      offset,
+      offset: offsetArg,
+      page: pageToken,
     }) => {
+      const offset = resolveOffset(offsetArg, pageToken);
       try {
         if (requestedClassName == null && name_pattern == null) {
           return errorResult(

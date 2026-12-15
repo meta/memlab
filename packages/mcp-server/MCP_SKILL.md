@@ -500,6 +500,12 @@ that flat form when you quote it — don't re-indent a deep chain back into a tr
 
 When analyzing large snapshots, use these options to reduce token usage:
 
+- **`memlab_leak_report` / `memlab_hunt_report` with `sections: ["digest"]`**
+  — one screen (verdicts, gates, dev-only share, probe findings, top 5 rows)
+  that ends with the section names; ask for a section by name when it matters
+- **Paged lists** — pass back the `page` token a page ends with instead of
+  computing the next `offset`
+
 - **`memlab_quick_diagnosis`** — replaces 4 separate tool calls (summary +
   objects + histogram + strings) with one combined call, saving ~2,000 tokens
   of repeated headers

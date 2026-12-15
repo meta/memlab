@@ -55,7 +55,50 @@ export function paginate<T>(
   };
 }
 
-/** "Showing 21–40 of 1,234 (page 2 of 62). Next page: `offset: 40`." */
+/**
+ * An opaque token for the page starting at `offset`: what a caller passes
+ * back as `page` without doing offset arithmetic.
+ */
+export function encodePageToken(offset: number): string {
+  return `p${Buffer.from(`o:${Math.max(0, Math.floor(offset))}`).toString('base64url')}`;
+}
+
+/** The offset a `encodePageToken` token names; throws on anything else. */
+export function decodePageToken(token: string): number {
+  const text = token.startsWith('p')
+    ? Buffer.from(token.slice(1), 'base64url').toString('utf8')
+    : '';
+  const m = /^o:(\d{1,12})$/.exec(text);
+  if (m == null) {
+    throw new Error(
+      `\`page\` "${token}" is not a page token; pass the \`next_page\` value a previous call printed, or an \`offset\`.`,
+    );
+  }
+  return Number(m[1]);
+}
+
+/** `page` when given (it wins over `offset`), else `offset`. */
+export function resolveOffset(
+  offset: number | undefined,
+  page: string | undefined,
+): number {
+  return page != null && page !== '' ? decodePageToken(page) : (offset ?? 0);
+}
+
+export function pageParam() {
+  return z
+    .string()
+    .optional()
+    .describe(
+      'The `next_page` token a previous call printed; replaces `offset` when given.',
+    );
+}
+
+function nextPageText(nextOffset: number): string {
+  return ` Next page: \`offset: ${nextOffset}\` (\`page: "${encodePageToken(nextOffset)}"\`).`;
+}
+
+/** "Showing 21–40 of 1,234 (page 2 of 62). Next page: `offset: 40` (`page: "…"`)." */
 export function pageFooter(page: Page<unknown>, unit = ''): string {
   if (page.total === 0) return '';
   const pages = Math.ceil(page.total / page.pageSize);
@@ -70,9 +113,7 @@ export function pageFooter(page: Page<unknown>, unit = ''): string {
       ? ` (page ${current} of ${formatNumber(pages)})`
       : '') +
     '.' +
-    (page.nextOffset != null
-      ? ` Next page: \`offset: ${page.nextOffset}\`.`
-      : '')
+    (page.nextOffset != null ? nextPageText(page.nextOffset) : '')
   );
 }
 
@@ -94,7 +135,7 @@ export function openPageFooter(
   if (shown === 0) return '';
   return (
     `Showing ${formatNumber(offset + 1)}–${formatNumber(offset + shown)}.` +
-    (hasMore ? ` Next page: \`offset: ${offset + shown}\`.` : '')
+    (hasMore ? nextPageText(offset + shown) : '')
   );
 }
 

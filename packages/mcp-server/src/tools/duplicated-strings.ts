@@ -12,7 +12,13 @@ import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {IHeapNode, IHeapSnapshot} from '@memlab/core';
 import {z} from 'zod';
 import {pageInfo, structuredResult} from '../structured.js';
-import {offsetParam, pageLines, paginate} from '../pagination.js';
+import {
+  offsetParam,
+  pageLines,
+  paginate,
+  pageParam,
+  resolveOffset,
+} from '../pagination.js';
 import {getSnapshot} from '../heap-state.js';
 import {recordLead} from '../lead-registry.js';
 import {withAnonymizedBanner} from '../anonymized-snapshot.js';
@@ -260,6 +266,7 @@ export function registerDuplicatedStrings(server: McpServer): void {
         .default(15)
         .describe('Maximum number of results (default 15)'),
       offset: offsetParam(),
+      page: pageParam(),
       min_count: z
         .number()
         .optional()
@@ -282,7 +289,15 @@ export function registerDuplicatedStrings(server: McpServer): void {
           'Include example node IDs in the output for follow-up with retainer_summary. Omitted by default to save ~20-30 tokens per entry.',
         ),
     },
-    async ({limit, offset, min_count, concatenated, include_node_ids}) => {
+    async ({
+      limit,
+      offset: offsetArg,
+      page: pageToken,
+      min_count,
+      concatenated,
+      include_node_ids,
+    }) => {
+      const offset = resolveOffset(offsetArg, pageToken);
       try {
         const snapshot = getSnapshot();
 
