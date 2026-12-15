@@ -532,6 +532,32 @@ async function audit(runDir) {
   return res.content.map(c => c.text).join('\n');
 }
 
+test('a malformed analysis_backend.json never stops the tool call, and is rewritten with a valid shape', async () => {
+  const runDir = tmp();
+  fs.writeFileSync(path.join(runDir, 'run.json'), '{}');
+  fs.writeFileSync(
+    path.join(runDir, 'analysis_backend.json'),
+    JSON.stringify({version: 1, backends: {cli: {calls: 1}, mcp: 'x'}}),
+  );
+  try {
+    setClientNameSource(() => 'memlab-cli');
+    let ran = false;
+    await withToolCallRecord('memlab_a', {run_dir: runDir}, async () => {
+      ran = true;
+      return {};
+    });
+    assert.ok(ran);
+    const onDisk = readAnalysisBackendFile(runDir);
+    assert.equal(onDisk.backend, 'cli');
+    assert.equal(onDisk.backends.cli.calls, 2);
+    assert.deepEqual(onDisk.backends.cli.clients, ['memlab-cli']);
+    assert.deepEqual(onDisk.backends.cli.tools, {memlab_a: 1});
+    assert.equal(onDisk.backends.mcp, undefined);
+  } finally {
+    setClientNameSource(() => undefined);
+  }
+});
+
 test('eval calls record a normalised code_hash and the head of the code', async () => {
   const file = path.join(tmp(), 'records.jsonl');
   const long = `result = helpers.byClass('Foo').length; // ${'x'.repeat(300)}`;

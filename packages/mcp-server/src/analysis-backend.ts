@@ -91,12 +91,47 @@ export function readAnalysisBackendFile(
     const v = JSON.parse(
       fs.readFileSync(path.join(dir, ANALYSIS_BACKEND_FILE), 'utf8'),
     ) as Partial<AnalysisBackendFile> | null;
-    return v != null && v.version === 1 && typeof v.backends === 'object'
-      ? (v as AnalysisBackendFile)
-      : null;
+    if (
+      v == null ||
+      v.version !== 1 ||
+      v.backends == null ||
+      typeof v.backends !== 'object'
+    ) {
+      return null;
+    }
+    const backends: Partial<Record<AnalysisBackend, BackendUse>> = {};
+    for (const key of ['cli', 'mcp'] as const) {
+      const use = sanitizeUse((v.backends as Record<string, unknown>)[key]);
+      if (use != null) backends[key] = use;
+    }
+    return {...(v as AnalysisBackendFile), backends};
   } catch {
     return null;
   }
+}
+
+/** A prior entry with the expected shape, or null for anything else. */
+function sanitizeUse(raw: unknown): BackendUse | null {
+  if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const r = raw as Record<string, unknown>;
+  const tools: Record<string, number> = {};
+  if (r.tools != null && typeof r.tools === 'object') {
+    for (const [k, n] of Object.entries(r.tools as Record<string, unknown>)) {
+      if (typeof n === 'number' && Number.isFinite(n)) tools[k] = n;
+    }
+  }
+  return {
+    calls:
+      typeof r.calls === 'number' && Number.isFinite(r.calls) ? r.calls : 0,
+    first_at: typeof r.first_at === 'string' ? r.first_at : '',
+    last_at: typeof r.last_at === 'string' ? r.last_at : '',
+    clients: Array.isArray(r.clients)
+      ? r.clients.filter((c): c is string => typeof c === 'string')
+      : [],
+    tools,
+  };
 }
 
 /**
@@ -105,6 +140,14 @@ export function readAnalysisBackendFile(
  * (a read-only round index entry) is left as it is.
  */
 export function noteAnalysisBackend(tool: string, params: unknown): void {
+  try {
+    writeAnalysisBackend(tool, params);
+  } catch {
+    // Never let the bookkeeping stop the tool call it describes.
+  }
+}
+
+function writeAnalysisBackend(tool: string, params: unknown): void {
   const backend = analysisBackend();
   const dir = backend != null ? runDirOf(params) : null;
   if (backend == null || dir == null) return;
