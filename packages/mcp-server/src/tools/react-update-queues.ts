@@ -24,6 +24,7 @@ import {
 } from '../probe-findings.js';
 import type {ProbeFinding} from '../probe-findings.js';
 import {structuredResult} from '../structured.js';
+import {fitSlope} from '../slope-stats.js';
 import {sourceOfNode} from './module-attribution.js';
 import {findModuleSpans} from './module-source.js';
 import fs from 'fs';
@@ -552,6 +553,9 @@ async function ladderReport(args: {
   );
 
   // Per component, first vs last rung — the row that names the owner.
+  const measuredAxis =
+    axis != null && axis.length === perRung.length ? axis : null;
+  const fitAxis = measuredAxis ?? perRung.map((_, i) => i);
   const names = new Set<string>();
   for (const r of perRung) for (const b of r.ranked) names.add(b.component);
   const firstOf = (rungIdx: number, name: string): Bucket | undefined =>
@@ -561,6 +565,7 @@ async function ladderReport(args: {
       const a = firstOf(0, name);
       const z = firstOf(perRung.length - 1, name);
       const series = perRung.map((_, i) => firstOf(i, name)?.records ?? 0);
+      const fit = fitSlope(fitAxis, series);
       return {
         name,
         q0: a?.queues ?? 0,
@@ -570,9 +575,14 @@ async function ladderReport(args: {
         series,
         longest: z?.longest ?? 0,
         bytes: z?.bytes ?? 0,
+        slope: fit.slope,
+        r2: fit.r2,
       };
     })
-    .sort((x, y) => y.r1 - y.r0 - (x.r1 - x.r0));
+    // By least-squares slope: endpoints alone rank a component that spiked
+    // on the last rung above one that grew on every rung.
+    .sort((x, y) => y.slope - x.slope || y.r1 - y.r0 - (x.r1 - x.r0));
+  const slopeUnit = measuredAxis != null ? 'cycle' : 'rung';
 
   lines.push(
     markdownTable(
@@ -582,6 +592,7 @@ async function ladderReport(args: {
         'Records per rung',
         'Δ records',
         'Δ/cycle',
+        `LSQ slope/${slopeUnit} (r²)`,
         'Δ/cycle/queue',
         'Shape',
         'Longest chain',
@@ -595,12 +606,13 @@ async function ladderReport(args: {
           r.series.map(v => formatNumber(v)).join(' · '),
           formatNumber(r.r1 - r.r0),
           rate(r.r0, r.r1),
+          `${r.slope.toFixed(3)} (${r.r2.toFixed(2)})`,
           perQueuePerCycle(r.r0, r.r1, r.q1),
           seriesShape(r.series),
           formatNumber(r.longest),
           siteCell(sites.get(r.name)),
         ]),
-      new Set([3, 4, 5, 7]),
+      new Set([3, 4, 5, 6, 8]),
     ),
     '',
   );
@@ -627,8 +639,6 @@ async function ladderReport(args: {
       '',
     );
   }
-  const measuredAxis =
-    axis != null && axis.length === perRung.length ? axis : null;
   const findings = probeFindings(
     rows.map(r => {
       const site = sites.get(r.name);
@@ -1007,7 +1017,7 @@ function singleSnapshotReport(
 export function registerReactUpdateQueues(server: McpServer): void {
   server.tool(
     'memlab_react_update_queues',
-    'The React eager-bailout leak family as one report. A `useState` update whose eager comparison bails out still leaves its record on `queue.pending`, which then never drains — four separate findings in this workstream have been that same shape, and each round re-derived the same three things by hand. This returns: how many queues hold a pending chain (BREADTH), how long each chain is (LENGTH), and which component owns it. The breadth-vs-length split is the part that decides the finding — a flat queue count with growing records is accumulation in existing queues, which is the leak; a rising queue count with one record each is just more hooks mounted, which is not. Getting that backwards is the difference between a filing and a retraction. Pass `run_dir` (or `paths`) to read a WHOLE LADDER in one call: breadth and length per rung, the per-cycle rate for each component, and the breadth-vs-length verdict — otherwise that comparison has to be assembled by hand from N single-snapshot calls. The ladder table also reports `Δ/cycle/queue`, the PER-INSTANCE rate: that is the number that transfers between surfaces and predicts production cost, since `Δ/cycle` alone scales with however many instances this round happened to mount. A quotient landing on a whole number is the mechanism ("one record per instance per event") and is flagged inline. Ladder mode also names, per component, the setter of its longest queue on the last rung and whether every pending record is the value already rendered, and lists the linearly growing no-op `setState` sites to guard, and lists each component growing linearly as a probe finding with the fingerprint `memlab_finding_index` computes for it (`structuredContent.probe_findings`), which the leak report on the same rungs repeats. A ladder call repeating an earlier one on unchanged rungs (as after `memlab_analysis_battery`) returns that report instead of rescanning. Single-snapshot mode maps each hook to its served source when the snapshot keeps script source: the `useState` declaration (also in transpiled `_useState[1]` form) and the setter\'s call sites, with a guard hint when every pending action equals the rendered state.',
+    'The React eager-bailout leak family as one report. A `useState` update whose eager comparison bails out still leaves its record on `queue.pending`, which then never drains — four separate findings in this workstream have been that same shape, and each round re-derived the same three things by hand. This returns: how many queues hold a pending chain (BREADTH), how long each chain is (LENGTH), and which component owns it. The breadth-vs-length split is the part that decides the finding — a flat queue count with growing records is accumulation in existing queues, which is the leak; a rising queue count with one record each is just more hooks mounted, which is not. Getting that backwards is the difference between a filing and a retraction. Pass `run_dir` (or `paths`) to read a WHOLE LADDER in one call: breadth and length per rung, the per-cycle rate for each component, and the breadth-vs-length verdict — otherwise that comparison has to be assembled by hand from N single-snapshot calls. The ladder table also reports `Δ/cycle/queue`, the PER-INSTANCE rate: that is the number that transfers between surfaces and predicts production cost, since `Δ/cycle` alone scales with however many instances this round happened to mount. A quotient landing on a whole number is the mechanism ("one record per instance per event") and is flagged inline. Ladder mode ranks components by the least-squares slope of their records per rung (a `LSQ slope` column with r²), so a one-rung spike does not outrank steady growth, and names, per component, the setter of its longest queue on the last rung and whether every pending update is a no-op (its action is the value already rendered, or its precomputed eager state is the hook\'s current state), and lists the linearly growing no-op `setState` sites to guard, and lists each component growing linearly as a probe finding with the fingerprint `memlab_finding_index` computes for it (`structuredContent.probe_findings`), which the leak report on the same rungs repeats. A ladder call repeating an earlier one on unchanged rungs (as after `memlab_analysis_battery`) returns that report instead of rescanning. Single-snapshot mode maps each hook to its served source when the snapshot keeps script source: the `useState` declaration (also in transpiled `_useState[1]` form) and the setter\'s call sites, with a guard hint when every pending action equals the rendered state.',
     {
       max_chain: z
         .number()

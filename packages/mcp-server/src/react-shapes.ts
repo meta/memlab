@@ -338,7 +338,11 @@ export interface QueueDetail {
   hook: HookInfo | null;
   lastRenderedState: string;
   actions: Array<{value: string; count: number}>;
-  /** Every pending action is the very value last rendered: the eager-bailout signature. */
+  /**
+   * Every pending update is a no-op: its action is the very value last
+   * rendered, or its precomputed eager state is the hook's current state (an
+   * updater returning the same value). The eager-bailout signature.
+   */
   bailout: boolean | null;
   dispatchHolders: string[];
 }
@@ -358,6 +362,9 @@ export function describeQueue(
       : null);
   const last = edgeTo(queue, 'lastRenderedState');
   const lastLabel = describeValue(last);
+  // The state the hook holds now; the queue's last rendered state stands in
+  // when the hook is not known.
+  const current = hook != null ? edgeTo(hook.hook, 'memoizedState') : last;
   const counts = new Map<string, number>();
   let allSame: boolean | null = true;
   const seen = new Set<number>();
@@ -375,11 +382,20 @@ export function describeQueue(
     const action = edgeTo(rec, 'action');
     const label = describeValue(action);
     counts.set(label, (counts.get(label) ?? 0) + 1);
+    const eagerFlag = edgeTo(rec, 'hasEagerState');
+    const eager =
+      eagerFlag != null && oddballValue(eagerFlag) === 'true'
+        ? edgeTo(rec, 'eagerState')
+        : null;
     // An SMI emits no node, so its value is not in the snapshot: two SMIs
     // may still differ, and only an id match proves "same value".
-    if (action == null || last == null)
-      allSame = allSame === false ? false : null;
-    else if (action.id !== last.id) allSame = false;
+    let same: boolean | null;
+    if (action != null && last != null && action.id === last.id) same = true;
+    else if (eager != null && current != null) same = eager.id === current.id;
+    else if (action == null || last == null) same = null;
+    else same = false;
+    if (same === false) allSame = false;
+    else if (same == null && allSame !== false) allSame = null;
     rec = edgeTo(rec, 'next');
   }
   const dispatch = edgeTo(queue, 'dispatch');
