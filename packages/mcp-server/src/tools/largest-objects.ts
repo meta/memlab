@@ -87,7 +87,12 @@ export function registerLargestObjects(server: McpServer): void {
       collapse_subtrees,
       dedupe_nested,
     }) => {
-      const offset = resolveOffset(offsetArg, pageToken);
+      let offset: number;
+      try {
+        offset = resolveOffset(offsetArg, pageToken);
+      } catch (err) {
+        return errorResult(err);
+      }
       try {
         const snapshot = getSnapshot();
 

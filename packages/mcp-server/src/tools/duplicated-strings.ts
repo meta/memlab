@@ -297,7 +297,12 @@ export function registerDuplicatedStrings(server: McpServer): void {
       concatenated,
       include_node_ids,
     }) => {
-      const offset = resolveOffset(offsetArg, pageToken);
+      let offset: number;
+      try {
+        offset = resolveOffset(offsetArg, pageToken);
+      } catch (err) {
+        return errorResult(err);
+      }
       try {
         const snapshot = getSnapshot();
 

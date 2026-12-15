@@ -127,7 +127,12 @@ export function registerShapeHistogram(server: McpServer): void {
       exact_retained_size,
       exclusive_retained,
     }) => {
-      const offset = resolveOffset(offsetArg, pageToken);
+      let offset: number;
+      try {
+        offset = resolveOffset(offsetArg, pageToken);
+      } catch (err) {
+        return errorResult(err);
+      }
       try {
         // Normalize sort aliases so the vocabulary matches other tools.
         const sort =

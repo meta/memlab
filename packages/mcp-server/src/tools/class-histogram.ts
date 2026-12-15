@@ -138,7 +138,12 @@ export function registerClassHistogram(server: McpServer): void {
       max_dominator_walk,
       suppress_suggestions,
     }) => {
-      const offset = resolveOffset(offsetArg, pageToken);
+      let offset: number;
+      try {
+        offset = resolveOffset(offsetArg, pageToken);
+      } catch (err) {
+        return errorResult(err);
+      }
       try {
         // Light-safe only without retained sizes: the retained path walks the
         // dominator tree, which a light load never built.

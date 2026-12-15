@@ -134,12 +134,13 @@ export function selectSections(
   sections: readonly string[] | undefined,
   opts: {tableSection?: string} = {},
 ): string {
-  if (sections == null || sections.length === 0 || sections.includes('all')) {
+  const lowered = (sections ?? []).map(sec => sec.trim().toLowerCase());
+  if (lowered.length === 0 || lowered.includes('all')) {
     return text;
   }
-  if (sections.includes('digest')) return reportDigest(text, opts);
+  if (lowered.includes('digest')) return reportDigest(text, opts);
   const all = splitSections(text);
-  const wanted = new Set(sections.map(s => s.toLowerCase()));
+  const wanted = new Set(lowered);
   const kept = all.filter(s => wanted.has(s.name));
   const missing = [...wanted].filter(w => !all.some(s => s.name === w));
   const title = all[0].lines.find(l => /^#{1,3} /.test(l));

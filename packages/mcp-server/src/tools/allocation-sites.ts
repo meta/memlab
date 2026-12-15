@@ -146,7 +146,12 @@ export function registerAllocationSites(server: McpServer): void {
       depth,
       source_map,
     }) => {
-      const offset = resolveOffset(offsetArg, pageToken);
+      let offset: number;
+      try {
+        offset = resolveOffset(offsetArg, pageToken);
+      } catch (err) {
+        return errorResult(err);
+      }
       const sites = () =>
         allocationSites({
           class_name,

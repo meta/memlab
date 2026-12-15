@@ -96,7 +96,12 @@ export function registerFindNodesByClass(server: McpServer): void {
       offset: offsetArg,
       page: pageToken,
     }) => {
-      const offset = resolveOffset(offsetArg, pageToken);
+      let offset: number;
+      try {
+        offset = resolveOffset(offsetArg, pageToken);
+      } catch (err) {
+        return errorResult(err);
+      }
       try {
         if (requestedClassName == null && name_pattern == null) {
           return errorResult(

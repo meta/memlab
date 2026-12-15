@@ -112,6 +112,30 @@ test('selectSections: all by default, named ones in full, unknown ones said', ()
   assert.match(one, /No section named `nope`/);
 });
 
+test('selectSections: the all and digest keywords ignore case', () => {
+  assert.equal(selectSections(REPORT, ['All']), REPORT);
+  assert.equal(selectSections(REPORT, [' DIGEST ']), reportDigest(REPORT));
+});
+
+test('a malformed page token is an error result from every paged tool', async () => {
+  const tools = await Promise.all(
+    [
+      ['tools/largest-objects.js', 'registerLargestObjects'],
+      ['tools/class-histogram.js', 'registerClassHistogram'],
+      ['tools/find-nodes-by-class.js', 'registerFindNodesByClass'],
+      ['tools/duplicated-strings.js', 'registerDuplicatedStrings'],
+      ['tools/shape-histogram.js', 'registerShapeHistogram'],
+      ['tools/allocation-sites.js', 'registerAllocationSites'],
+    ].map(async ([file, name]) => [name, (await load(file))[name]]),
+  );
+  for (const [name, register] of tools) {
+    assert.equal(typeof register, 'function', name);
+    const res = await handlerOf(register)({page: '20', class_name: 'X'});
+    assert.equal(res.isError, true, name);
+    assert.match(textOf(res), /is not a page token/, name);
+  }
+});
+
 test('structured paging carries an opaque next_page token', () => {
   const info = pageInfo(
     paginate(
