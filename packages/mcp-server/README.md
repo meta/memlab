@@ -144,6 +144,8 @@ memlab-cli call memlab_load_snapshot '{"file_path":"/tmp/a.heapsnapshot"}' \
 memlab-cli script steps.jsonl          # one {"tool":..,"args":{..}} per line, ONE session
 ```
 
+Every tool the server registers has a CLI entry point; the [CLI Equivalents table in MCP_SKILL.md](./MCP_SKILL.md#cli-equivalents-no-mcp-client) lists each tool's `memlab-cli call` with its required arguments. `node scripts/sync-tool-catalog.mjs` regenerates it from the built server, and `scripts/check-cli-parity.mjs` fails when a registered tool has no row or is missing from `memlab-cli list`.
+
 `list` opens with a line pointing at `memlab_tools`, which finds tools by the question they answer (`memlab-cli call memlab_tools '{"question":"retained"}'`), and cuts each description to about 320 characters at a sentence end; `list --full` prints them whole. The `bin/launcher/memlab-cli` launcher runs it without `node` in front (npm links it as `memlab-cli`).
 
 The server is stateful and loading a large snapshot takes minutes, so `call` with several tool/argument pairs, and `script`, reuse one server process. To keep snapshots loaded across separate invocations, run one resident server and point later commands at its socket:

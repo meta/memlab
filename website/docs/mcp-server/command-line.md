@@ -27,6 +27,10 @@ memlab-cli call memlab_load_snapshot '{"file_path":"/tmp/a.heapsnapshot"}' \
                 memlab_app_heap '{}'
 ```
 
+Every tool the server offers can be called this way. The
+[MCP skill guide](https://github.com/meta/memlab/blob/main/packages/mcp-server/MCP_SKILL.md#cli-equivalents-no-mcp-client)
+has a table of each tool's `memlab-cli call` with its required arguments.
+
 `script` runs the calls in a file, one `{"tool": ..., "args": {...}}` per
 line:
 
