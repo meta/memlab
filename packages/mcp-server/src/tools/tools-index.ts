@@ -425,7 +425,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_react_owners',
-        'Name the React COMPONENT behind a population of plain `Object`s. Fibers and hooks are all `Object` in a production bundle, so every class-name heuristic — including `helpers.owner` — walks past them. With no population argument it attributes the React update records (`update_records: true`).',
+        "Name the React COMPONENT behind a population of plain `Object`s. Fibers and hooks are all `Object` in a production bundle, so every class-name heuristic — including `helpers.owner` — walks past them. With no population argument it attributes the React update records (`update_records: true`). `node_id`: one node's owner, `Component › hook #k (useState #n)`, or a DOM node's host fiber and rendering component.",
       ],
       [
         'memlab_react_stale_refs',

@@ -43,6 +43,9 @@ The assistant picks the tools, runs them, and explains what it finds.
 - **Would cutting this one reference free it?** The bytes that come back
   if a single reference were removed, and whether that reference is the
   only way to the object or other references would keep it alive (named).
+- **Which React component owns this object?** For one object, the component
+  and the hook that holds it (`Component › hook #2 (useState #1)`), or for a
+  DOM element, the component that rendered it.
 - **Which line of code allocates the class that grows?** From a snapshot
   taken with allocation tracking on, live objects grouped by the stack that
   allocated them, with function, script, line and column. A hunt round that

@@ -66,6 +66,7 @@ import {
 import {
   describeQueue,
   describeValue,
+  domFiber,
   edgeTo,
   fiberComponentName,
   hooksOfFiber,
@@ -4533,13 +4534,7 @@ export async function runEval({
     const fiberOf = (x: number | {id: number}): number | null => {
       const node = resolveNode(x);
       if (node == null) return null;
-      if (isFiberNode(node)) return node.id;
-      for (const e of node.references) {
-        if (String(e.name_or_index).startsWith('__reactFiber$')) {
-          return e.toNode.id;
-        }
-      }
-      return null;
+      return domFiber(node)?.id ?? null;
     };
     const fiberNode = (x: number | {id: number}): IHeapNode | null => {
       const id = fiberOf(x);

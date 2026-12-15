@@ -440,6 +440,9 @@ detailed investigation:
   the others. Run it before writing a fix — `retainer_trace` shows one path, which
   is why stacked retainers look like a single one
 - `memlab_dominator_subtree` — what would be freed if this node were collected
+- `memlab_react_owners({node_id})` — which component (and which hook:
+  `Component › hook #k (useState #n)`) owns one object, or which component
+  rendered a DOM node
 - `memlab_what_if({edge: "Holder @123 .field"})` — validate a root cause: the
   bytes freed if that ONE reference were cut, and whether it is the sole door
   or co-held (and by whom)

@@ -166,6 +166,38 @@ export function nearestFiber(
   return null;
 }
 
+/**
+ * The fiber behind a DOM node (its `__reactFiber$…` property), the node itself
+ * when it is a fiber, or null.
+ */
+export function domFiber(node: IHeapNode): IHeapNode | null {
+  if (isFiberNode(node)) return node;
+  for (const e of node.references) {
+    if (String(e.name_or_index).startsWith('__reactFiber$')) return e.toNode;
+  }
+  return null;
+}
+
+/**
+ * The fiber itself when it renders a component, else its nearest ancestor
+ * (`return`) that does: the component that rendered a host element.
+ */
+export function nearestComponentFiber(
+  fiber: IHeapNode,
+  maxHops = 100,
+): IHeapNode | null {
+  let cur: IHeapNode | null = fiber;
+  const seen = new Set<number>();
+  for (let hop = 0; cur != null && hop <= maxHops; hop++) {
+    if (seen.has(cur.id)) return null;
+    seen.add(cur.id);
+    const name = fiberComponentName(cur);
+    if (name != null && !name.startsWith('<')) return cur;
+    cur = edgeTo(cur, 'return');
+  }
+  return null;
+}
+
 const ODDBALLS = ['true', 'false', 'null', 'undefined'];
 
 /**
@@ -309,6 +341,31 @@ export function fiberRenderFunction(fiber: IHeapNode): IHeapNode | null {
     if (node.type === 'closure') return node;
     if (node.type !== 'object') return null;
     node = edgeTo(node, 'render') ?? edgeTo(node, 'type');
+  }
+  return null;
+}
+
+/**
+ * The hook of `fiber` that holds `node`: the hook itself, its queue, its
+ * `memoizedState` value, or an update record pending on its queue.
+ */
+export function hookHolding(
+  fiber: IHeapNode,
+  node: IHeapNode,
+  maxChain = 1000,
+): HookInfo | null {
+  for (const h of hooksOfFiber(fiber)) {
+    if (h.hook.id === node.id || h.queue?.id === node.id) return h;
+    if (edgeTo(h.hook, 'memoizedState')?.id === node.id) return h;
+    const seen = new Set<number>();
+    for (
+      let rec = h.queue != null ? edgeTo(h.queue, 'pending') : null;
+      rec != null && !seen.has(rec.id) && seen.size < maxChain;
+      rec = edgeTo(rec, 'next')
+    ) {
+      if (rec.id === node.id) return h;
+      seen.add(rec.id);
+    }
   }
   return null;
 }

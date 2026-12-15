@@ -13,11 +13,16 @@ import type {IHeapNode} from '@memlab/core';
 import {z} from 'zod';
 import {getSnapshot} from '../heap-state.js';
 import {
+  domFiber,
+  hookHolding,
+  nearestComponentFiber,
   nearestFiber,
   fiberComponentName,
   isUpdateRecord,
   UPDATE_RECORD_FIELDS,
+  type HookInfo,
 } from '../react-shapes.js';
+import {nodeRef, structuredResult} from '../structured.js';
 import {
   errorResult,
   toolResult,
@@ -85,11 +90,146 @@ export function resolvePopulation(
   return {nodes, how: `shape \`${[...want].join('`, `')}\``, defaulted};
 }
 
+export interface NodeOwner {
+  /**
+   * `fiber`: the node is a fiber. `dom`: its own `__reactFiber$`. `dom-ancestor`:
+   * the nearest referrer carrying one. `referrers`: the walk up to a fiber.
+   */
+  via: 'fiber' | 'dom' | 'dom-ancestor' | 'referrers';
+  /** The element whose `__reactFiber$` names the fiber. */
+  element: IHeapNode | null;
+  fiber: IHeapNode;
+  /** The fiber, or its nearest `return` ancestor, that renders a component. */
+  component: IHeapNode | null;
+  hook: HookInfo | null;
+}
+
+function looksLikeDom(node: IHeapNode): boolean {
+  return (
+    node.type === 'native' || /^(Detached )?(HTML|SVG|Text\b|<)/.test(node.name)
+  );
+}
+
+/** The nearest referrer, within `maxHops`, that carries a `__reactFiber$`. */
+function reactElementAbove(
+  node: IHeapNode,
+  maxHops: number,
+  maxVisit = 5000,
+): IHeapNode | null {
+  let frontier = [node];
+  const seen = new Set<number>([node.id]);
+  for (let hop = 0; hop < maxHops && frontier.length > 0; hop++) {
+    const next: IHeapNode[] = [];
+    for (const n of frontier) {
+      for (const e of n.referrers) {
+        if (e.type === 'weak') continue;
+        const from = e.fromNode;
+        if (from.id <= 3 || seen.has(from.id)) continue;
+        if (domFiber(from) != null) return from;
+        seen.add(from.id);
+        if (seen.size >= maxVisit) return null;
+        next.push(from);
+      }
+    }
+    frontier = next;
+  }
+  return null;
+}
+
+/**
+ * The React owner of one node: for a DOM node, its host fiber (or that of its
+ * nearest React-rendered ancestor) and the component that rendered it; for a
+ * hook, queue, hook value or update record, its fiber and hook position;
+ * otherwise the fiber the referrer walk reaches.
+ */
+export function ownerOfNode(
+  node: IHeapNode,
+  maxHops: number,
+): NodeOwner | null {
+  const own = domFiber(node);
+  if (own != null) {
+    const isFiber = own.id === node.id;
+    return {
+      via: isFiber ? 'fiber' : 'dom',
+      element: isFiber ? null : node,
+      fiber: own,
+      component: nearestComponentFiber(own),
+      hook: null,
+    };
+  }
+  if (looksLikeDom(node)) {
+    const element = reactElementAbove(node, maxHops);
+    const fiber = element != null ? domFiber(element) : null;
+    if (element != null && fiber != null) {
+      return {
+        via: 'dom-ancestor',
+        element,
+        fiber,
+        component: nearestComponentFiber(fiber),
+        hook: null,
+      };
+    }
+  }
+  const fiber = nearestFiber(node, maxHops);
+  if (fiber == null) return null;
+  return {
+    via: 'referrers',
+    element: null,
+    fiber,
+    component: nearestComponentFiber(fiber),
+    hook: hookHolding(fiber, node),
+  };
+}
+
+function hookLabel(h: HookInfo): string {
+  const kind =
+    h.kind === 'state'
+      ? `useState #${h.statefulOrdinal}`
+      : h.kind === 'reducer'
+        ? `useReducer #${h.statefulOrdinal}`
+        : 'not a state hook: effect, ref, memo, …';
+  return `hook #${h.index} (${kind})`;
+}
+
+function fiberName(fiber: IHeapNode | null): string {
+  return fiber == null
+    ? '(no component above)'
+    : (fiberComponentName(fiber) ?? '(unnamed fiber)');
+}
+
+/** One node's owner as a sentence, `Component › hook #k (useState #n)` first. */
+export function formatNodeOwner(node: IHeapNode, owner: NodeOwner): string {
+  const comp = owner.component;
+  const rendered =
+    comp != null && comp.id !== owner.fiber.id
+      ? `, rendered by \`${fiberName(comp)}\` (fiber @${comp.id})`
+      : '';
+  const host = `host fiber @${owner.fiber.id} \`${fiberName(owner.fiber)}\`${rendered}`;
+  switch (owner.via) {
+    case 'fiber':
+      return `**@${node.id} is a fiber: \`${fiberName(owner.fiber)}\`**${rendered}.`;
+    case 'dom':
+      return `**${host}**, from the element's \`__reactFiber$\` property.`;
+    case 'dom-ancestor':
+      return `@${node.id} has no fiber of its own. **Its nearest React-rendered ancestor @${owner.element?.id} \`${owner.element?.name ?? ''}\`: ${host}.**`;
+    case 'referrers':
+      return owner.hook != null
+        ? `**\`${fiberName(comp ?? owner.fiber)}\` › ${hookLabel(owner.hook)}**, fiber @${owner.fiber.id}. Hook # is the position in the fiber's hook list, from 0; the useState/useReducer number counts only state hooks, so it is the Nth such call in the component source.`
+        : `**Nearest fiber @${owner.fiber.id} \`${fiberName(owner.fiber)}\`**${rendered}, up the referrer chain; @${node.id} is not one of its hooks, their queues or values.`;
+  }
+}
+
 export function registerReactOwners(server: McpServer): void {
   server.tool(
     'memlab_react_owners',
-    'Name the React COMPONENT behind a population of plain `Object`s. Fibers, hooks, update queues and update records are all `Object` in a production bundle, so every class-name heuristic — including memlab_get_referrers and helpers.owner — walks straight past them: on one measured population `owner()` returned `(none)` for 100% of 1,645 records. This walks each node up to its owning fiber (preferring `memoizedState` / `queue` / `baseQueue` / `next`) and resolves `elementType` through all three of its shapes (function closure, host string, and the `render`/`type` indirection memo and forwardRef add), then groups the population by component. With no population argument it defaults to `update_records: true` and says so in its header. Turning "Object grew 13/cycle" into "a tooltip component, 13 mounted, one record each" is the step that makes a finding filable.',
+    'Name the React COMPONENT behind a population of plain `Object`s. Fibers, hooks, update queues and update records are all `Object` in a production bundle, so every class-name heuristic — including memlab_get_referrers and helpers.owner — walks straight past them: on one measured population `owner()` returned `(none)` for 100% of 1,645 records. This walks each node up to its owning fiber (preferring `memoizedState` / `queue` / `baseQueue` / `next`) and resolves `elementType` through all three of its shapes (function closure, host string, and the `render`/`type` indirection memo and forwardRef add), then groups the population by component. With no population argument it defaults to `update_records: true` and says so in its header. `node_id` asks about ONE node instead: the component and hook position (`Component › hook #k (useState #n)`) of a hook, queue, value or update record, or the host fiber of a DOM node and the component that rendered it. Turning "Object grew 13/cycle" into "a tooltip component, 13 mounted, one record each" is the step that makes a finding filable.',
     {
+      node_id: z
+        .number()
+        .optional()
+        .describe(
+          "Single-node mode: the owner of ONE node, `Component › hook #k (useState #n)` for a hook, its queue, value or update record; for a DOM node, its host fiber (from `__reactFiber$`, or the nearest React-rendered ancestor's) and the component that rendered it; otherwise the fiber its referrer walk reaches. Takes precedence over the population selectors.",
+        ),
       node_ids: z
         .array(z.number())
         .optional()
@@ -122,9 +262,46 @@ export function registerReactOwners(server: McpServer): void {
         .default(25)
         .describe('Maximum components to report (default 25).'),
     },
-    async ({node_ids, shape, update_records, max_hops, limit}) => {
+    async ({node_id, node_ids, shape, update_records, max_hops, limit}) => {
       try {
         const snapshot = getSnapshot();
+        if (node_id != null) {
+          const node = snapshot.getNodeById(node_id);
+          if (node == null) {
+            return errorResult(`Node with id ${node_id} not found`);
+          }
+          const owner = ownerOfNode(node, max_hops);
+          const head = `## React owner of @${node.id} \`${node.name || node.type}\``;
+          if (owner == null) {
+            return toolResult(
+              `${head}\n\nNo React owner: no \`__reactFiber$\` on it or a nearby ancestor, and no fiber within ${max_hops} hops up its referrers. Raise \`max_hops\`, or it is not held by React (\`memlab_retainer_trace\` shows what holds it).`,
+            );
+          }
+          return structuredResult(
+            `${head}\n\n${formatNodeOwner(node, owner)}`,
+            {
+              node: nodeRef(node),
+              via: owner.via,
+              fiber: nodeRef(owner.fiber),
+              ...(owner.element != null ? {element: owner.element.id} : {}),
+              component:
+                owner.component != null
+                  ? {
+                      name: fiberComponentName(owner.component),
+                      fiber: owner.component.id,
+                    }
+                  : null,
+              hook:
+                owner.hook != null
+                  ? {
+                      index: owner.hook.index,
+                      stateful_ordinal: owner.hook.statefulOrdinal,
+                      kind: owner.hook.kind,
+                    }
+                  : null,
+            },
+          );
+        }
         const {nodes, how, defaulted} = resolvePopulation(
           snapshot,
           node_ids,
