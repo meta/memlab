@@ -373,6 +373,8 @@ violating them yields opaque errors:
 - **`h` is `helpers`**, shorter to type, plus `h.retained(id)`, `h.closureVars(fn)`,
   `h.str(id)`, `h.moduleName(id)` and `h.strongPath(id)` (root path with no weak
   edge; null = only weakly reachable). `mode:"recipes"` shows them in use.
+- **`ctx` persists across calls** on the same loaded snapshot (live values,
+  dropped on unload): build an index once with `ctx.idx ??= new Map(...)`.
 - **Return rows as `{table: rows, total}`** to get one compact markdown table
   ("showing N of total", bounded by `max_result_bytes`) instead of indented JSON.
 - Run `memlab_eval({mode:"describe_env"})` to print the in-scope globals, the

@@ -1142,6 +1142,23 @@ export const HELPER_ALIASES: Readonly<Record<string, string>> = {
   str: 'stringValue',
 };
 
+const EVAL_CTX = '\u0000ctx';
+
+/**
+ * The `ctx` object of the active snapshot: kept LIVE across eval calls (unlike
+ * `helpers.save`, which detaches heap objects), in the snapshot's eval scratch,
+ * so it is dropped when the snapshot is unloaded.
+ */
+function evalCtx(): Record<string, unknown> {
+  const scratch = getEvalScratch();
+  let ctx = scratch[EVAL_CTX] as Record<string, unknown> | undefined;
+  if (ctx == null) {
+    ctx = {};
+    scratch[EVAL_CTX] = ctx;
+  }
+  return ctx;
+}
+
 /** `helpers.<name>` or `h.<name>` in eval code. */
 const HELPER_REF = /(?:\bhelpers|(?<![\w$.])h)\.([A-Za-z_][A-Za-z0-9_]*)/g;
 
@@ -2237,6 +2254,7 @@ export function edgeNamesOf(node: IHeapNode): string[] {
  * against this list at compile time, so the two cannot drift.
  */
 const HELPER_NAMES = [
+  'ctx',
   'retained',
   'closureVars',
   'str',
@@ -2845,6 +2863,7 @@ export function registerEval(server: McpServer): void {
     'Execute arbitrary JavaScript code against the loaded heap snapshot. ' +
       'The code runs in a sandboxed VM with access to `snapshot` (IHeapSnapshot), ' +
       '`utils` (@memlab/core utils), and `helpers` (plugin utility functions), also bound as `h`: `h.byClass`, `h.retained` (retainedSize), `h.closureVars` (ctxVars), `h.str` (stringValue), `h.moduleName(id)`, `h.strongPath(id)` (root path with no weak edge). ' +
+      '`ctx` is one object per loaded snapshot whose values stay live across calls: build an index once (`ctx.idx ??= new Map(...)`) and reuse it. ' +
       'Assign your result to the `result` variable (or `return` it). ' +
       'Rows print as one compact markdown table when the result is `{table: rows, total}` ("showing N of total", only the rows that fit `max_result_bytes`). ' +
       '`result = helpers.help()` lists every helper with its signature, `helpers.help("name")` gives one in full, and `helpers.global("name")` reads a page global. ' +
@@ -7594,6 +7613,7 @@ export async function runEval({
       isSettle: rungInfo?.isSettle === true,
       global: globalHelper,
       help: helperHelp,
+      ctx: evalCtx(),
     } satisfies Record<(typeof HELPER_NAMES)[number], unknown>;
 
     /**
@@ -7652,6 +7672,7 @@ export async function runEval({
       utils,
       helpers,
       h: helpers,
+      ctx: helpersImpl.ctx,
       console: capturedConsole,
       result: undefined as unknown,
       // Standard JS globals
@@ -8645,7 +8666,9 @@ function lintRefusals(source: string, helperNames: string[]): string[] {
   // Printing, saving and defining are outputs too.
   if (
     !/\bresult\b/.test(code) &&
-    !/\bconsole\s*\.|helpers\.(save|remember|defineFn)\b/.test(code) &&
+    !/\bconsole\s*\.|(?:\bhelpers|(?<![\w$.])h)\.(save|remember|defineFn)\b|(?<![\w$])ctx\s*[.[]/.test(
+      code,
+    ) &&
     !hasTopLevelReturn(source)
   ) {
     out.push(
@@ -8991,6 +9014,7 @@ function describeEnvLines(): string[] {
     '- `helpers.load(name) -> value` — read a saved set back in a later call. Throws with the list of known names if it does not exist.',
     '- `helpers.listSaved() -> names[]`, or call the tool with `mode:"list_saved"` for names + shapes.',
     '- `helpers.byIds(idsOrSavedName) -> nodes[]` — the nodes for an id list or a saved name (ids that resolve to nothing are skipped; `.missing` counts them). `restrict_to_ids: "<name>"` (tool parameter) limits the node walk to a saved id list.',
+    '- `ctx` (also `helpers.ctx`) — one plain object per loaded snapshot that keeps its values LIVE from one eval call to the next: build a fiber index, a Map or a dominator lookup once (`ctx.byOwner ??= new Map(...)`) and read it back in later calls. Unlike `helpers.save` it keeps nodes and closures as they are, so only this snapshot can use it; it is dropped when the snapshot is unloaded, and each snapshot (each rung of `memlab_eval_across`) has its own.',
     '- `helpers.node(idOrNode) -> node | null` — one node by id or `"@id"`. Also takes anything with an `id` (a brief, a row\'s `keyNode`); natives included, null when absent.',
     'Save plain data (ids, counts, strings) — NOT node objects or proxies. Sets last for the session and record the snapshot they were saved against; reading one on another snapshot is refused unless `{allowCrossSnapshot: true}`, so a saved id list is not silently read against the wrong capture.',
     'Typical shape: call 1 `save_as:"candidates"` builds the id list; call 2 does `const ids = helpers.load("candidates");` and measures them; call 3 traces only the survivors.',
