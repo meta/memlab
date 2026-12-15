@@ -158,6 +158,46 @@ test('a node of b handed to a helper is refused', async () => {
   assert.match(r.text, /belongs to `b`, and helpers read `a`/, r.text);
 });
 
+test('a node of b kept in ctx is refused by a later eval without compare_to', async () => {
+  const kept = await evalTool({
+    code: "ctx.fromB = h.match(h.byClass('UniqueHolderFixture')[0]); result = ctx.fromB != null;",
+    compare_to: fileB,
+  });
+  assert.equal(kept.isError, false, kept.text);
+  const later = await evalTool({code: 'result = h.retained(ctx.fromB);'});
+  assert.equal(later.isError, true, later.text);
+  assert.match(later.text, /belongs to another snapshot/, later.text);
+  const size = await evalTool({code: 'result = ctx.fromB.retainedSize;'});
+  assert.equal(size.isError, true, size.text);
+  assert.match(size.text, /belongs to another snapshot/, size.text);
+  await evalTool({code: 'delete ctx.fromB; result = 1;'});
+});
+
+test('retained sizes of a light-loaded b are refused, not read as 0', async () => {
+  const snap = await heapAnalysis.getFullHeapFromFile(fileB);
+  const light = hs.setSnapshot(
+    snap,
+    fileB,
+    {
+      fileName: 'b-light',
+      nodeCount: snap.nodes.length,
+      edgeCount: snap.edges.length,
+      totalSize: 0,
+      env: 'node',
+      light: true,
+    },
+    {replace: false},
+  ).handle;
+  hs.setCurrentSnapshot(handleA);
+  const r = await evalTool({
+    code: "result = h.match(h.byClass('UniqueHolderFixture')[0]).retainedSize;",
+    compare_to: light,
+  });
+  assert.equal(r.isError, true, r.text);
+  assert.match(r.text, /`b` was loaded LIGHT/, r.text);
+  assert.equal(hs.getCurrentHandle(), handleA);
+});
+
 test('without compare_to, h.match says what it needs', async () => {
   const r = await evalTool({code: 'result = h.match(1);'});
   assert.equal(r.isError, true, r.text);

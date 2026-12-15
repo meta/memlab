@@ -3642,6 +3642,8 @@ function updateEvalStore(
 interface CompareTo {
   snapshot: IHeapSnapshot;
   handle: string | null;
+  /** Loaded light: no retained sizes. */
+  light: boolean;
 }
 
 /**
@@ -3665,7 +3667,11 @@ async function withCompareTo<T>(
         `\`compare_to: "${ref}"\` is the active snapshot itself; name the other one.`,
       );
     }
-    const other = {snapshot: getSnapshot({allowLight: true}), handle};
+    const other = {
+      snapshot: getSnapshot({allowLight: true}),
+      handle,
+      light: isLightSnapshot(),
+    };
     return runWithBorrowedHandle(active, () => fn(other));
   });
 }
@@ -4030,6 +4036,18 @@ export async function runEval({
     // indistinguishable from a genuinely tiny object. Throw instead: the
     // pre-flight check above catches the common case, and this covers code
     // that reaches them indirectly.
+    // A node object of another snapshot (`b`, or one kept in `ctx` from a
+    // `compare_to` call) has an id that names an unrelated node here.
+    const foreignNodeCheck = (raw: unknown, id?: number): void => {
+      const owner = (raw as {snapshot?: unknown} | null)?.snapshot;
+      if (owner == null || owner === snapshot) return;
+      const at = id ?? (raw as {id?: unknown}).id;
+      throw new Error(
+        compareTo != null && owner === compareTo.snapshot
+          ? `Node @${String(at)} belongs to \`b\`, and helpers read \`a\`: walk \`b\`'s nodes directly (\`.references\`, \`.retainedSize\`), or pass a node of \`a\`.`
+          : `Node @${String(at)} belongs to another snapshot (kept from an earlier call, e.g. a \`compare_to\` eval's \`b\`), and helpers read this one: re-find it here by \`h.stableKey\` / \`h.match\`, or pass a node of this snapshot.`,
+      );
+    };
     const requireRetention = (what: string): void => {
       if (!light) return;
       throw new Error(
@@ -4042,10 +4060,18 @@ export async function runEval({
       return n ? n.retainedSize : 0;
     };
     // A node of `b` (compare_to) is read off itself: its id names a node of `a`.
-    retainedSizeOf = (id, raw) =>
-      compareTo != null && raw.snapshot === compareTo.snapshot
-        ? raw.retainedSize
-        : retainedSize(id);
+    retainedSizeOf = (id, raw) => {
+      if (compareTo != null && raw.snapshot === compareTo.snapshot) {
+        if (compareTo.light) {
+          throw new Error(
+            `\`b\` was loaded LIGHT, so its retained sizes read 0. Reload it with memlab_load_snapshot({file_path, light: false}) before comparing retained sizes.`,
+          );
+        }
+        return raw.retainedSize;
+      }
+      foreignNodeCheck(raw);
+      return retainedSize(id);
+    };
     const retainedSizes = (ids: NodeRef[]): Record<number, number> => {
       requireRetention('retainedSizes');
       const out: Record<number, number> = {};
@@ -4125,13 +4151,11 @@ export async function runEval({
       nodeOrId: NodeRef | null | undefined,
     ): IHeapNode | null => {
       if (nodeOrId == null) return null;
-      if (compareTo != null && typeof nodeOrId === 'object') {
-        const raw = (nodeOrId as {[RAW_NODE]?: unknown})[RAW_NODE] ?? nodeOrId;
-        if ((raw as {snapshot?: unknown}).snapshot === compareTo.snapshot) {
-          throw new Error(
-            `Node @${toNodeId(nodeOrId)} belongs to \`b\`, and helpers read \`a\`: walk \`b\`'s nodes directly (\`.references\`, \`.retainedSize\`), or pass a node of \`a\`.`,
-          );
-        }
+      if (typeof nodeOrId === 'object') {
+        foreignNodeCheck(
+          (nodeOrId as {[RAW_NODE]?: unknown})[RAW_NODE] ?? nodeOrId,
+          toNodeId(nodeOrId),
+        );
       }
       return nodeByIdOrStray(snapshot, toNodeId(nodeOrId));
     };
@@ -4148,12 +4172,17 @@ export async function runEval({
       const other = compareTo.snapshot;
       const minScore = opts?.minScore ?? 0.5;
       const pool = sameClassIn(other, src.name, src.type);
-      const top = rankMatches(src, visit => {
+      const ranked = rankMatches(src, visit => {
         for (const i of pool) {
           const n = other.nodes.get(i);
           if (n != null) visit(n);
         }
-      }).candidates.filter(c => c.score >= minScore);
+      });
+      // A truncated ranking scored only a prefix of the class: its best is
+      // not THE counterpart, so only the stable key can answer.
+      const top = ranked.truncated
+        ? []
+        : ranked.candidates.filter(c => c.score >= minScore);
       if (top.length === 1 || (top.length > 1 && top[0].score > top[1].score)) {
         return wrapNode(top[0].node);
       }
