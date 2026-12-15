@@ -194,6 +194,12 @@ let sessionSpec: string | null = null;
  */
 export function setSessionSourceMap(spec: string | null): void {
   sessionSpec = spec != null && spec.trim() !== '' ? spec.trim() : null;
+  // Maps may have been written since the last lookup under the old setting.
+  pathCache.clear();
+  loggedMapErrors.clear();
+  for (const [file, entry] of mapCache) {
+    if (entry.map == null) mapCache.delete(file);
+  }
 }
 
 /** The map location in effect: the call's, the session's, else the env's. */
@@ -229,64 +235,104 @@ export function mapPathsFor(scriptUrl: string, spec: string): string[] {
     .map(p => path.join(spec, p));
 }
 
-const MAP_CACHE_SIZE = 8;
-/** Loaded maps by path, least recently used first. Null: unreadable. */
-const mapCache = new Map<string, {mtimeMs: number; map: SourceMap | null}>();
-/** Map path per spec + script, or null when none exists. */
-const pathCache = new Map<string, string | null>();
-const PATH_CACHE_SIZE = 2048;
+type CachedMap = {
+  mtimeMs: number;
+  checkedAt: number;
+  map: SourceMap | null;
+  error: string | null;
+};
 
-function loadMap(file: string): SourceMap | null {
+const MAP_CACHE_SIZE = 8;
+/** Loaded maps by path, least recently used first. */
+const mapCache = new Map<string, CachedMap>();
+/** Map path per spec + script, or null (with when) when none exists. */
+const pathCache = new Map<string, {file: string | null; at: number}>();
+const PATH_CACHE_SIZE = 2048;
+/** A "no map for this script" answer is re-checked on disk after this. */
+const MISSING_MAP_RECHECK_MS = 5_000;
+/** A cached map is re-statted for changes at most this often. */
+const MAP_STAT_INTERVAL_MS = 1_000;
+/** Deduplicates stderr warnings independently of cache eviction. */
+const loggedMapErrors = new Map<string, string>();
+
+function rememberMap(file: string, entry: CachedMap): CachedMap {
+  mapCache.delete(file);
+  mapCache.set(file, entry);
+  if (mapCache.size > MAP_CACHE_SIZE) {
+    mapCache.delete(mapCache.keys().next().value as string);
+  }
+  return entry;
+}
+
+function loadMap(file: string): CachedMap | null {
+  const now = Date.now();
+  const hit = mapCache.get(file);
+  if (hit != null && now - hit.checkedAt < MAP_STAT_INTERVAL_MS) {
+    return rememberMap(file, hit);
+  }
   let mtimeMs: number;
   try {
     mtimeMs = fs.statSync(file).mtimeMs;
   } catch {
     return null;
   }
-  const hit = mapCache.get(file);
   if (hit != null && hit.mtimeMs === mtimeMs) {
-    mapCache.delete(file);
-    mapCache.set(file, hit);
-    return hit.map;
+    hit.checkedAt = now;
+    return rememberMap(file, hit);
   }
-  let map: SourceMap | null;
+  const entry: CachedMap = {mtimeMs, checkedAt: now, map: null, error: null};
   try {
-    map = new SourceMap(JSON.parse(fs.readFileSync(file, 'utf8')));
-  } catch {
-    map = null;
+    entry.map = new SourceMap(JSON.parse(fs.readFileSync(file, 'utf8')));
+    loggedMapErrors.delete(file);
+  } catch (err) {
+    const why = err instanceof Error ? err.message : String(err);
+    entry.error = why;
+    if (loggedMapErrors.get(file) !== why) {
+      process.stderr.write(`memlab: source map ${file} not used: ${why}\n`);
+    }
+    loggedMapErrors.set(file, why);
   }
-  mapCache.delete(file);
-  mapCache.set(file, {mtimeMs, map});
-  while (mapCache.size > MAP_CACHE_SIZE) {
-    mapCache.delete(mapCache.keys().next().value as string);
-  }
-  return map;
+  return rememberMap(file, entry);
+}
+
+/** The file name of a script URL, without query or hash. */
+function baseName(url: string): string {
+  return url.replace(/[?#].*$/, '').replace(/^.*\//, '');
 }
 
 /** The source map for a script URL under `spec`, or null. */
 export function sourceMapFor(
   scriptUrl: string,
   spec: string,
+  errors?: Map<string, string>,
 ): SourceMap | null {
   const key = `${spec}\u0000${scriptUrl}`;
-  let file = pathCache.get(key);
-  if (file === undefined) {
-    file = mapPathsFor(scriptUrl, spec).find(p => fs.existsSync(p)) ?? null;
-    if (pathCache.size >= PATH_CACHE_SIZE) pathCache.clear();
-    pathCache.set(key, file);
-  }
-  if (file == null) return null;
-  const map = loadMap(file);
-  // One map file for every script would place every frame in that bundle:
-  // apply it only to the script it names.
+  const now = Date.now();
+  let cached = pathCache.get(key);
   if (
-    map != null &&
-    spec.endsWith('.map') &&
-    map.file != null &&
-    map.file.replace(/^.*\//, '') !==
-      scriptUrl.replace(/[?#].*$/, '').replace(/^.*\//, '')
+    cached === undefined ||
+    (cached.file == null && now - cached.at >= MISSING_MAP_RECHECK_MS)
   ) {
-    return null;
+    cached = {
+      file: mapPathsFor(scriptUrl, spec).find(p => fs.existsSync(p)) ?? null,
+      at: now,
+    };
+    if (pathCache.size >= PATH_CACHE_SIZE) pathCache.clear();
+    pathCache.set(key, cached);
+  }
+  const file = cached.file;
+  if (file == null) return null;
+  const loaded = loadMap(file);
+  if (loaded?.error != null) {
+    errors?.set(file, loaded.error);
+  }
+  const map = loaded?.map ?? null;
+  // One map file for every script would place every frame in that bundle:
+  // apply it only to the script it names (its `file`, else the map's own
+  // name less `.map`).
+  if (map != null && spec.endsWith('.map')) {
+    const named = map.file ?? baseName(spec).replace(/\.map$/, '');
+    if (baseName(named) !== baseName(scriptUrl)) return null;
   }
   return map;
 }
@@ -294,19 +340,21 @@ export function sourceMapFor(
 /**
  * The original position of a 1-based generated line and column in
  * `scriptUrl`, or null: no map configured, none for this script, or no
- * mapping at that position.
+ * mapping at that position. If provided, `errors` records failures by path
+ * for maps consulted by the caller.
  */
 export function symbolicate(
   scriptUrl: string | null | undefined,
   line: number,
   column: number,
   override?: string | null,
+  errors?: Map<string, string>,
 ): OriginalPosition | null {
   const spec = sourceMapSpec(override);
   if (spec == null || scriptUrl == null || scriptUrl === '' || line < 1) {
     return null;
   }
-  const map = sourceMapFor(scriptUrl, spec);
+  const map = sourceMapFor(scriptUrl, spec, errors);
   const hit = map?.lookup(line - 1, Math.max(0, column - 1)) ?? null;
   return hit == null
     ? null

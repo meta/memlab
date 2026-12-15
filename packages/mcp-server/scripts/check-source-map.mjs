@@ -40,6 +40,7 @@ const {
   decodeVlqSegment,
   mapPathsFor,
   setSessionSourceMap,
+  sourceMapFor,
   symbolicate,
 } = await load('source-map.js');
 const {formatFrame} = await load('allocation-traces.js');
@@ -162,6 +163,67 @@ test('a map is found by directory, pattern or file; none without a spec', () => 
   assert.deepEqual(symbolicate(SCRIPT, 1, 11), want);
   setSessionSourceMap('');
   assert.equal(symbolicate(SCRIPT, 1, 11), null);
+});
+
+test('a map written after a miss is found once the session map is set again', () => {
+  const late = fs.mkdtempSync(path.join(dir, 'late-'));
+  setSessionSourceMap(late);
+  assert.equal(symbolicate(SCRIPT, 1, 11), null);
+  fs.writeFileSync(path.join(late, 'app.js.map'), JSON.stringify(MAP));
+  setSessionSourceMap(late);
+  assert.equal(symbolicate(SCRIPT, 1, 11)?.name, 'createItem');
+  setSessionSourceMap('');
+});
+
+test('a single map file without `file` applies only to the script its name names', () => {
+  const {file: _drop, ...noFile} = MAP;
+  const named = path.join(dir, 'app.js.nofile');
+  fs.mkdirSync(named, {recursive: true});
+  const mapPath = path.join(named, 'app.js.map');
+  fs.writeFileSync(mapPath, JSON.stringify(noFile));
+  assert.equal(symbolicate(SCRIPT, 1, 11, mapPath)?.name, 'createItem');
+  assert.equal(
+    symbolicate('https://app.example.test/vendor.js', 1, 11, mapPath),
+    null,
+  );
+});
+
+test('setting the session map again reloads a map that failed to parse', () => {
+  const bad = fs.mkdtempSync(path.join(dir, 'bad-'));
+  const file = path.join(bad, 'app.js.map');
+  const now = Date.now;
+  Date.now = () => 10_000;
+  try {
+    setSessionSourceMap(bad);
+    fs.writeFileSync(file, JSON.stringify({version: 3, sections: []}));
+    assert.equal(symbolicate(SCRIPT, 1, 11), null);
+    fs.writeFileSync(file, JSON.stringify(MAP));
+    setSessionSourceMap(bad);
+    assert.equal(symbolicate(SCRIPT, 1, 11)?.name, 'createItem');
+  } finally {
+    Date.now = now;
+    setSessionSourceMap('');
+  }
+});
+
+test('a fast cache hit protects a hot map from eviction', () => {
+  const cacheDir = fs.mkdtempSync(path.join(dir, 'cache-'));
+  const scripts = Array.from({length: 9}, (_, i) => `bundle-${i}.js`);
+  for (const script of scripts) {
+    fs.writeFileSync(path.join(cacheDir, `${script}.map`), JSON.stringify(MAP));
+  }
+  const now = Date.now;
+  Date.now = () => 20_000;
+  try {
+    const maps = scripts.slice(0, 8).map(s => sourceMapFor(s, cacheDir));
+    assert.ok(maps.every(Boolean));
+    assert.equal(sourceMapFor(scripts[0], cacheDir), maps[0]);
+    assert.ok(sourceMapFor(scripts[8], cacheDir));
+    assert.equal(sourceMapFor(scripts[0], cacheDir), maps[0]);
+    assert.notEqual(sourceMapFor(scripts[1], cacheDir), maps[1]);
+  } finally {
+    Date.now = now;
+  }
 });
 
 test('a frame shows the original name and place, then the built one', () => {
@@ -322,6 +384,19 @@ test('memlab_allocation_sites symbolicates frames with source_map', async () => 
     column: 3,
     name: 'createItem',
   });
+
+  const broken = fs.mkdtempSync(path.join(dir, 'broken-'));
+  fs.writeFileSync(
+    path.join(broken, 'app.js.map'),
+    JSON.stringify({version: 3, sections: []}),
+  );
+  const result = await run({class_name: '^MappedItem$', source_map: broken});
+  const warning = /was found but not used:.*sections/;
+  assert.match(result.content[0].text, warning);
+  const noFrames = await run({class_name: '^NoSuchClass$', source_map: broken});
+  assert.doesNotMatch(noFrames.content[0].text, warning);
+  const single = await run({node_id: 5, source_map: broken});
+  assert.match(single.content[0].text, warning);
 });
 
 /** A closure `t` of app.js at 0-based 0:10, through its SharedFunctionInfo. */

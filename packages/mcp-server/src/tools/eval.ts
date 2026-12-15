@@ -4218,8 +4218,11 @@ export async function runEval({
           : null;
       return original == null ? src : {...src, original};
     };
-    const moduleName = (nodeOrId: number | {id: number}) =>
-      sourceOf(nodeOrId)?.module ?? null;
+    // The module only: no symbolication, which a grouping key never reads.
+    const moduleName = (nodeOrId: number | {id: number}) => {
+      const node = resolveNode(nodeOrId);
+      return node == null ? null : sourceOfNode(snapshot, node).module;
+    };
 
     // Shortest root path that uses no dev edge (React `_owner`/`_debug*`, Fast
     // Refresh, devtools modules or globals); null when none exists, i.e. the

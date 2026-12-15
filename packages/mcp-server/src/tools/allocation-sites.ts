@@ -214,13 +214,27 @@ function allocationSites({
       return structuredResult(NO_TRACES, {has_allocation_traces: false});
     }
     const spec = sourceMapSpec(source_map);
+    const mapErrors = new Map<string, string>();
+    const mapWarnings = () =>
+      [...mapErrors]
+        .slice(0, 3)
+        .flatMap(([file, error]) => [
+          '',
+          `⚠ Source map \`${file}\` was found but not used: ${error}. Its frames are shown unmapped.`,
+        ]);
     type Shown = Frame & {original?: OriginalPosition};
     const traces = {
       stack: (id: number, n: number): Shown[] => {
         const frames = found.stack(id, n);
         if (spec == null) return frames;
         return frames.map(f => {
-          const original = symbolicate(f.script, f.line, f.column, spec);
+          const original = symbolicate(
+            f.script,
+            f.line,
+            f.column,
+            spec,
+            mapErrors,
+          );
           return original == null ? f : {...f, original};
         });
       },
@@ -230,16 +244,22 @@ function allocationSites({
       const node = snapshot.getNodeById(node_id);
       if (node == null) return errorResult(`Node @${node_id} not found`);
       const frames = traces.stack(node.trace_node_id, depth);
-      return structuredResult(
+      const lines =
         frames.length === 0
-          ? `@${node_id} has no allocation stack: it was allocated before tracking started, or by the engine.`
+          ? [
+              `@${node_id} has no allocation stack: it was allocated before tracking started, or by the engine.`,
+            ]
           : [
               `**@${node_id} ${node.name} (${node.type}) was allocated at:**`,
               '',
               ...frames.map((f, i) => `${i === 0 ? '→' : ' '} ${show(f)}`),
-            ].join('\n'),
-        {has_allocation_traces: true, node_id, stack: frames},
-      );
+            ];
+      lines.push(...mapWarnings());
+      return structuredResult(lines.join('\n'), {
+        has_allocation_traces: true,
+        node_id,
+        stack: frames,
+      });
     }
 
     const nameRe = class_name != null ? textPattern(class_name).re : null;
@@ -296,7 +316,7 @@ function allocationSites({
         lines.push(`  ${j === 0 ? '→' : ' '} ${show(f)}`);
       });
     });
-    lines.push('', ...pageLines(page, 'stacks'));
+    lines.push('', ...pageLines(page, 'stacks'), ...mapWarnings());
     return structuredResult(lines.join('\n'), {
       has_allocation_traces: true,
       matched,
