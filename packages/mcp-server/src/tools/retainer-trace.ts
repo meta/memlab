@@ -12,13 +12,17 @@ import {moduleHeadOf, RAW_PATH_DESCRIPTION} from '../module-labels.js';
 import {closurePosition} from '../source-position.js';
 import {sourceOfNode} from './module-attribution.js';
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
-import type {IHeapNode, IHeapEdge} from '@memlab/core';
+import type {IHeapNode, IHeapEdge, IHeapSnapshot} from '@memlab/core';
 import {realmNotice} from '../realm-tags.js';
 import {z} from 'zod';
 import {
+  edgeStrengthTag,
+  nonStrongEdgeKind,
   retainerTree,
+  strongRetainerPath,
   type RetainerBranch,
   type RetainerTree,
+  type StrongPathStep,
 } from '../node-distance.js';
 import {fixPatternPointer, pathFixPattern} from '../fix-knowledge.js';
 import {nodeRef, structuredResult} from '../structured.js';
@@ -40,8 +44,9 @@ import {
   parseEphemeronEdge,
   ephemeronCaveat,
 } from '../utils.js';
-import type {RetainerTreeStep} from '../utils.js';
+import type {EphemeronEdge, RetainerTreeStep} from '../utils.js';
 import {
+  firstDevHop,
   formatProductionPath,
   DEV_SHORTEST_LABEL,
   shortestPathAvoidingDevEdges,
@@ -246,7 +251,11 @@ export function compactRetainerHops(steps: readonly PathStep[]): CompactHop[] {
     const name = String(st.edgeName);
     const type =
       st.edgeType ?? edgeTypeOf(st.node, steps[i + 1].node, st.edgeName);
-    if (type === 'internal' || type === 'hidden' || type === 'weak') continue;
+    if (type === 'internal' || type === 'hidden' || type === 'weak') {
+      const tag = edgeStrengthTag(type, name);
+      if (tag !== '') viaShown += viaShown === '' ? tag : ` ${tag}`;
+      continue;
+    }
     const shown = name.length > 40 ? `${name.slice(0, 39)}…` : name;
     if (type === 'element' || /^\d+$/.test(name)) {
       via += `[${name}]`;
@@ -327,6 +336,165 @@ export function retainerFixSentence(
   return `> **Fix: cut ${cut}.** It holds ${through}${what}; delete that entry or clear the reference once the object is no longer needed.${others}`;
 }
 
+/** The edge label followed by its `[weak]` / `[ephemeron key=@id]` tag. */
+function taggedEdge(
+  name: string | undefined,
+  type: string | undefined,
+): string | undefined {
+  if (name == null) return name;
+  const tag = edgeStrengthTag(type, name);
+  return tag !== '' ? `${name} ${tag}` : name;
+}
+
+/** memlab's shortest path to `node` (the `pathEdge` chain), root first. */
+function pathEdgeSteps(node: IHeapNode): PathStep[] {
+  const visited = new Set<number>([node.id]);
+  const steps: PathStep[] = [{node}];
+  let cur: IHeapNode = node;
+  while (cur.hasPathEdge) {
+    const edge: IHeapEdge | null = cur.pathEdge;
+    if (!edge) break;
+    const fromNode: IHeapNode = edge.fromNode;
+    if (visited.has(fromNode.id)) break;
+    visited.add(fromNode.id);
+    steps.push({
+      node: fromNode,
+      edgeName: edge.name_or_index,
+      edgeType: edge.type,
+    });
+    cur = fromNode;
+  }
+  return steps.reverse();
+}
+
+/** The WeakMap key→value hop nearest the target end of a path. */
+function lastEphemeron(steps: readonly PathStep[]): EphemeronEdge | null {
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const eph = parseEphemeronEdge(
+      steps[i].edgeName != null ? String(steps[i].edgeName) : null,
+    );
+    if (eph != null) return eph;
+  }
+  return null;
+}
+
+/** `formatProductionPath`, with the unnamed synthetic root called `root`. */
+function rootedPath(steps: Array<{node: IHeapNode; edgeName: string}>): string {
+  const text = formatProductionPath(steps);
+  return steps[0]?.node.name === '' ? `root${text}` : text;
+}
+
+function strongPathDevHop(
+  snapshot: IHeapSnapshot,
+  path: readonly StrongPathStep[],
+) {
+  return firstDevHop(
+    snapshot,
+    path
+      .map(st => st.edge)
+      .filter((e): e is IHeapEdge => e != null)
+      .reverse(),
+  );
+}
+
+const NO_STRONG_PRODUCTION_PATH = 'No strong path avoids DEV edges.';
+
+/** Nesting of "key alive because" traces when a key is itself an ephemeron value. */
+const KEY_TRACE_DEPTH = 3;
+
+/**
+ * Why the key of a WeakMap entry is alive: its strong path or, when it too
+ * hangs off an ephemeron, the same explanation for that key, nested.
+ */
+function ephemeronKeyLines(
+  snapshot: IHeapSnapshot,
+  eph: EphemeronEdge,
+  excludeDev: boolean,
+  depth = 0,
+  seen = new Set<number>(),
+): string[] {
+  const pad = '  '.repeat(depth);
+  const name = eph.keyName !== '' ? ` \`${eph.keyName}\`` : '';
+  const head = `${pad}retained only via ephemeron; key @${eph.keyId}${name} alive because:`;
+  const key = snapshot.getNodeById(eph.keyId);
+  if (key == null) return [head, `${pad}  the key is not in this snapshot.`];
+  seen.add(key.id);
+  const strong = strongRetainerPath(snapshot, key);
+  if (strong != null) {
+    const devHop = strongPathDevHop(snapshot, strong);
+    const production =
+      devHop != null && excludeDev
+        ? shortestPathAvoidingDevEdges(snapshot, key, true)
+        : null;
+    if (production?.kind === 'found') {
+      return [
+        head,
+        `${pad}  ${rootedPath(production.steps)} (strong path with DEV edges removed)`,
+      ];
+    }
+    const keyPath = rootedPath(
+      strong.map(st => ({
+        node: st.node,
+        edgeName: String(st.edge?.name_or_index ?? ''),
+      })),
+    );
+    const caveat =
+      devHop == null
+        ? ''
+        : ` (DEV edge \`.${devHop.edgeName}\`${production != null ? `; ${NO_STRONG_PRODUCTION_PATH}` : ''})`;
+    return [head, `${pad}  ${keyPath}${caveat}`];
+  }
+  const chain = pathEdgeSteps(key);
+  const inner = lastEphemeron(chain);
+  if (inner != null && depth + 1 < KEY_TRACE_DEPTH && !seen.has(inner.keyId)) {
+    return [
+      head,
+      ...ephemeronKeyLines(snapshot, inner, excludeDev, depth + 1, seen),
+    ];
+  }
+  if (chain.length <= 1) {
+    return [
+      head,
+      `${pad}  nothing retains the key, so the entry is collectable.`,
+    ];
+  }
+  return [
+    head,
+    `${pad}  no strong path; shortest path: ${rootedPath(
+      chain.map(st => ({
+        node: st.node,
+        edgeName: taggedEdge(
+          st.edgeName != null ? String(st.edgeName) : '',
+          st.edgeType,
+        ) as string,
+      })),
+    )}`,
+  ];
+}
+
+function ephemeronHolderWarning(
+  node: IHeapNode,
+  shownKeyId: number,
+): string | null {
+  const otherKeys = new Set<number>();
+  for (const edge of node.referrers) {
+    const keyId = parseEphemeronEdge(String(edge.name_or_index))?.keyId;
+    if (keyId != null && keyId !== shownKeyId) otherKeys.add(keyId);
+  }
+  const {strong} = countIndependentHolders(node);
+  if (otherKeys.size === 0 && strong === 0) return null;
+  return `⚠ **Other possible holders of @${node.id}:** ${[
+    ...(strong > 0
+      ? [`${formatNumber(strong)} direct strong reference(s)`]
+      : []),
+    ...(otherKeys.size > 0
+      ? [`WeakMap entries with ${formatNumber(otherKeys.size)} other key(s)`]
+      : []),
+  ].join(
+    ' and ',
+  )}. Check their reachability before writing a fix: \`memlab_island_doors({seed_node_ids: [${node.id}]})\`.`;
+}
+
 function branchData(b: RetainerBranch): Record<string, unknown> {
   return {
     edge: b.edgeName,
@@ -370,6 +538,11 @@ function treeHeadline(tree: RetainerTree): string {
     : 'No path to a root within the limits.';
 }
 
+function tagSuffix(b: RetainerBranch): string {
+  const tag = edgeStrengthTag(b.edgeType, b.edgeName);
+  return tag !== '' ? ` ${tag}` : '';
+}
+
 function renderRetainerTree(
   target: IHeapNode,
   tree: RetainerTree,
@@ -397,7 +570,7 @@ function renderRetainerTree(
                 ? ` — held by ${nodeLabel(b.heldBy)}`
                 : ' — root';
       lines.push(
-        `${prefix}${last ? '└─' : '├─'} ${b.edgeName} (${b.edgeType}) ← ${nodeLabel(b.node)}` +
+        `${prefix}${last ? '└─' : '├─'} ${b.edgeName} (${b.edgeType})${tagSuffix(b)} ← ${nodeLabel(b.node)}` +
           (showSizes && root === ''
             ? ` · retains ${formatBytes(b.node.retainedSize)}`
             : '') +
@@ -421,10 +594,22 @@ function renderRetainerTree(
   return lines.join('\n');
 }
 
+function strongData(
+  strongPath: boolean,
+  ephemeronOnly: EphemeronEdge | null,
+): Record<string, unknown> {
+  return {
+    ...(strongPath ? {strong_path: true} : {}),
+    ...(ephemeronOnly != null
+      ? {retained_only_via_ephemeron: {key: ephemeronOnly.keyId}}
+      : {}),
+  };
+}
+
 export function registerRetainerTrace(server: McpServer): void {
   server.tool(
     'memlab_retainer_trace',
-    'Get the shortest path from a GC root to a specific heap node. This shows why the object is retained in memory by walking the pathEdge chain. Use memlab_retainer_summary to trace multiple instances of a class and group by common retainer patterns. Use memlab_get_referrers / memlab_get_references to explore incoming/outgoing edges from a node. When the shortest path crosses an edge only a DEV build has (React `_owner`/`_debug*`, Fast Refresh, a devtools module or console handle), it shows the shortest PRODUCTION path instead (`exclude_dev`, default true) and names the dev edge, or says that no production path exists. When the node is a scope (`system / Context`, a module or closure scope), it also lists the top variables of that scope by retained size, so the variable holding the memory is named in the same call.',
+    'Get the shortest path from a GC root to a specific heap node. This shows why the object is retained in memory by walking the pathEdge chain. Use memlab_retainer_summary to trace multiple instances of a class and group by common retainer patterns. Use memlab_get_referrers / memlab_get_references to explore incoming/outgoing edges from a node. When the shortest path crosses an edge only a DEV build has (React `_owner`/`_debug*`, Fast Refresh, a devtools module or console handle), it shows the shortest PRODUCTION path instead (`exclude_dev`, default true) and names the dev edge, or says that no production path exists. Likewise, when the shortest path crosses a weak edge or a WeakMap key→value pair, it shows the shortest path of STRONG references (`strong_only`, default true), or says the node is retained only via an ephemeron and traces why the key is alive. When the node is a scope (`system / Context`, a module or closure scope), it also lists the top variables of that scope by retained size, so the variable holding the memory is named in the same call.',
     {
       node_id: z.number().describe('The numeric ID of the heap node'),
       mode: z
@@ -479,6 +664,13 @@ export function registerRetainerTrace(server: McpServer): void {
         .describe(
           'When the shortest path crosses a dev-only edge, trace the shortest PRODUCTION path instead (default true). Pass false to see the raw shortest path, dev edges included.',
         ),
+      strong_only: z
+        .boolean()
+        .optional()
+        .default(true)
+        .describe(
+          'Shortest mode: when the shortest path crosses a weak edge or a WeakMap key→value pair (an ephemeron, which retains the value only while its key is alive), show the shortest path of STRONG references instead (default true). When no strong path exists, say the object is retained only via an ephemeron and trace why its key is alive. Pass false for the shortest path as memlab computes it; non-strong hops are marked `[weak]` / `[ephemeron key=@id]` either way.',
+        ),
       compact: z
         .boolean()
         .optional()
@@ -497,6 +689,7 @@ export function registerRetainerTrace(server: McpServer): void {
       expand,
       raw,
       exclude_dev,
+      strong_only,
       compact,
     }) => {
       const show_sizes = showSizesArg ?? !isTerse();
@@ -548,49 +741,102 @@ export function registerRetainerTrace(server: McpServer): void {
           );
         }
 
-        const visited = new Set<number>([node.id]);
-        let curNode: IHeapNode | null = node;
+        let reverseItems = pathEdgeSteps(node);
 
-        // Collect path from target to root
-        let reverseItems: Array<{
-          node: IHeapNode;
-          edgeName?: string | number;
-          edgeType?: string;
-        }> = [{node: curNode}];
-
-        while (curNode && curNode.hasPathEdge) {
-          const edge: IHeapEdge | null = curNode.pathEdge;
-          if (!edge) break;
-          const fromNode: IHeapNode = edge.fromNode;
-          if (visited.has(fromNode.id)) break; // cycle detection
-          visited.add(fromNode.id);
-          reverseItems.push({
-            node: fromNode,
-            edgeName: edge.name_or_index,
-            edgeType: edge.type,
-          });
-          curNode = fromNode;
+        // A weak or ephemeron hop does not keep anything alive by itself; a
+        // fix aimed at the WeakMap (or at whatever the path shows above it)
+        // frees nothing while the key, or another strong holder, remains.
+        const shortestLength = reverseItems.length;
+        const nonStrongKinds = new Set<string>();
+        for (const it of reverseItems) {
+          const kind = nonStrongEdgeKind(
+            it.edgeType,
+            it.edgeName,
+            it.node.nodeIndex,
+          );
+          if (kind === 'weak' || kind === 'ephemeron') nonStrongKinds.add(kind);
         }
-
-        // Reverse to get root-first order
-        reverseItems.reverse();
-
+        const strongPath =
+          strong_only && nonStrongKinds.size > 0
+            ? strongRetainerPath(snapshot, node)
+            : null;
+        if (strongPath != null) {
+          reverseItems = strongPath.map(st => ({
+            node: st.node,
+            ...(st.edge != null
+              ? {edgeName: st.edge.name_or_index, edgeType: st.edge.type}
+              : {}),
+          }));
+        }
         // The shortest path is not the production path when it runs through
         // an edge only a DEV build has. Measured: detached islands traced
         // `children -> _owner -> _debugStack -> ChatImpl`, and attach-media
         // Files traced through Fast Refresh, and were read as dev artifacts
         // or misattributed production leaks.
-        const devHop = shortestPathDevHop(snapshot, node);
+        const devHop =
+          strongPath != null
+            ? strongPathDevHop(snapshot, strongPath)
+            : shortestPathDevHop(snapshot, node);
+        const strictReroute = strong_only && exclude_dev;
+        const strongProduction =
+          devHop != null && strictReroute
+            ? shortestPathAvoidingDevEdges(snapshot, node, true)
+            : null;
         const prod =
-          devHop != null ? shortestPathAvoidingDevEdges(snapshot, node) : null;
+          devHop == null || strongProduction?.kind === 'found'
+            ? strongProduction
+            : shortestPathAvoidingDevEdges(snapshot, node);
+        const production = strictReroute ? strongProduction : prod;
         const devShortest = reverseItems;
-        const rerouted = exclude_dev && prod?.kind === 'found';
-        if (rerouted && prod?.kind === 'found') {
-          reverseItems = prod.steps.map((st, i) => ({
+        const rerouted = exclude_dev && production?.kind === 'found';
+        if (exclude_dev && production?.kind === 'found') {
+          reverseItems = production.steps.map((st, i) => ({
             node: st.node,
-            ...(i < prod.steps.length - 1 ? {edgeName: st.edgeName} : {}),
+            ...(i < production.steps.length - 1
+              ? {edgeName: st.edgeName, edgeType: st.edgeType}
+              : {}),
           }));
         }
+        const ephemeronOnly =
+          strong_only &&
+          nonStrongKinds.size > 0 &&
+          strongPath == null &&
+          !rerouted
+            ? lastEphemeron(reverseItems)
+            : null;
+        const strongReplacement =
+          strongPath != null ||
+          (strong_only && rerouted && nonStrongKinds.size > 0);
+        const strongLines: string[] = [];
+        if (strongReplacement) {
+          strongLines.push(
+            `Strong references only: the shortest path (${formatNumber(shortestLength)} nodes) crosses ${[...nonStrongKinds].map(k => (k === 'weak' ? 'a weak' : 'a WeakMap key→value (ephemeron)')).join(' and ')} hop, which keeps nothing alive by itself, so ${rerouted ? 'the shortest production path of strong references' : 'the shortest path of strong references'} is shown. \`strong_only: false\` shows the other.`,
+          );
+        }
+        if (ephemeronOnly != null) {
+          strongLines.push(
+            `⚠ **No path of strong references reaches @${node_id}: it is retained only via ephemeron** (the \`[ephemeron key=@${ephemeronOnly.keyId}]\` hop below). A WeakMap holds a value only while its key is alive, so whatever holds the key is what holds @${node_id}:`,
+            ...ephemeronKeyLines(snapshot, ephemeronOnly, exclude_dev),
+          );
+          const otherHolders = ephemeronHolderWarning(
+            node,
+            ephemeronOnly.keyId,
+          );
+          if (otherHolders != null) strongLines.push(otherHolders);
+        }
+        const noStrongProductionPath =
+          devHop != null &&
+          prod?.kind === 'found' &&
+          strictReroute &&
+          !rerouted;
+        if (noStrongProductionPath) {
+          strongLines.push(
+            `⚠ **${NO_STRONG_PRODUCTION_PATH}** The trace still passes the DEV edge \`.${devHop.edgeName}\` and does not establish production retention.`,
+          );
+        }
+        const nonRetainingPath = reverseItems.some(
+          it => edgeStrengthTag(it.edgeType, it.edgeName) !== '',
+        );
 
         // On a minified build, the module registry hops above the module that
         // holds the object are one fact: "module X holds this".
@@ -621,18 +867,21 @@ export function registerRetainerTrace(server: McpServer): void {
           );
           const devOnly =
             devHop != null && prod != null && prod.kind === 'none';
-          const fix = retainerFixSentence(hops, {
-            otherHolders: Math.max(0, holders.strong - 1),
-            devOnly,
-          });
+          const fix =
+            nonRetainingPath || noStrongProductionPath
+              ? ''
+              : retainerFixSentence(hops, {
+                  otherHolders: Math.max(0, holders.strong - 1),
+                  devOnly,
+                });
           const realm = realmNotice(snapshot, node);
           const compactLines = [
             `${rerouted ? 'Production retainer trace' : 'Retainer trace'} for @${node_id}, compact (${formatNumber(hops.length)} of ${formatNumber(reverseItems.length)} nodes; internals skipped, \`compact: false\` prints every hop):`,
             ...(realm != null ? [realm] : []),
+            ...strongLines,
             (head != null ? `module:${head.module} → ` : 'root → ') +
               formatCompactHops(hops),
-            '',
-            fix,
+            ...(fix !== '' ? ['', fix] : []),
           ];
           const recordedCompact = recordPath(reverseItems);
           noteRecord('memlab_retainer_trace', 'retainer_trace', {
@@ -651,7 +900,8 @@ export function registerRetainerTrace(server: McpServer): void {
               ...nodeRef(h.node),
               ...(h.via !== '' ? {via: h.via} : {}),
             })),
-            fix: fix.replace(/^> /, ''),
+            ...(fix !== '' ? {fix: fix.replace(/^> /, '')} : {}),
+            ...strongData(strongReplacement, ephemeronOnly),
           });
         }
 
@@ -791,6 +1041,7 @@ export function registerRetainerTrace(server: McpServer): void {
         const lines = [
           `${rerouted ? 'Production retainer trace' : 'Retainer trace'} for @${node_id} (${fullLength} nodes${depthNote}):`,
           ...(headLine != null ? [headLine] : []),
+          ...strongLines,
         ];
         const realm = realmNotice(snapshot, node);
         if (realm != null) lines.push(realm);
@@ -807,7 +1058,10 @@ export function registerRetainerTrace(server: McpServer): void {
           lines.push(rootNote);
         }
         const holders = countIndependentHolders(node);
-        if (holders.strong > 1 || holders.ephemeron > 0) {
+        if (
+          ephemeronOnly == null &&
+          (holders.strong > 1 || holders.ephemeron > 0)
+        ) {
           const ephemeronNote =
             holders.ephemeron > 0
               ? ` Another ${holders.ephemeron} reference(s) reach it through a WeakMap ` +
@@ -875,18 +1129,19 @@ export function registerRetainerTrace(server: McpServer): void {
         // Checked from the TARGET end backwards, because the last hop is the
         // one that invalidates the conclusion outright.
         for (let i = reverseItems.length - 1; i >= 0; i--) {
+          if (ephemeronOnly != null) break;
           const eph = parseEphemeronEdge(displayItems[i].edgeName);
           if (!eph) continue;
           lines.push(ephemeronCaveat(eph, i === reverseItems.length - 1), '');
           break;
         }
 
-        if (devHop != null && prod != null) {
+        if (!noStrongProductionPath && devHop != null && prod != null) {
           const hop = `\`${devHop.holder.name}\` → \`.${devHop.edgeName}\` (${devHop.reason})`;
           if (rerouted) {
             lines.push(
               `⚠ **The shortest path (${devShortest.length} nodes) passes a DEV edge**: ${hop}, which a production build does not have, so @${node_id} is **${DEV_SHORTEST_LABEL}**. ` +
-                'Shown below is the shortest path that avoids every dev edge; pass `exclude_dev: false` for the raw one.',
+                `Shown below is the shortest ${strong_only ? 'strong ' : ''}path that avoids every dev edge; pass \`exclude_dev: false\` for the raw one.`,
               `Dev (shortest) path: ${formatProductionPath(
                 devShortest.map(it => ({
                   node: it.node,
@@ -918,19 +1173,26 @@ export function registerRetainerTrace(server: McpServer): void {
           // `item.edgeName` is the OUTGOING edge (item -> next), so the edge
           // pointing INTO item is the previous item's edgeName. The helper wants
           // each node's incoming edge.
-          const treeSteps: RetainerTreeStep[] = items.map((item, i) => ({
-            ...(i === 0 && head != null
-              ? {rootLabel: `module:${head.module} (exports)`}
-              : {}),
-            id: item.node.id,
-            name: item.node.name,
-            type: item.node.type,
-            retainedSize: item.node.retainedSize,
-            selfSize: item.node.self_size,
-            edgeName: i > 0 ? items[i - 1].edgeName : undefined,
-            collapsedBefore: item.collapsedCount,
-            collapsedNote: item.collapsedNote,
-          }));
+          const treeSteps: RetainerTreeStep[] = items.map((item, i) => {
+            const edgeTag =
+              i > 0
+                ? edgeStrengthTag(items[i - 1].edgeType, items[i - 1].edgeName)
+                : '';
+            return {
+              ...(i === 0 && head != null
+                ? {rootLabel: `module:${head.module} (exports)`}
+                : {}),
+              id: item.node.id,
+              name: item.node.name,
+              type: item.node.type,
+              retainedSize: item.node.retainedSize,
+              selfSize: item.node.self_size,
+              edgeName: i > 0 ? items[i - 1].edgeName : undefined,
+              ...(edgeTag !== '' ? {edgeTag} : {}),
+              collapsedBefore: item.collapsedCount,
+              collapsedNote: item.collapsedNote,
+            };
+          });
           if (truncated && max_depth != null) {
             const target = reverseItems[reverseItems.length - 1].node;
             treeSteps.push({
@@ -974,7 +1236,7 @@ export function registerRetainerTrace(server: McpServer): void {
               ),
             );
             if (item.edgeName != null && i < items.length - 1) {
-              parts.push(` --${item.edgeName}--> `);
+              parts.push(` --${taggedEdge(item.edgeName, item.edgeType)}--> `);
             }
           }
           if (truncated && max_depth != null) {
@@ -997,7 +1259,9 @@ export function registerRetainerTrace(server: McpServer): void {
         const family = pathFixPattern(
           reverseItems.map(it => String(it.edgeName ?? '')).join(' '),
         );
-        if (family != null) lines.push('', fixPatternPointer(family));
+        if (family != null && !nonRetainingPath && !noStrongProductionPath) {
+          lines.push('', fixPatternPointer(family));
+        }
 
         const recorded = recordPath(reverseItems);
         noteRecord('memlab_retainer_trace', 'retainer_trace', {
@@ -1020,6 +1284,7 @@ export function registerRetainerTrace(server: McpServer): void {
         const STRUCTURED_PATH_MAX = 200;
         return structuredResult(lines.join('\n'), {
           mode: 'shortest',
+          ...strongData(strongReplacement, ephemeronOnly),
           ...(scopeVars.length > 0
             ? {
                 context_variables: scopeVars.map(v => ({

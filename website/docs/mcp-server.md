@@ -33,7 +33,10 @@ The assistant picks the tools, runs them, and explains what it finds.
   rises on a straight line, however small each instance is.
 - **Why is this object still in memory?** The chain of references that keeps
   it alive, and which reference to break; in compact form, one line of the
-  app's own objects and one sentence naming the reference to cut. For a whole
+  app's own objects and one sentence naming the reference to cut. Only
+  strong references count: a path through a weak reference or a WeakMap
+  entry is marked as such, and when only a WeakMap entry holds the object,
+  the reply says so and shows what keeps the entry's key alive. For a whole
   class, the paths of its newest instances, grouped, with how many follow
   each.
 - **Who holds the bytes of this class?** One call tallies a class's

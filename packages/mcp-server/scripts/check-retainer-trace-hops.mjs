@@ -79,7 +79,61 @@ globalThis.__traceSharedViewFixture = (() => {
   const view = new Uint8Array(48 * 1024);
   return {a: {view}, b: {view}};
 })();
+class EphemeronKeyFixture {}
+class EphemeronOnlyFixture {}
+class EphemeronBothFixture {}
+class EphemeronNestedFixture {}
+// `only` is held only through a WeakMap entry; `both` through one as well as
+// through a longer chain of strong references; `nested` through an entry whose
+// key is itself held only through another WeakMap entry.
+globalThis.__traceEphemeronFixture = (() => {
+  const map = new WeakMap();
+  const key = new EphemeronKeyFixture();
+  map.set(key, new EphemeronOnlyFixture());
+  const both = new EphemeronBothFixture();
+  const bothKey = new EphemeronKeyFixture();
+  map.set(bothKey, both);
+  const outerKey = new EphemeronKeyFixture();
+  const innerKey = new EphemeronKeyFixture();
+  const outer = new WeakMap([[outerKey, innerKey]]);
+  map.set(innerKey, new EphemeronNestedFixture());
+  return {key, bothKey, outerKey, map, outer, deep: {a: {b: {c: {both}}}}};
+})();
+class DevRerouteFixture {}
+class DevStrongOnlyFixture {}
+class MultiKeyValueFixture {}
+class DevKeyValueFixture {}
+class DevOnlyKeyValueFixture {}
+globalThis.__traceDevEphemeronFixture = (() => {
+  const map = new WeakMap();
+  const key = new EphemeronKeyFixture();
+  const otherKey = new EphemeronKeyFixture();
+  const rerouted = new DevRerouteFixture();
+  const devStrongOnly = new DevStrongOnlyFixture();
+  const multi = new MultiKeyValueFixture();
+  const devKey = new EphemeronKeyFixture();
+  const devOnlyKey = new EphemeronKeyFixture();
+  map.set(key, rerouted);
+  map.set(otherKey, devStrongOnly);
+  map.set(devKey, new DevKeyValueFixture());
+  map.set(devOnlyKey, new DevOnlyKeyValueFixture());
+  const multiMap = new WeakMap([
+    [key, multi],
+    [otherKey, multi],
+  ]);
+  return {
+    map,
+    multiMap,
+    key,
+    otherKey,
+    dev: {nested: {_debugStack: {rerouted, devStrongOnly}}},
+    keys: [{_debugStack: devKey}, {_debugStack: devOnlyKey}],
+    production: {a: {b: {c: {d: {rerouted, devKey}}}}},
+  };
+})();
 const file = v8.writeHeapSnapshot(path.join(dir, 'hops.heapsnapshot'));
+delete globalThis.__traceDevEphemeronFixture;
+delete globalThis.__traceEphemeronFixture;
 delete globalThis.__traceHolderFixture;
 delete globalThis.__traceClosureFixture;
 delete globalThis.__traceBufferFixture;
@@ -394,4 +448,190 @@ test('compact: a long edge name with dots or brackets is clipped on the path lin
   const line = formatCompactHops(hops);
   assert.ok(line.includes(`.${url.slice(0, 39)}… → `), line);
   assert.ok(!line.includes(url), line);
+});
+
+const keyHolding = (target, prop) =>
+  findNode(
+    n =>
+      n.name === 'EphemeronKeyFixture' &&
+      n.referrers.some(e => e.name_or_index === prop) &&
+      n.references.some(e => e.toNode.id === target.id),
+  );
+
+test('a node held only through a WeakMap entry: retained only via ephemeron, and why the key is alive', async () => {
+  const only = findNode(
+    n => n.name === 'EphemeronOnlyFixture' && n.type === 'object',
+  );
+  const key = keyHolding(only, 'key');
+  const text = await callTool(registerRetainerTrace, {node_id: only.id});
+  assert.match(
+    text,
+    new RegExp(
+      `it is retained only via ephemeron\\*\\* \\(the \`\\[ephemeron key=@${key.id}\\]\``,
+    ),
+    text,
+  );
+  const lines = text.split('\n');
+  const at = lines.findIndex(l =>
+    l.startsWith(
+      `retained only via ephemeron; key @${key.id} \`EphemeronKeyFixture\` alive because:`,
+    ),
+  );
+  assert.ok(at >= 0, text);
+  assert.match(
+    lines[at + 1],
+    new RegExp(`\\.key → EphemeronKeyFixture @${key.id}$`),
+  );
+  assert.match(text, new RegExp(`\\[ephemeron key=@${key.id}\\]`));
+  // The generic "re-trace from the key" caveat is answered, not repeated.
+  assert.doesNotMatch(text, /Re-trace from the key/);
+});
+
+test('a node also held strongly: the strong path is shown by default, the ephemeron one on request', async () => {
+  const both = findNode(
+    n => n.name === 'EphemeronBothFixture' && n.type === 'object',
+  );
+  const text = await callTool(registerRetainerTrace, {node_id: both.id});
+  assert.match(
+    text,
+    /Strong references only: the shortest path \(\d+ nodes\) crosses a WeakMap key→value \(ephemeron\) hop/,
+    text,
+  );
+  assert.match(
+    text,
+    new RegExp(`\\.both → @${both.id} EphemeronBothFixture`),
+    text,
+  );
+  assert.doesNotMatch(text, /\[ephemeron key=/, text);
+  assert.doesNotMatch(text, /retained only via ephemeron/, text);
+  const raw = await callTool(registerRetainerTrace, {
+    node_id: both.id,
+    strong_only: false,
+  });
+  assert.doesNotMatch(raw, /Strong references only/);
+  assert.match(raw, /\[ephemeron key=@\d+\]/, raw);
+  const compact = await callTool(registerRetainerTrace, {
+    node_id: both.id,
+    compact: true,
+  });
+  assert.match(
+    compact,
+    /\.deep → .* \.c → Object @\d+ \.both → EphemeronBothFixture/,
+    compact,
+  );
+});
+
+test('a key that is itself held only through a WeakMap entry is explained in turn', async () => {
+  const nested = findNode(
+    n => n.name === 'EphemeronNestedFixture' && n.type === 'object',
+  );
+  const inner = findNode(
+    n =>
+      n.name === 'EphemeronKeyFixture' &&
+      n.references.some(e => e.toNode.id === nested.id),
+  );
+  const outerKey = findNode(
+    n =>
+      n.name === 'EphemeronKeyFixture' &&
+      n.referrers.some(e => e.name_or_index === 'outerKey'),
+  );
+  const text = await callTool(registerRetainerTrace, {node_id: nested.id});
+  const lines = text.split('\n');
+  const at = lines.findIndex(l =>
+    l.startsWith(`retained only via ephemeron; key @${inner.id} `),
+  );
+  assert.ok(at >= 0, text);
+  assert.ok(
+    lines[at + 1].startsWith(
+      `  retained only via ephemeron; key @${outerKey.id} \`EphemeronKeyFixture\` alive because:`,
+    ),
+    text,
+  );
+  assert.match(
+    lines[at + 2],
+    new RegExp(`^    .*\\.outerKey → EphemeronKeyFixture @${outerKey.id}$`),
+  );
+});
+
+test('production rerouting prefers a longer strong path to a WeakMap shortcut', async () => {
+  const target = findNode(
+    n => n.name === 'DevRerouteFixture' && n.type === 'object',
+  );
+  const text = await callTool(registerRetainerTrace, {
+    node_id: target.id,
+    compact: true,
+  });
+  assert.match(text, /^Production retainer trace/);
+  assert.match(text, /\.production → .* \.rerouted → DevRerouteFixture/);
+  assert.doesNotMatch(text, /\[weak\]|\[ephemeron key=/);
+});
+
+test('a dev-only strong path is not replaced by a WeakMap path or offered as a production fix', async () => {
+  const target = findNode(
+    n => n.name === 'DevStrongOnlyFixture' && n.type === 'object',
+  );
+  for (const compact of [false, true]) {
+    const text = await callTool(registerRetainerTrace, {
+      node_id: target.id,
+      compact,
+    });
+    assert.match(text, /^Retainer trace/);
+    assert.match(text, /No strong path avoids DEV edges/);
+    assert.doesNotMatch(text, /\[weak\]|\[ephemeron key=|Fix: cut/);
+  }
+});
+
+test('ephemeron-only trace warns once per other key and does not suggest a cut', async () => {
+  const target = findNode(
+    n => n.name === 'MultiKeyValueFixture' && n.type === 'object',
+  );
+  for (const compact of [false, true]) {
+    const text = await callTool(registerRetainerTrace, {
+      node_id: target.id,
+      compact,
+    });
+    assert.match(text, new RegExp(`Other possible holders of @${target.id}:`));
+    assert.match(text, /WeakMap entries with 1 other key\(s\)/);
+    assert.doesNotMatch(text, /Fix: cut/);
+  }
+});
+
+test('the ephemeron key trace follows exclude_dev and labels a dev-only strong path', async () => {
+  const target = findNode(
+    n => n.name === 'DevKeyValueFixture' && n.type === 'object',
+  );
+  const targetWithDevOnlyKey = findNode(
+    n => n.name === 'DevOnlyKeyValueFixture' && n.type === 'object',
+  );
+  const keyPath = text => {
+    const lines = text.split('\n');
+    const at = lines.findIndex(line =>
+      line.startsWith('retained only via ephemeron; key @'),
+    );
+    assert.ok(at >= 0, text);
+    return lines[at + 1];
+  };
+  const production = await callTool(registerRetainerTrace, {
+    node_id: target.id,
+  });
+  assert.match(
+    keyPath(production),
+    /\.production → .+\.devKey → EphemeronKeyFixture @\d+/,
+  );
+  assert.doesNotMatch(keyPath(production), /_debugStack/);
+  const raw = await callTool(registerRetainerTrace, {
+    node_id: target.id,
+    exclude_dev: false,
+  });
+  assert.match(
+    keyPath(raw),
+    /\._debugStack → EphemeronKeyFixture @\d+.*DEV edge/,
+  );
+  const fallback = await callTool(registerRetainerTrace, {
+    node_id: targetWithDevOnlyKey.id,
+  });
+  assert.match(
+    keyPath(fallback),
+    /\._debugStack → EphemeronKeyFixture @\d+.*No strong path avoids DEV edges/,
+  );
 });

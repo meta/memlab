@@ -26,6 +26,7 @@
 import type {IHeapEdge, IHeapNode, IHeapSnapshot} from '@memlab/core';
 import {classifyModuleName} from './dev-modules.js';
 import {moduleRecords, moduleScopes} from './module-registry.js';
+import {isStrongEdge} from './node-distance.js';
 import {clampLabel} from './utils.js';
 
 /**
@@ -373,28 +374,47 @@ export function shortestPathDevHop(
   snapshot: IHeapSnapshot,
   node: IHeapNode,
 ): {holder: IHeapNode; edgeName: string; reason: string} | null {
-  const devModules = devModuleNodes(snapshot);
+  return firstDevHop(snapshot, pathEdgeChain(node));
+}
+
+function* pathEdgeChain(node: IHeapNode): Generator<IHeapEdge> {
   const seen = new Set<number>([node.id]);
   let cur: IHeapNode | null = node;
   while (cur != null && cur.hasPathEdge) {
     const edge: IHeapEdge | null = cur.pathEdge;
     if (edge == null) break;
+    yield edge;
     const from: IHeapNode = edge.fromNode;
-    const reason = devStepReason(edge, from, devModules);
-    if (reason != null) {
-      return {holder: from, edgeName: String(edge.name_or_index), reason};
-    }
     if (seen.has(from.id)) break;
     seen.add(from.id);
     cur = from;
   }
+}
+
+/** The first of `edges` that a production build does not have, or null. */
+export function firstDevHop(
+  snapshot: IHeapSnapshot,
+  edges: Iterable<IHeapEdge>,
+): {holder: IHeapNode; edgeName: string; reason: string} | null {
+  const devModules = devModuleNodes(snapshot);
+  for (const edge of edges) {
+    const from = edge.fromNode;
+    const reason = devStepReason(edge, from, devModules);
+    if (reason != null) {
+      return {holder: from, edgeName: String(edge.name_or_index), reason};
+    }
+  }
   return null;
 }
 
+interface CutPathStep {
+  node: IHeapNode;
+  edgeName: string;
+  edgeType?: string;
+}
+
 export type ProductionPath =
-  | {kind: 'found'; steps: Array<{node: IHeapNode; edgeName: string}>}
-  | {kind: 'none'}
-  | {kind: 'undecided'};
+  {kind: 'found'; steps: CutPathStep[]} | {kind: 'none'} | {kind: 'undecided'};
 
 /**
  * Dev/automation objects to treat as sinks on the cut graph: reached, but not
@@ -529,11 +549,12 @@ function isDetachedGroup(node: IHeapNode): boolean {
  * roots, harness pass-throughs and production module scopes.
  * Weak edges are followed last and flagged, so an object only a weak
  * reference reaches is not called dev-only (it is GC-eligible in either
- * build).
+ * build). The strong-only variant skips both weak and conditional edges.
  */
 export function buildDevCutGraph(
   snapshot: IHeapSnapshot,
   roots: DevCutRoots,
+  strongOnly = false,
 ): DevCutGraph {
   const n = snapshot.nodes.length;
   const devModules = devModuleNodes(snapshot);
@@ -574,6 +595,7 @@ export function buildDevCutGraph(
     const to = edge.toNode;
     if (reached[to.nodeIndex] !== 0) return;
     if (isDetachedGroup(to)) return;
+    if (strongOnly && !isStrongEdge(edge, from.nodeIndex)) return;
     if (devStepReason(edge, from, devModules) != null) return;
     if (edge.type === 'weak') {
       weak.push(from.nodeIndex, to.nodeIndex);
@@ -645,43 +667,48 @@ export function buildDevCutGraph(
  * the same walk; without it (a caller that loads only this module) dev edges
  * are still cut but no dev root is a sink.
  */
-let graphProvider: ((snapshot: IHeapSnapshot) => DevCutGraph) | null = null;
+type GraphProvider = (
+  snapshot: IHeapSnapshot,
+  strongOnly: boolean,
+) => DevCutGraph;
+let graphProvider: GraphProvider | null = null;
 const bareGraphs = new WeakMap<IHeapSnapshot, DevCutGraph>();
+const bareStrongGraphs = new WeakMap<IHeapSnapshot, DevCutGraph>();
 
-export function setDevCutGraphProvider(
-  fn: (snapshot: IHeapSnapshot) => DevCutGraph,
-): void {
+export function setDevCutGraphProvider(fn: GraphProvider): void {
   graphProvider = fn;
 }
 
-export function devCutGraph(snapshot: IHeapSnapshot): DevCutGraph {
-  if (graphProvider != null) return graphProvider(snapshot);
-  let g = bareGraphs.get(snapshot);
+export function devCutGraph(
+  snapshot: IHeapSnapshot,
+  strongOnly = false,
+): DevCutGraph {
+  if (graphProvider != null) return graphProvider(snapshot, strongOnly);
+  const graphs = strongOnly ? bareStrongGraphs : bareGraphs;
+  let g = graphs.get(snapshot);
   if (g == null) {
-    g = buildDevCutGraph(snapshot, {byId: new Map()});
-    bareGraphs.set(snapshot, g);
+    g = buildDevCutGraph(snapshot, {byId: new Map()}, strongOnly);
+    graphs.set(snapshot, g);
   }
   return g;
 }
 
-/** The edge name `from -> to` takes on the cut graph. */
-function cutEdgeName(
+/** The edge `from -> to` takes on the cut graph. */
+function cutEdge(
   from: IHeapNode,
   to: IHeapNode,
   devModules: Map<number, string>,
-): string {
-  let weakName: string | null = null;
+  strongOnly: boolean,
+): IHeapEdge | null {
+  let weak: IHeapEdge | null = null;
   for (const e of from.references) {
     if (e.toNode.nodeIndex !== to.nodeIndex) continue;
-    if (e.type === 'weak') {
-      weakName ??= `${String(e.name_or_index)} (weak)`;
-      continue;
-    }
-    if (devStepReason(e, from, devModules) == null) {
-      return String(e.name_or_index);
-    }
+    if (strongOnly && !isStrongEdge(e, from.nodeIndex)) continue;
+    if (devStepReason(e, from, devModules) != null) continue;
+    if (e.type !== 'weak') return e;
+    weak ??= e;
   }
-  return weakName ?? '?';
+  return weak;
 }
 
 /** Root-first steps of `target`'s path on `graph`, or null when unreached. */
@@ -689,7 +716,8 @@ export function cutGraphPath(
   snapshot: IHeapSnapshot,
   graph: DevCutGraph,
   target: IHeapNode,
-): Array<{node: IHeapNode; edgeName: string}> | null {
+  strongOnly = false,
+): CutPathStep[] | null {
   if (graph.reached[target.nodeIndex] === 0) return null;
   const devModules = devModuleNodes(snapshot);
   const chain: IHeapNode[] = [];
@@ -702,13 +730,21 @@ export function cutGraphPath(
     idx = p;
   }
   chain.reverse();
-  return chain.map((node, i) => {
+  const steps: CutPathStep[] = [];
+  for (const [i, node] of chain.entries()) {
     const next = chain[i + 1];
-    return {
+    const edge =
+      next != null ? cutEdge(node, next, devModules, strongOnly) : null;
+    if (strongOnly && next != null && edge == null) return null;
+    const edgeName =
+      edge != null ? String(edge.name_or_index) : next != null ? '?' : '';
+    steps.push({
       node,
-      edgeName: next != null ? cutEdgeName(node, next, devModules) : '',
-    };
-  });
+      edgeName: edge?.type === 'weak' ? `${edgeName} (weak)` : edgeName,
+      ...(edge != null ? {edgeType: edge.type} : {}),
+    });
+  }
+  return steps;
 }
 
 /**
@@ -723,8 +759,14 @@ export function cutGraphPath(
 export function shortestPathAvoidingDevEdges(
   snapshot: IHeapSnapshot,
   target: IHeapNode,
+  strongOnly = false,
 ): ProductionPath {
-  const steps = cutGraphPath(snapshot, devCutGraph(snapshot), target);
+  const steps = cutGraphPath(
+    snapshot,
+    devCutGraph(snapshot, strongOnly),
+    target,
+    strongOnly,
+  );
   return steps == null ? {kind: 'none'} : {kind: 'found', steps};
 }
 

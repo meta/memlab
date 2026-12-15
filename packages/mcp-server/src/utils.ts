@@ -1935,6 +1935,8 @@ export interface RetainerTreeStep {
   retainedSize?: number;
   selfSize?: number;
   edgeName?: string;
+  /** `[weak]` / `[ephemeron key=@id]`, printed after the (clipped) edge name. */
+  edgeTag?: string;
   collapsedBefore?: number;
   // Overrides the default "… N internal node(s) …" elision note. Used to label a
   // collapsed run of repeating async-continuation frames distinctly.
@@ -2131,11 +2133,12 @@ export function describeSkipped(
   return `_Examined ${formatNumber(examined)} candidates; **${formatNumber(skipped)} were skipped by ${thresholdLabel}** and are NOT reflected in the rows above. Lower it if you expect something smaller._`;
 }
 
-function formatEdgeLabel(name: string): string {
+function formatEdgeLabel(name: string, tag?: string): string {
   const trimmed = name.length > 40 ? `${name.slice(0, 39)}…` : name;
-  if (/^\d+$/.test(trimmed)) return `[${trimmed}]`; // array / element index
-  if (/^[A-Za-z_$][\w$]*$/.test(trimmed)) return `.${trimmed}`; // property
-  return trimmed; // synthetic edge (e.g. "[entry]", "<symbol>")
+  const suffix = tag ? ` ${tag}` : '';
+  if (/^\d+$/.test(trimmed)) return `[${trimmed}]${suffix}`; // array / element index
+  if (/^[A-Za-z_$][\w$]*$/.test(trimmed)) return `.${trimmed}${suffix}`; // property
+  return trimmed + suffix; // synthetic edge (e.g. "[entry]", "<symbol>")
 }
 
 function retainerMarker(
@@ -2172,7 +2175,7 @@ function formatRetainerLadder(
         );
       }
       if (s.edgeName != null) {
-        parts.push(formatEdgeLabel(s.edgeName));
+        parts.push(formatEdgeLabel(s.edgeName, s.edgeTag));
       }
       lines.push(parts.join(' '));
     }
@@ -2235,7 +2238,7 @@ export function formatRetainerTree(
     const connector = isRoot
       ? ''
       : s.edgeName != null
-        ? `└─ ${formatEdgeLabel(s.edgeName)} → `
+        ? `└─ ${formatEdgeLabel(s.edgeName, s.edgeTag)} → `
         : '└─ ';
     const size =
       showSizes && s.retainedSize != null

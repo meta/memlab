@@ -407,6 +407,9 @@ detailed investigation:
 - `memlab_object_shape` — see all properties of an object (supports batch via
   `node_ids`)
 - `memlab_retainer_trace` — shortest path from GC root (why is this alive?)
+  over strong references only; `[weak]` / `[ephemeron key=@id]` mark the
+  hops that keep nothing alive by themselves, and "retained only via ephemeron;
+  key @id alive because:" means fix what holds the key, not the WeakMap
 - `memlab_retainer_layers` — the counterfactual: every INDEPENDENT retaining edge,
   so you know whether cutting one actually frees the object or leaves it held by
   the others. Run it before writing a fix — `retainer_trace` shows one path, which

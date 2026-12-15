@@ -347,6 +347,19 @@ test('a WeakMap value is reached only once its key is', () => {
   assert.equal(reached[value.nodeIndex], 1);
   assert.equal(reached[deadValue.nodeIndex], 1, 'weak-only is not dev-only');
   assert.equal(flags[deadValue.nodeIndex] & 1, 1, 'flagged as weak-reached');
+  const strong = buildDevCutGraph(g.snapshot, {byId: new Map()}, true);
+  assert.equal(strong.reached[key.nodeIndex], 1);
+  assert.equal(
+    strong.reached[value.nodeIndex],
+    0,
+    'ephemerons are conditional',
+  );
+  assert.equal(
+    strong.reached[deadKey.nodeIndex],
+    0,
+    'weak edges are not strong',
+  );
+  assert.equal(strong.reached[deadValue.nodeIndex], 0);
 });
 
 test('a detached-DOM group is not a root: a member held only via a dev edge is dev-only', () => {

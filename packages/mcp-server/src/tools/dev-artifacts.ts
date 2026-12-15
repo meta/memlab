@@ -673,15 +673,30 @@ export function cachedDevReach(
   return out;
 }
 
+const strongDevCutGraphs = new WeakMap<DevReach, DevCutGraph>();
+
 /**
  * The cut graph of `snapshot`, built on first use even without a dev signal:
  * a `_debugOwner` or hook-guard edge is cut whether or not the snapshot has a
  * dev root, so a per-node production count must read this, not
  * `cachedDevReach().reached` (null there means "no dev root", not "nothing
- * is dev-only").
+ * is dev-only"). The strong graph uses the same roots, without changing the
+ * graph that backs the production reachability verdict.
  */
-export function cachedDevCutGraph(snapshot: IHeapSnapshot): DevCutGraph {
+export function cachedDevCutGraph(
+  snapshot: IHeapSnapshot,
+  strongOnly = false,
+): DevCutGraph {
   const reach = cachedDevReach(snapshot);
+  if (strongOnly) {
+    let graph = strongDevCutGraphs.get(reach);
+    if (graph == null) {
+      graph = buildDevCutGraph(snapshot, reach.devRoots, true);
+      cutDeclaredDominated(snapshot, reach.devRoots, graph.reached);
+      strongDevCutGraphs.set(reach, graph);
+    }
+    return graph;
+  }
   reach.graph ??= buildDevCutGraph(snapshot, reach.devRoots);
   return reach.graph;
 }

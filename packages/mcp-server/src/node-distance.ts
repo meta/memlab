@@ -9,6 +9,7 @@
  */
 
 import type {IHeapEdge, IHeapNode, IHeapSnapshot} from '@memlab/core';
+import {parseEphemeronEdge} from './utils.js';
 
 /**
  * Hops from the snapshot root to every node over strong edges; -1 when only
@@ -212,4 +213,126 @@ export function retainerTree(
 
   const branches = build(target, 0, {left: maxNodes});
   return {branches, pathCount, limits};
+}
+
+const EPHEMERON_MARK = ' pair in WeakMap';
+
+/**
+ * Why an edge is not a strong reference, or null when it is one. A WeakMap
+ * key→value pair (`part of key (K @k) -> value … pair in WeakMap`) retains
+ * the value only while the key is alive, so a path through it does not say
+ * why the value is alive. `fromIndex` is the edge's source node index: a
+ * shortcut edge from the snapshot root marks a global and is strong.
+ */
+export function nonStrongEdgeKind(
+  type: string | undefined,
+  name: string | number | undefined,
+  fromIndex: number,
+): 'weak' | 'shortcut' | 'ephemeron' | null {
+  if (type === 'weak') return 'weak';
+  if (typeof name === 'string' && name.includes(EPHEMERON_MARK)) {
+    return 'ephemeron';
+  }
+  if (type === 'shortcut' && fromIndex !== 0) return 'shortcut';
+  return null;
+}
+
+/** `[weak]` or `[ephemeron key=@id]` for an edge a strong path would not take. */
+export function edgeStrengthTag(
+  type: string | undefined,
+  name: string | number | undefined,
+): string {
+  const kind = nonStrongEdgeKind(type, name, 0);
+  if (kind === 'weak') return '[weak]';
+  if (kind !== 'ephemeron') return '';
+  const eph = parseEphemeronEdge(String(name));
+  return eph != null ? `[ephemeron key=@${eph.keyId}]` : '[ephemeron]';
+}
+
+/** Edges V8 emits that memlab's own path search does not follow either. */
+function isNoiseEdge(edge: IHeapEdge): boolean {
+  const name = edge.name_or_index;
+  return (
+    (edge.type === 'internal' && name === 'code') ||
+    (edge.type === 'hidden' &&
+      (name === 'sloppy_function_map' ||
+        edge.toNode.name === 'system / NativeContext'))
+  );
+}
+
+export function isStrongEdge(edge: IHeapEdge, fromIndex: number): boolean {
+  return (
+    nonStrongEdgeKind(edge.type, edge.name_or_index, fromIndex) == null &&
+    !isNoiseEdge(edge)
+  );
+}
+
+/**
+ * BFS parent of every node over strong edges only, from the snapshot root:
+ * no weak edge, no WeakMap key→value pair, no shortcut below the root, and no
+ * detached-DOM group (a listing, not a holder). -1 when unreached; the root
+ * is its own parent. Cached per snapshot.
+ */
+const strongParentCache = new WeakMap<IHeapSnapshot, Int32Array>();
+
+function strongParents(snapshot: IHeapSnapshot): Int32Array {
+  const hit = strongParentCache.get(snapshot);
+  if (hit != null) return hit;
+  const count = snapshot.nodes.length;
+  const parent = new Int32Array(count).fill(-1);
+  const queue = new Uint32Array(count);
+  let tail = 0;
+  if (count > 0) {
+    parent[0] = 0;
+    queue[tail++] = 0;
+  }
+  for (let head = 0; head < tail; ++head) {
+    const idx = queue[head];
+    const node = snapshot.nodes.get(idx);
+    if (node == null) continue;
+    node.forEachReference((edge: IHeapEdge) => {
+      const to = edge.toNode;
+      const child = to.nodeIndex;
+      if (parent[child] >= 0 || !isStrongEdge(edge, idx)) return;
+      if (to.type === 'synthetic' && to.name.includes('Detached')) return;
+      parent[child] = idx;
+      queue[tail++] = child;
+    });
+  }
+  strongParentCache.set(snapshot, parent);
+  return parent;
+}
+
+/** One step of a strong path; `edge` leads to the next step. */
+export interface StrongPathStep {
+  node: IHeapNode;
+  edge?: IHeapEdge;
+}
+
+/**
+ * The shortest root-first path of strong references to `target`, or null
+ * when every path crosses a weak edge or a WeakMap key→value pair.
+ */
+export function strongRetainerPath(
+  snapshot: IHeapSnapshot,
+  target: IHeapNode,
+): StrongPathStep[] | null {
+  const parent = strongParents(snapshot);
+  if (parent[target.nodeIndex] < 0) return null;
+  const steps: StrongPathStep[] = [{node: target}];
+  let cur = target;
+  while (parent[cur.nodeIndex] !== cur.nodeIndex && steps.length < 100_000) {
+    const from = snapshot.nodes.get(parent[cur.nodeIndex]);
+    if (from == null) return null;
+    const child = cur;
+    const edge = from.findAnyReference(
+      (e: IHeapEdge) =>
+        e.toNode.nodeIndex === child.nodeIndex &&
+        isStrongEdge(e, from.nodeIndex),
+    );
+    if (edge == null) return null;
+    steps.push({node: from, edge});
+    cur = from;
+  }
+  return steps.reverse();
 }
