@@ -1137,7 +1137,13 @@ function baselineClassCounts(
 export const HELPER_ALIASES: Readonly<Record<string, string>> = {
   entryNodes: 'mapEntryNodes',
   groupCount: 'histogram',
+  retained: 'retainedSize',
+  closureVars: 'ctxVars',
+  str: 'stringValue',
 };
+
+/** `helpers.<name>` or `h.<name>` in eval code. */
+const HELPER_REF = /(?:\bhelpers|(?<![\w$.])h)\.([A-Za-z_][A-Za-z0-9_]*)/g;
 
 /** Names people reach for, mapped to the helper that already does it. */
 const HELPER_SYNONYMS: Record<string, string> = {
@@ -2231,6 +2237,11 @@ export function edgeNamesOf(node: IHeapNode): string[] {
  * against this list at compile time, so the two cannot drift.
  */
 const HELPER_NAMES = [
+  'retained',
+  'closureVars',
+  'str',
+  'moduleName',
+  'strongPath',
   'edgeWalk',
   'edges',
   'forEachNode',
@@ -2522,7 +2533,8 @@ function editDistanceWithin(a: string, b: string, max: number): boolean {
  */
 const EVAL_RECIPES = `## memlab_eval recipes
 
-Ten general idioms, then eight hunt recipes. Copy, adjust, run.
+Ten general idioms, then nine hunt recipes. Copy, adjust, run.
+\`h\` is the same object as \`helpers\` (recipe 19 uses it).
 Use \`mode: "describe_env"\` for the full helper surface and its gotchas, and
 \`mode: "lint"\` on anything you edit — it names any helper that does not exist
 before a snapshot load is spent on it.
@@ -2796,6 +2808,25 @@ For one collection across a whole ladder, \`memlab_ladder_probe\` with
 \`helpers.entries(helpers.byStableKey(key)).length\` gives the series and the
 rate in one call.
 
+### 19. Collectable or held, and by which module (the \`h\` shorthand)
+
+\`h.strongPath\` is null when only weak references reach a node, so it is
+collectable; \`h.moduleName\` names the module whose code holds the rest.
+\`{table, total}\` prints the rows as one compact table.
+
+    const rows = h.sample(h.byClass('MyRecord'), 200).map(id => {
+      const path = h.strongPath(id);
+      const holder = path == null ? null : path[path.length - 2];
+      return {
+        id,
+        held: path != null,
+        holder: holder == null ? '' : holder.name,
+        module: holder == null ? null : h.moduleName(holder.id),
+        retained: h.retained(id),
+      };
+    });
+    result = {table: rows.slice(0, 20), total: rows.length};
+
 ## Cost, before you run something exploratory
 
 A full-graph walk on a multi-million-node heap is the expensive case, and it is
@@ -2813,7 +2844,7 @@ export function registerEval(server: McpServer): void {
     'memlab_eval',
     'Execute arbitrary JavaScript code against the loaded heap snapshot. ' +
       'The code runs in a sandboxed VM with access to `snapshot` (IHeapSnapshot), ' +
-      '`utils` (@memlab/core utils), and `helpers` (plugin utility functions). ' +
+      '`utils` (@memlab/core utils), and `helpers` (plugin utility functions), also bound as `h`: `h.byClass`, `h.retained` (retainedSize), `h.closureVars` (ctxVars), `h.str` (stringValue), `h.moduleName(id)`, `h.strongPath(id)` (root path with no weak edge). ' +
       'Assign your result to the `result` variable (or `return` it). ' +
       'Rows print as one compact markdown table when the result is `{table: rows, total}` ("showing N of total", only the rows that fit `max_result_bytes`). ' +
       '`result = helpers.help()` lists every helper with its signature, `helpers.help("name")` gives one in full, and `helpers.global("name")` reads a page global. ' +
@@ -3899,6 +3930,8 @@ export async function runEval({
       const node = resolveNode(nodeOrId);
       return node == null ? null : sourceOfNode(snapshot, node);
     };
+    const moduleName = (nodeOrId: number | {id: number}) =>
+      sourceOf(nodeOrId)?.module ?? null;
 
     // Shortest root path that uses no dev edge (React `_owner`/`_debug*`, Fast
     // Refresh, devtools modules or globals); null when none exists, i.e. the
@@ -5554,6 +5587,77 @@ export async function runEval({
         cur = edge.from;
       }
       return out.reverse();
+    };
+
+    // The shortest root path that crosses no weak or shortcut edge, root
+    // first; null when only weak references reach the node.
+    const strongPath = (
+      nodeOrId: number | {id: number},
+      opts?: {maxNodes?: number},
+    ): Array<{
+      id: number;
+      name: string;
+      type: string;
+      edge: string | null;
+    }> | null => {
+      const target = resolveNode(nodeOrId);
+      if (target == null) return null;
+      const root = snapshot.nodes.get(0);
+      if (root == null) return null;
+      const weak = (e: IHeapEdge) => e.type === 'weak' || e.type === 'shortcut';
+      const hop = (n: IHeapNode, via: IHeapEdge | null) => ({
+        id: n.id,
+        name: n.name,
+        type: n.type,
+        edge: via == null ? null : `${String(via.name_or_index)} [${via.type}]`,
+      });
+      // The shortest path, when it is already strong.
+      const chain: Array<{n: IHeapNode; via: IHeapEdge | null}> = [];
+      const onChain = new Set<number>();
+      let cur: IHeapNode | null = target;
+      while (cur != null && !onChain.has(cur.id)) {
+        onChain.add(cur.id);
+        const e: IHeapEdge | null =
+          cur.hasPathEdge && cur.pathEdge ? cur.pathEdge : null;
+        chain.push({n: cur, via: e});
+        if (e == null || weak(e)) break;
+        cur = e.fromNode;
+      }
+      const last = chain[chain.length - 1];
+      if (last.via == null && last.n.id === root.id) {
+        return chain.reverse().map(c => hop(c.n, c.via));
+      }
+      // Otherwise breadth-first over strong referrers, back to the root.
+      const maxNodes = opts?.maxNodes ?? 2000000;
+      const toward = new Map<number, IHeapEdge>();
+      const seen = new Set<number>([target.id]);
+      const queue: IHeapNode[] = [target];
+      for (let qi = 0; qi < queue.length; qi++) {
+        const n = queue[qi];
+        if (n.id === root.id) {
+          const out = [hop(n, null)];
+          for (
+            let e = toward.get(n.id);
+            e != null;
+            e = toward.get(e.toNode.id)
+          ) {
+            out.push(hop(e.toNode, e));
+          }
+          return out;
+        }
+        if (seen.size > maxNodes) {
+          throw new Error(
+            `strongPath: no strong path found within ${maxNodes} nodes; pass {maxNodes} to search further`,
+          );
+        }
+        for (const e of n.referrers) {
+          if (weak(e) || seen.has(e.fromNode.id)) continue;
+          seen.add(e.fromNode.id);
+          toward.set(e.fromNode.id, e);
+          queue.push(e.fromNode);
+        }
+      }
+      return null;
     };
 
     // Dominator-deduped retained size for a SET of ids (bounded walk). Unlike
@@ -7463,6 +7567,11 @@ export async function runEval({
       histogram,
       groupCount: histogram,
       entryNodes: mapEntryNodes,
+      retained: retainedSize,
+      closureVars: ctxVars,
+      str: stringValue,
+      moduleName,
+      strongPath,
       pathBetween,
       save,
       load,
@@ -7542,6 +7651,7 @@ export async function runEval({
       snapshot: wrappedSnapshot,
       utils,
       helpers,
+      h: helpers,
       console: capturedConsole,
       result: undefined as unknown,
       // Standard JS globals
@@ -8427,9 +8537,7 @@ function lintEval(
   }
 
   const referenced = [
-    ...new Set(
-      [...code.matchAll(/helpers\.([A-Za-z_][A-Za-z0-9_]*)/g)].map(m => m[1]),
-    ),
+    ...new Set([...code.matchAll(HELPER_REF)].map(m => m[1])),
   ].sort();
   if (referenced.length > 0) {
     lines.push(`- **Helpers referenced:** ${referenced.join(', ')}.`);
@@ -8512,9 +8620,7 @@ function lintRefusals(source: string, helperNames: string[]): string[] {
   const code = stripComments(source);
   const out: string[] = [];
   const unknown = [
-    ...new Set(
-      [...code.matchAll(/helpers\.([A-Za-z_][A-Za-z0-9_]*)/g)].map(m => m[1]),
-    ),
+    ...new Set([...code.matchAll(HELPER_REF)].map(m => m[1])),
   ].filter(n => !helperNames.includes(n));
   for (const name of unknown) {
     const lower = name.toLowerCase();
@@ -8780,6 +8886,7 @@ function describeEnvLines(): string[] {
     "- `helpers.help(name?) -> string` — every helper's signature with a short purpose, or one helper in full with `name` (with near names when it does not exist). Cheaper than this whole page.",
     '- `snapshot` — IHeapSnapshot: `.nodes.forEach(cb)`, `.edges.forEach(cb)`, `.getNodeById(id)`.',
     '- `utils` — @memlab/core utils (e.g. `aggregateDominatorMetrics`, `isFiberNode`, `isDetachedDOMNode`).',
+    '- `h` — the same object as `helpers`, shorter to type (`h.byClass(name)`), with short aliases: `h.retained` is `retainedSize`, `h.closureVars` is `ctxVars`, `h.str` is `stringValue`. `mode: "recipes"` has worked examples written with it.',
     '- `helpers` — `serializeNodeSummary`, `serializeNodeDetail`, `formatBytes`, `formatNumber`, `markdownTable`, `isNodeWorthInspecting`, `filterLargestObjects`, `queryNodes`, `groupReferrersByEdge(nodeId)`, `groupByShape(ids, {limit})`, `topRetainers(ids, {limit})`, `referrerChains(id, {depth, limit})`, `edgeWalk(id, [edge names])`, `groupArrayElementsByProperty(arrayNodeId, prop)`, `isOrphaned(nodeId, ownerEdges[])`, `countUniqueTargets(arrayNodeId, prop)`, `retainedSize(id) -> number`, `retainedSizes(ids[]) -> Record<id, bytes>` (an OBJECT keyed by id, NOT an array — use `sizes[id]` or `Object.values(sizes)`, not `.reduce`/`.map` directly).',
     '- Standard JS built-ins (Array, Object, Map, Set, JSON, Math, RegExp, …). No require/process/fs/network.',
     '',
@@ -8805,6 +8912,7 @@ function describeEnvLines(): string[] {
     '- `helpers.global(name?) -> node | null` — the value of a page global (a property of the main realm\'s global object: the `[JSGlobalObject]` with the most edges, else the object behind `Window / <url>`, else the Node.js `global` object), e.g. `helpers.global("clearInterval")`; no `name` returns the global object itself. The main realm\'s globals are where most owner paths start.',
     '- `helpers.shapeKeys(nodeOrId) -> Set<string>`, `helpers.ownProps(nodeOrId) -> {…}` (also `for (const [name, value] of helpers.ownProps(id))`), `helpers.ownPropNodes(nodeOrId) -> [[name, node]]`, `helpers.hasShape(nodeOrId, ["a","b"], {exact?, exclude?}) -> boolean` — own JS properties ONLY (`property` edges, no `__proto__`, no fallback, no provenance keys). **This is the correct way to ask "what shape is this object".** `hasShape(id, ["element","record"], {exact: true})` is the whole test.',
     '- `helpers.rootPath(nodeOrId, {maxHops?, skipDev?}) -> [{id, name, type, edge}]` — the GC-root path for one node, root first, exactly as `memlab_retainer_trace` walks it (`skipDev: true` = the production path on a dev build). Saves hand-writing the `while (cur.hasPathEdge) cur = cur.pathEdge.fromNode` loop inside a larger eval (which gets rewritten, slightly differently, every time a probe needs to name an owner).',
+    '- `helpers.strongPath(nodeOrId, {maxNodes = 2000000}) -> [{id, name, type, edge}] | null` — the shortest root path that crosses no `weak` or `shortcut` edge, root first, in the shape of `rootPath`: the shortest path when it is already strong, else a breadth-first search back over strong referrers (throws past `maxNodes`). Null when only weak references reach the node, i.e. it is collectable.',
     '- `helpers.shapeSignature(nodeOrId, {maxStringLen?}) -> string` — stable shallow content signature (sorted prop names + scalar values) for duplicate-record detection. Numeric values are NOT captured (see `memlab_duplicate_objects`), so records differing only in a number field hash the same.',
     '- `helpers.byClass(name, {type?}) -> ids[]`, `helpers.byTypename(name) -> ids[]`, `helpers.withProp(name, {edgeTypes?}) -> ids[]` — INDEXED id lookups. The class/typename index is built once per snapshot and memoized in a session scratch, so a follow-up call is index-speed, not another full `snapshot.nodes` scan. `byClass` indexes EVERY node type (closure, string, array, native, …), matching `memlab_find_nodes_by_class`; pass `{type: "object"}` to narrow. `byTypename` is object-only because `__typename` is a JS property. (See also the `memlab_duplicate_objects` tool for a ready-made dedup report.)',
     '- ⚠️ **`withProp` matches `property` AND `context` edges by default.** A variable a closure captured is not a property of anything — it is a `context`-typed edge on a `system / Context / scope` node — so a `property`-only match answers `[]` for a population that is plainly there, and a ladder then fits that all-zero series and calls it a verified negative. Pass `{edgeTypes: ["property"]}` when you mean own properties only. The `withProp(...).filter(hasShape)` recipe is unaffected: scopes carry no property edges, so `hasShape` drops them.',
@@ -8869,6 +8977,7 @@ function describeEnvLines(): string[] {
     '- `helpers.scripts({match?}) -> [{id, url, sourceId, length}]` — every script and its source string, longest first (`match` is a URL substring). Read a source with `helpers.stringValue(sourceId, {maxLen})`; searching these is far cheaper than scanning every string node.',
     '- `helpers.stringsBySize({minLen = 1000, limit = 1000}) -> [{id, length}]` — flat string nodes, longest first, from an index built once per snapshot (strings of 32+ characters; a smaller `minLen` walks the heap). Node.js snapshots truncate string contents at 1024 characters, so lengths cap there.',
     "- `helpers.sourceOf(nodeOrId) -> {module, via, hops, script, location}` — the module whose code a node belongs to, read through its closure's scope chain.",
+    '- `helpers.moduleName(nodeOrId) -> string | null` — just the `module` of `sourceOf`, for grouping: `h.histogram(ids, n => h.moduleName(n))`.',
     '- `helpers.stableKey(nodeOrId) -> string | null` and `helpers.byStableKey(key) -> id | null` — `<Module>.<edge>…` from the module scope down to the node, the same at every rung of a ladder.',
     '',
     '## Rung context',

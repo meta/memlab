@@ -15,7 +15,9 @@
  * `helpers.help()` lists the aliases; `helpers.node` reads one node by id,
  * and describe_env says what a `mapEntryNodes` row holds. A saved value (`save_as`,
  * `helpers.save`) keeps node briefs, never the nodes, which reach the whole
- * snapshot.
+ * snapshot. `h` is the same object as `helpers`, with the short aliases
+ * (`retained`, `closureVars`, `str`), `moduleName` and `strongPath` (the root
+ * path with no weak edge, null for a node only weak edges reach).
  *
  *   npm run build-pkg && node scripts/check-eval-helper-aliases.mjs
  *
@@ -58,12 +60,144 @@ class AliasRegistryFixture {
   }
 }
 globalThis.__aliasFixture = new AliasRegistryFixture();
+globalThis.__aliasClosure = (() => {
+  const capturedAliasVar = {x: 1};
+  return function aliasClosureFixture() {
+    return capturedAliasVar;
+  };
+})();
 const file = v8.writeHeapSnapshot(path.join(dir, 'alias.heapsnapshot'));
 delete globalThis.__aliasFixture;
+delete globalThis.__aliasClosure;
 
-async function evalOn(args) {
+/**
+ * A hand-written snapshot: `HolderFixture` holds `StrongTargetFixture` by a
+ * weak edge and, two hops longer, through `.a.b.t`; `WeakOnlyFixture` is
+ * reached by a weak edge only.
+ */
+function writeWeakSnapshot(out) {
+  const strings = [''];
+  const str = s => {
+    const i = strings.indexOf(s);
+    return i >= 0 ? i : strings.push(s) - 1;
+  };
+  const PROPERTY = 2;
+  const WEAK = 6;
+  // [type, name, edges: [edgeType, name, toIndex]]
+  const nodes = [
+    [
+      9,
+      '',
+      [
+        [PROPERTY, 'p0', 1],
+        [PROPERTY, 'p1', 2],
+      ],
+    ],
+    [8, 'Window / https://app.example.test/', [[PROPERTY, 'global', 2]]],
+    [
+      3,
+      'Window [JSGlobalObject] / https://app.example.test/',
+      [[PROPERTY, 'holder', 3]],
+    ],
+    [
+      3,
+      'HolderFixture',
+      [
+        [WEAK, 'w', 4],
+        [PROPERTY, 'a', 5],
+        [WEAK, 'only', 7],
+      ],
+    ],
+    [3, 'StrongTargetFixture', []],
+    [3, 'AFixture', [[PROPERTY, 'b', 6]]],
+    [3, 'BFixture', [[PROPERTY, 't', 4]]],
+    [3, 'WeakOnlyFixture', []],
+  ];
+  const flatNodes = [];
+  const flatEdges = [];
+  nodes.forEach(([type, name, edges], i) => {
+    flatNodes.push(type, str(name), i * 2 + 1, 16, edges.length, 0, 0);
+    for (const [t, n, to] of edges) flatEdges.push(t, str(n), to * 7);
+  });
+  const meta = {
+    node_fields: [
+      'type',
+      'name',
+      'id',
+      'self_size',
+      'edge_count',
+      'trace_node_id',
+      'detachedness',
+    ],
+    node_types: [
+      [
+        'hidden',
+        'array',
+        'string',
+        'object',
+        'code',
+        'closure',
+        'regexp',
+        'number',
+        'native',
+        'synthetic',
+        'concatenated string',
+        'sliced string',
+        'symbol',
+        'bigint',
+        'object shape',
+      ],
+      'string',
+      'number',
+      'number',
+      'number',
+      'number',
+      'number',
+    ],
+    edge_fields: ['type', 'name_or_index', 'to_node'],
+    edge_types: [
+      [
+        'context',
+        'element',
+        'property',
+        'internal',
+        'hidden',
+        'shortcut',
+        'weak',
+      ],
+      'string_or_number',
+      'node',
+    ],
+    trace_function_info_fields: [],
+    trace_node_fields: [],
+    sample_fields: [],
+    location_fields: [],
+  };
+  fs.writeFileSync(
+    out,
+    JSON.stringify({
+      snapshot: {
+        meta,
+        node_count: nodes.length,
+        edge_count: flatEdges.length / 3,
+        trace_function_count: 0,
+      },
+      nodes: flatNodes,
+      edges: flatEdges,
+      trace_function_infos: [],
+      trace_tree: [],
+      samples: [],
+      locations: [],
+      strings,
+    }),
+  );
+  return out;
+}
+const weakFile = writeWeakSnapshot(path.join(dir, 'weak.heapsnapshot'));
+
+async function evalOn(args, on = file) {
   let value;
-  const r = await withSnapshotAt(file, () =>
+  const r = await withSnapshotAt(on, () =>
     runEval({
       ...args,
       onResult: x => {
@@ -150,7 +284,7 @@ test('help lists the aliases and answers one by its target', () => {
   const all = helperHelp();
   assert.match(
     all,
-    /^Aliases: entryNodes → mapEntryNodes, groupCount → histogram\.$/m,
+    /^Aliases: entryNodes → mapEntryNodes, groupCount → histogram, retained → retainedSize, closureVars → ctxVars, str → stringValue\.$/m,
   );
   assert.doesNotMatch(all, /^entryNodes/m);
   assert.match(
@@ -278,4 +412,103 @@ test('a saved object keeps every own field as a field: __proto__, shadowed gette
   assert.deepEqual(Object.keys(unlisted.hidden.n).sort(), brief);
   assert.ok(!Object.keys(unlisted.hidden).includes('n'));
   assert.deepEqual(Object.keys(unlisted.err.n).sort(), brief);
+});
+
+test('h is helpers, and the lint reads h.<name> like helpers.<name>', async () => {
+  const {value, text} = await evalOn({
+    code: "result = {same: h === helpers, n: h.byClass('AliasRegistryFixture').length};",
+  });
+  assert.deepEqual(value, {same: true, n: 1}, text);
+  const ok = await evalOn({
+    code: 'result = h.retained(1) + h.str(1).length;',
+    mode: 'lint',
+  });
+  assert.match(ok.text, /All exist/, ok.text);
+  const bad = await evalOn({code: 'result = h.retainedd(1);'});
+  assert.equal(bad.isError, true, bad.text);
+  assert.match(
+    bad.text,
+    /`helpers\.retainedd` does not exist\. Did you mean retained/,
+    bad.text,
+  );
+  const shadowed = await evalOn({code: 'const h = 2; result = h + 1;'});
+  assert.equal(shadowed.value, 3, shadowed.text);
+});
+
+test('retained, closureVars and str answer as their targets', async () => {
+  const {value, text} = await evalOn({
+    code:
+      "const id = h.byClass('AliasRegistryFixture')[0]; " +
+      "const fn = h.byClass('aliasClosureFixture', {type: 'closure'})[0]; " +
+      "const k = h.mapEntryNodes(h.edgeTarget(id, 'byId'))[0].keyNode; " +
+      'result = {retained: h.retained(id) === helpers.retainedSize(id) && h.retained(id) > 0, ' +
+      'vars: Object.keys(h.closureVars(fn)), same: JSON.stringify(h.closureVars(fn)) === JSON.stringify(helpers.ctxVars(fn)), ' +
+      'str: h.str(k), module: h.moduleName(id) === (helpers.sourceOf(id)?.module ?? null)};',
+  });
+  assert.deepEqual(
+    value,
+    {
+      retained: true,
+      vars: ['capturedAliasVar'],
+      same: true,
+      str: 'k0',
+      module: true,
+    },
+    text,
+  );
+  assert.match(
+    helperHelp('closureVars'),
+    /^helpers\.closureVars is an alias of helpers\.ctxVars/,
+  );
+});
+
+test('strongPath is a root path of strong edges, and null when only weak edges reach the node', async () => {
+  const {value, text} = await evalOn(
+    {
+      code:
+        "result = {held: h.strongPath(h.byClass('StrongTargetFixture')[0]), " +
+        "weak: h.strongPath(h.byClass('WeakOnlyFixture')[0])};",
+    },
+    weakFile,
+  );
+  assert.equal(value.weak, null, text);
+  const held = value.held;
+  assert.equal(held[0].edge, null, text);
+  assert.deepEqual(
+    held.slice(-4).map(s => `${s.name} ${s.edge}`),
+    [
+      'HolderFixture holder [property]',
+      'AFixture a [property]',
+      'BFixture b [property]',
+      'StrongTargetFixture t [property]',
+    ],
+    text,
+  );
+  const real = await evalOn({
+    code:
+      "const id = h.byClass('AliasRegistryFixture')[0]; const p = h.strongPath(id); " +
+      "result = {end: p[p.length - 1].id === id, root: p[0].edge === null, weak: p.some(s => /\\[(weak|shortcut)\\]/.test(s.edge ?? ''))};",
+  });
+  assert.deepEqual(real.value, {end: true, root: true, weak: false}, real.text);
+});
+
+test('describe_env documents h, moduleName and strongPath', async () => {
+  const {text} = await evalOn({mode: 'describe_env'});
+  assert.match(text, /^- `h` — the same object as `helpers`/m);
+  assert.match(
+    text,
+    /`helpers\.strongPath\(nodeOrId, \{maxNodes = 2000000\}\) -> \[\{id, name, type, edge\}\] \| null`/,
+  );
+  assert.match(text, /`helpers\.moduleName\(nodeOrId\) -> string \| null`/);
+  const recipes = await evalOn({mode: 'recipes'});
+  assert.match(recipes.text, /### 19\. Collectable or held/);
+  const lint = await evalOn({
+    code: recipes.text
+      .split('### 19.')[1]
+      .split('\n')
+      .filter(l => l.startsWith('    '))
+      .join('\n'),
+    mode: 'lint',
+  });
+  assert.match(lint.text, /All exist/, lint.text);
 });

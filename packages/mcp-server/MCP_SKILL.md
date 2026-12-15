@@ -370,6 +370,9 @@ violating them yields opaque errors:
   node on some loads. Counts, property/edge walks, and string values are
   trustworthy; for authoritative retained sizes use the dedicated tools
   (`largest_objects`, `class_histogram`, `pinch_points`, `object_shape`).
+- **`h` is `helpers`**, shorter to type, plus `h.retained(id)`, `h.closureVars(fn)`,
+  `h.str(id)`, `h.moduleName(id)` and `h.strongPath(id)` (root path with no weak
+  edge; null = only weakly reachable). `mode:"recipes"` shows them in use.
 - **Return rows as `{table: rows, total}`** to get one compact markdown table
   ("showing N of total", bounded by `max_result_bytes`) instead of indented JSON.
 - Run `memlab_eval({mode:"describe_env"})` to print the in-scope globals, the
