@@ -453,7 +453,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_ab_compare',
-        "Judge an A/B round in one call: the same probes on the OFF and ON arms, per-cycle rates, ON/OFF ratio and a FIX EFFECTIVE / NO EFFECT / CANNOT JUDGE verdict per metric, plus each arm's heap total with dev-only memory removed. Each arm's first interval is left out of the fit when the round shows the page load still settling (a post-GC step, a new isolate), and the header says what was left out.",
+        "Judge an A/B round in one call: the same probes on the OFF and ON arms, per-cycle rates, ON/OFF ratio and a FIX EFFECTIVE / NO EFFECT / CANNOT JUDGE verdict per metric, plus each arm's heap total with dev-only memory removed. Each arm's first interval is left out of the fit when the round shows the page load still settling (a post-GC step, a new isolate), and the header says what was left out. `control_run_dir` + `fix_run_dir` compare two single-arm rounds, after checking build, browser, combos, target cycles, mid-ladder restarts and the `gate` read back in each, with the control round's top growing classes and a test-plan table.",
       ],
       [
         'memlab_object_urls',

@@ -106,7 +106,10 @@ function sizeMB(p: string): number | null {
   }
 }
 
-/** The rung files a call will read, from its `paths`, `run_dir` or `snapshot`. */
+/**
+ * The rung files a call will read, from its `paths`, `run_dir` (or
+ * `control_run_dir` and `fix_run_dir`) or `snapshot`.
+ */
 export function rungFilesOf(params: Record<string, unknown>): string[] {
   const out: string[] = [];
   const paths = params.paths;
@@ -138,6 +141,17 @@ export function rungFilesOf(params: Record<string, unknown>): string[] {
       }
     } catch {
       // The tool reports a bad run_dir itself.
+    }
+  }
+  for (const key of ['control_run_dir', 'fix_run_dir']) {
+    const dir = params[key];
+    if (typeof dir !== 'string' || dir === '' || params.run_dir != null) {
+      continue;
+    }
+    try {
+      out.push(...loadRunManifest(dir).paths);
+    } catch {
+      // The tool reports a bad run directory itself.
     }
   }
   const snap = params.snapshot;

@@ -594,7 +594,7 @@ row below shows a tool's required arguments; `memlab-cli serve --socket
 
 | MCP tool | CLI equivalent |
 | --- | --- |
-| `memlab_ab_compare` | `memlab-cli call memlab_ab_compare '{"run_dir":"<string>"}'` |
+| `memlab_ab_compare` | `memlab-cli call memlab_ab_compare '{}'` |
 | `memlab_activity_report` | `memlab-cli call memlab_activity_report '{"run_dir":"<string>"}'` |
 | `memlab_aggregate` | `memlab-cli call memlab_aggregate '{"group_by":"<string>"}'` |
 | `memlab_allocation_sites` | `memlab-cli call memlab_allocation_sites '{}'` |

@@ -25,9 +25,16 @@ import {cachedDevReach} from './dev-artifacts.js';
 import type {IHeapSnapshot} from '@memlab/core';
 import {expandMetricRefs, resolveProbeSet} from '../probe-sets.js';
 import {nativePins} from '../native-pins.js';
-import {loadRunManifest} from '../run-manifest.js';
+import {
+  hasClientRevision,
+  loadRunManifest,
+  servedRevisionOf,
+} from '../run-manifest.js';
+import {compareArmSetups, readArmSetup} from '../arm-setup.js';
+import {computeSequenceTrends} from './sequence-analysis.js';
 import {
   errorResult,
+  formatBytes,
   formatNumber,
   markdownTable,
   toolResult,
@@ -99,6 +106,306 @@ export function readArms(runDir: string): Arm[] {
       restarted: rungs.map(r => r.isolate_restarted === true),
     };
   });
+}
+
+interface RunJson {
+  ab?: {off?: unknown} | null;
+  rungs?: Array<RunRung>;
+  combos?: unknown;
+  config?: {combos?: unknown; target_cycles?: unknown} | null;
+  gating_verified?: Record<string, unknown> | null;
+  served_revisions?: unknown;
+  started_epoch?: unknown;
+}
+
+function readRunJson(runDir: string): RunJson {
+  const file = runDir.endsWith('.json')
+    ? runDir
+    : path.join(runDir, 'run.json');
+  return JSON.parse(fs.readFileSync(file, 'utf8')) as RunJson;
+}
+
+/**
+ * One arm from a whole single-arm round: every ladder rung of its run.json
+ * (the settle rung is not one), for `control_run_dir` / `fix_run_dir`.
+ */
+export function readRunArm(runDir: string, name: 'off' | 'on'): Arm {
+  const raw = readRunJson(runDir);
+  const param = name === 'off' ? 'control_run_dir' : 'fix_run_dir';
+  if (raw.ab?.off != null) {
+    throw new Error(
+      `${runDir} is an A/B round; judge it with \`run_dir\`, and pass single-arm rounds as \`${param}\`.`,
+    );
+  }
+  const rungs = (raw.rungs ?? []).filter(
+    r => typeof r?.path === 'string' && typeof r.cycles === 'number',
+  );
+  if (rungs.length < 2) {
+    throw new Error(
+      `${runDir}/run.json lists ${rungs.length} rung(s) with a cycle count; \`${param}\` needs at least 2.`,
+    );
+  }
+  const dir = runDir.endsWith('.json') ? path.dirname(runDir) : runDir;
+  return {
+    name,
+    prop: null,
+    value: null,
+    paths: rungs.map(r => path.resolve(dir, r.path)),
+    cycles: rungs.map(r => r.cycles),
+    postGcMb: rungs.map(r =>
+      typeof r.post_gc_heap_mb === 'number' ? r.post_gc_heap_mb : null,
+    ),
+    restarted: rungs.map(r => r.isolate_restarted === true),
+  };
+}
+
+/** A gate value read back in the page, as on or off; null when it is neither. */
+export function gateState(v: unknown): 'on' | 'off' | null {
+  if (v === true || v === 1) return 'on';
+  if (v === false || v === 0 || v === null) return 'off';
+  if (typeof v !== 'string') return null;
+  const s = v.trim().toLowerCase();
+  if (['true', '1', 'on', 'enabled', 'yes'].includes(s)) return 'on';
+  if (['false', '0', 'off', 'disabled', 'no', ''].includes(s)) return 'off';
+  return null;
+}
+
+function combosOf(raw: RunJson): string[] | null {
+  const c = raw.config?.combos ?? raw.combos;
+  return Array.isArray(c) ? c.filter(x => typeof x === 'string').sort() : null;
+}
+
+function lastServedRevision(raw: RunJson): string | null {
+  const entries = Array.isArray(raw.served_revisions)
+    ? raw.served_revisions
+    : [];
+  const anyClient = entries.some(hasClientRevision);
+  const revs = entries
+    .filter(e => !anyClient || hasClientRevision(e))
+    .map(servedRevisionOf)
+    .filter((r): r is string => r != null);
+  return revs.length > 0 ? revs[revs.length - 1].split(' ')[0] : null;
+}
+
+/**
+ * What makes a control round and a fix round incomparable (`issues`), and
+ * what a reader should know about the pair (`notes`): each arm's own setup
+ * (an isolate restart, a served-revision change), build and browser, combos,
+ * target cycles, the gate read back in each, and the served revisions.
+ */
+export function crossRunChecks(
+  control: {dir: string; arm: Arm},
+  fix: {dir: string; arm: Arm},
+  gate?: string,
+): {issues: string[]; notes: string[]} {
+  const issues: string[] = [];
+  const notes: string[] = [];
+  const cSetup = readArmSetup(control.arm.paths);
+  const fSetup = readArmSetup(fix.arm.paths);
+  for (const [label, setup] of [
+    ['control', cSetup],
+    ['fix', fSetup],
+  ] as const) {
+    issues.push(...setup.issues.map(i => `${label} run: ${i}`));
+    notes.push(...setup.notes.map(n => `${label} run: ${n}`));
+  }
+  issues.push(...compareArmSetups(cSetup, fSetup, 'control', 'fix'));
+
+  const c = readRunJson(control.dir);
+  const f = readRunJson(fix.dir);
+  const [cCombos, fCombos] = [combosOf(c), combosOf(f)];
+  if (
+    cCombos != null &&
+    fCombos != null &&
+    cCombos.join(',') !== fCombos.join(',')
+  ) {
+    issues.push(
+      `the control run drove ${cCombos.join(', ') || 'no combo'} and the fix run ${fCombos.join(', ') || 'no combo'}`,
+    );
+  }
+  const [cTarget, fTarget] = [c.config?.target_cycles, f.config?.target_cycles];
+  if (cTarget != null && fTarget != null && cTarget !== fTarget) {
+    (typeof cTarget === 'number' && typeof fTarget === 'number'
+      ? issues
+      : notes
+    ).push(
+      `the control run targeted ${String(cTarget)} cycles and the fix run ${String(fTarget)}, so their rates come from different windows of the session`,
+    );
+  }
+
+  const cGates = c.gating_verified ?? null;
+  const fGates = f.gating_verified ?? null;
+  if (gate != null) {
+    const [cv, fv] = [cGates?.[gate], fGates?.[gate]];
+    if (cv === undefined || fv === undefined) {
+      issues.push(
+        `\`${gate}\` was not read back in the ${[cv === undefined ? 'control' : null, fv === undefined ? 'fix' : null].filter(Boolean).join(' or ')} run (run.json \`gating_verified\`), so nothing shows the gate was off in control and on in the fix`,
+      );
+    } else {
+      const [cs, fs_] = [gateState(cv), gateState(fv)];
+      if (cs != null && fs_ != null) {
+        if (cs !== 'off' || fs_ !== 'on') {
+          issues.push(
+            `\`${gate}\` read back ${cs.toUpperCase()} in the control run and ${fs_.toUpperCase()} in the fix run; it must be OFF in control and ON in the fix`,
+          );
+        }
+      } else if (JSON.stringify(cv) === JSON.stringify(fv)) {
+        issues.push(`\`${gate}\` read back ${JSON.stringify(cv)} in both runs`);
+      }
+    }
+  }
+  const changed =
+    cGates != null && fGates != null
+      ? [...new Set([...Object.keys(cGates), ...Object.keys(fGates)])]
+          .filter(k => JSON.stringify(cGates[k]) !== JSON.stringify(fGates[k]))
+          .sort()
+      : null;
+  if (changed == null) {
+    notes.push(
+      `the ${[cGates == null ? 'control' : null, fGates == null ? 'fix' : null].filter(Boolean).join(' and ')} run recorded no \`gating_verified\`, so the gates each ran with are unknown`,
+    );
+  } else if (changed.length > 0) {
+    notes.push(
+      `gates that read back differently: ${changed
+        .slice(0, 8)
+        .map(
+          k =>
+            `\`${k}\` ${JSON.stringify(cGates?.[k] ?? null)} → ${JSON.stringify(fGates?.[k] ?? null)}`,
+        )
+        .join(
+          ', ',
+        )}${changed.length > 8 ? ` and ${changed.length - 8} more` : ''}`,
+    );
+  }
+
+  const [cRev, fRev] = [lastServedRevision(c), lastServedRevision(f)];
+  if (cRev != null && fRev != null) {
+    if (cRev !== fRev) {
+      notes.push(
+        `the control run served ${cRev} and the fix run ${fRev}` +
+          (gate != null ? ', so the gate is not the only difference' : ''),
+      );
+    } else if (gate == null && changed != null && changed.length === 0) {
+      issues.push(
+        `both runs served ${cRev} and read back the same gates, so nothing shows the fix run had the fix (name its gate with \`gate\`, or serve the fix)`,
+      );
+    }
+  }
+  const [cStart, fStart] = [c.started_epoch, f.started_epoch];
+  if (typeof cStart === 'number' && typeof fStart === 'number') {
+    const hours = Math.abs(fStart - cStart) / 3600;
+    notes.push(
+      `the fix run started ${hours < 1 ? `${Math.round(hours * 60)} min` : `${hours.toFixed(1)} h`} ${fStart >= cStart ? 'after' : 'before'} the control run; a second pair in the opposite order cancels drift between them`,
+    );
+  }
+  return {issues, notes};
+}
+
+/**
+ * The control round's top growing classes (a steady count rate above the
+ * noise floor; strings and known artifacts left out), by self-size growth, with the
+ * same classes' per-cycle count rate and self-size change in the fix round.
+ * Counts come from each rung's class histogram (a sidecar when there is one).
+ */
+async function classDeltaSection(
+  off: Arm,
+  on: Arm,
+  skips: [number, number],
+  top: number,
+): Promise<{lines: string[]; verdicts: string[]}> {
+  const [c, f] = [
+    await computeSequenceTrends(off.paths, {
+      minGrowthCount: 1,
+      toolName: 'memlab_ab_compare',
+    }),
+    await computeSequenceTrends(on.paths, {
+      minGrowthCount: 1,
+      toolName: 'memlab_ab_compare',
+    }),
+  ];
+  const steadyRate = (r: {counts: number[]}) =>
+    rateOf(off.cycles.slice(skips[0]), r.counts.slice(skips[0]))?.slope ?? 0;
+  // A string's name is its content, not a class.
+  const growers = c.rows
+    .filter(
+      r =>
+        r.artifact == null && !/string/i.test(r.type) && steadyRate(r) > 0.01,
+    )
+    .slice(0, top);
+  if (growers.length === 0) {
+    return {
+      lines: [
+        'No class grew per cycle in the control run, so no class is compared.',
+        '',
+      ],
+      verdicts: [],
+    };
+  }
+  const verdicts: string[] = [];
+  const rows = growers.map(r => {
+    const fixCounts = f.steps.map(st => st.hist.get(r.key)?.count ?? 0);
+    const fixSizes = f.steps.map(st => st.hist.get(r.key)?.selfSize ?? 0);
+    const cCounts = r.counts.slice(skips[0]);
+    const cCycles = off.cycles.slice(skips[0]);
+    const offFit = rateOf(cCycles, cCounts);
+    const onFit = rateOf(on.cycles.slice(skips[1]), fixCounts.slice(skips[1]));
+    const verdict = abVerdict(
+      offFit?.slope ?? null,
+      onFit?.slope ?? null,
+      null,
+      undefined,
+      offGrowth(cCycles, cCounts),
+    );
+    verdicts.push(verdict);
+    const fixNet = fixSizes[fixSizes.length - 1] - fixSizes[0];
+    return [
+      `\`${r.name}\``,
+      offFit == null ? '—' : signed(offFit.slope),
+      onFit == null ? '—' : signed(onFit.slope),
+      `${r.netSize >= 0 ? '+' : ''}${formatBytes(r.netSize)}`,
+      `${fixNet >= 0 ? '+' : ''}${formatBytes(fixNet)}`,
+      verdict,
+    ];
+  });
+  return {
+    lines: [
+      `### Top ${growers.length} growing classes of the control run`,
+      '',
+      markdownTable(
+        [
+          'Class',
+          'Control Δcount/cycle',
+          'Fix Δcount/cycle',
+          'Control Δ self size',
+          'Fix Δ self size',
+          'Verdict',
+        ],
+        rows,
+      ),
+      '',
+    ],
+    verdicts,
+  };
+}
+
+/** `FIX EFFECTIVE` from `**FIX EFFECTIVE** (−90%)`. */
+function verdictHead(v: string): string {
+  return v
+    .replace(/\*\*/g, '')
+    .replace(/^\(.*?\) /, '')
+    .split(' (')[0];
+}
+
+function verdictCounts(verdicts: string[]): string {
+  const counts = new Map<string, number>();
+  for (const v of verdicts) {
+    const head = verdictHead(v);
+    counts.set(head, (counts.get(head) ?? 0) + 1);
+  }
+  return [...counts]
+    .sort((a, b) => b[1] - a[1])
+    .map(([head, n]) => `${n} ${head}`)
+    .join(', ');
 }
 
 type MetricSpec = string | {code: string; cap?: number};
@@ -337,7 +644,36 @@ export function abaNote(
 }
 
 const AB_COMPARE_SCHEMA = {
-  run_dir: z.string().describe('The A/B round directory (holds run.json).'),
+  run_dir: z
+    .string()
+    .optional()
+    .describe(
+      'The A/B round directory (holds run.json). Or pass `control_run_dir` and `fix_run_dir` instead.',
+    ),
+  control_run_dir: z
+    .string()
+    .optional()
+    .describe(
+      'A whole single-arm round without the fix (its run.json rungs are the OFF arm), with `fix_run_dir`: an A/B across two rounds. Also checks that the rounds share build, browser, combos and target cycles, that neither arm restarted or changed code mid-ladder, and that `gate` read back OFF here and ON in the fix.',
+    ),
+  fix_run_dir: z
+    .string()
+    .optional()
+    .describe('The round with the fix (the ON arm), with `control_run_dir`.'),
+  gate: z
+    .string()
+    .optional()
+    .describe(
+      'With `control_run_dir`/`fix_run_dir`: the gate the fix is behind, which run.json `gating_verified` must show OFF in the control round and ON in the fix round.',
+    ),
+  top_classes: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe(
+      "With `control_run_dir`/`fix_run_dir`: how many of the control round's top growing classes to compare per cycle and by self-size change (default 10, `0` none).",
+    ),
   metrics: z
     .record(
       z.union([
@@ -401,6 +737,10 @@ export type AbCompareArgs = z.infer<z.ZodObject<typeof AB_COMPARE_SCHEMA>>;
 /** The `memlab_ab_compare` answer; `memlab_ladder_probe` with `segment: "all"` on an A/B round returns it too. */
 export async function abCompare({
   run_dir,
+  control_run_dir,
+  fix_run_dir,
+  gate,
+  top_classes,
   metrics,
   probes: probeSet,
   census,
@@ -411,14 +751,34 @@ export async function abCompare({
   skip_intervals,
 }: AbCompareArgs) {
   try {
+    const crossRun = control_run_dir != null || fix_run_dir != null;
+    if (crossRun && (control_run_dir == null || fix_run_dir == null)) {
+      return errorResult(
+        new Error(
+          'Pass both `control_run_dir` and `fix_run_dir` for an A/B across two rounds.',
+        ),
+      );
+    }
+    if (crossRun === (run_dir != null)) {
+      return errorResult(
+        new Error(
+          crossRun
+            ? 'Pass either `run_dir` (one A/B round) or `control_run_dir` + `fix_run_dir` (two rounds), not both.'
+            : 'Pass `run_dir` (an A/B round), or `control_run_dir` and `fix_run_dir` (two rounds).',
+        ),
+      );
+    }
+    const manifestDirs = crossRun
+      ? [control_run_dir as string, fix_run_dir as string]
+      : [run_dir as string];
     const specs = Object.entries(
       (expandMetricRefs(metrics) ?? {}) as Record<string, MetricSpec>,
     );
     const picked =
       probeSet != null
-        ? resolveProbeSet(probeSet, run_dir)
+        ? resolveProbeSet(probeSet, manifestDirs[0])
         : specs.length === 0
-          ? resolveProbeSet(undefined, run_dir)
+          ? resolveProbeSet(undefined, manifestDirs[0])
           : null;
     if (picked != null) {
       for (const [name, p] of Object.entries(picked.set.probes)) {
@@ -452,20 +812,40 @@ export async function abCompare({
         ),
       );
     }
-    const arms = readArms(run_dir);
+    const arms = crossRun
+      ? [
+          readRunArm(control_run_dir as string, 'off'),
+          readRunArm(fix_run_dir as string, 'on'),
+        ]
+      : readArms(run_dir as string);
+    const setup = crossRun
+      ? crossRunChecks(
+          {dir: control_run_dir as string, arm: arms[0]},
+          {dir: fix_run_dir as string, arm: arms[1]},
+          gate,
+        )
+      : null;
     // The runner's per-rung measureUserAgentSpecificMemory, which covers
     // workers and wasm that no page snapshot holds.
     const uasmOf = new Map<string, number>();
-    try {
-      const manifest = loadRunManifest(run_dir);
-      manifest.paths.forEach((p, i) => {
-        const u = manifest.uaMemoryPerRung[i];
-        // KB, like the heap rows, to clear the verdict's noise floor.
-        if (u != null) uasmOf.set(p, Math.round(u.totalMb * 1024));
-      });
-    } catch {
-      // The arms were read; a manifest this module cannot parse further
-      // only costs the UASM row.
+    for (const dir of manifestDirs) {
+      try {
+        const manifest = loadRunManifest(dir);
+        const base = dir.endsWith('.json') ? path.dirname(dir) : dir;
+        manifest.paths.forEach((p, i) => {
+          const u = manifest.uaMemoryPerRung[i];
+          // KB, like the heap rows, to clear the verdict's noise floor.
+          if (u != null) {
+            uasmOf.set(
+              crossRun ? path.resolve(base, p) : p,
+              Math.round(u.totalMb * 1024),
+            );
+          }
+        });
+      } catch {
+        // The arms were read; a manifest this module cannot parse further
+        // only costs the UASM row.
+      }
     }
     const withUasm = totals && arms.some(a => a.paths.some(p => uasmOf.has(p)));
     const probes = specs.map(([name, spec]) => ({
@@ -653,6 +1033,9 @@ export async function abCompare({
         xs.slice(skipOf(name));
     const offSteady = steadyOf('off');
     const onSteady = steadyOf('on');
+    // Metric, both steady rates and the verdict, for the test-plan table.
+    const compact: string[][] = [];
+    const metricVerdicts: string[] = [];
     const rows = shown.map(name => {
       const offYs = values.get('off')?.get(name) ?? [];
       const onYs = values.get('on')?.get(name) ?? [];
@@ -705,6 +1088,14 @@ export async function abCompare({
         off2 != null
           ? rateOf(steadyOf('off2')(off2.cycles), steadyOf('off2')(off2Ys))
           : null;
+      const judged = failedArm(name, offYs, onYs) ?? verdict;
+      metricVerdicts.push(judged);
+      compact.push([
+        name,
+        offFit == null ? '—' : signed(offFit.slope),
+        onFit == null ? '—' : signed(onFit.slope),
+        verdictHead(judged),
+      ]);
       return [
         name,
         offYs.map(v => (v == null ? '—' : formatNumber(v))).join(' → '),
@@ -734,9 +1125,43 @@ export async function abCompare({
       ];
     });
 
+    const classes =
+      setup != null && (top_classes ?? 10) > 0
+        ? await classDeltaSection(
+            off,
+            on,
+            [skipOf('off'), skipOf('on')],
+            top_classes ?? 10,
+          )
+        : null;
+    const runName = (dir: string) =>
+      path.basename(dir.endsWith('.json') ? path.dirname(dir) : dir);
     const lines = [
-      `## A/B: \`${off.prop ?? '?'}\` = ${JSON.stringify(off.value)} (OFF) vs ${JSON.stringify(on.value)} (ON)`,
+      setup != null
+        ? `## A/B across rounds: \`${runName(control_run_dir as string)}\` (control, OFF) vs \`${runName(fix_run_dir as string)}\` (fix, ON)${gate != null ? ` behind \`${gate}\`` : ''}`
+        : `## A/B: \`${off.prop ?? '?'}\` = ${JSON.stringify(off.value)} (OFF) vs ${JSON.stringify(on.value)} (ON)`,
       '',
+      ...(setup != null
+        ? [
+            setup.issues.length > 0
+              ? `**Verdict: NOT COMPARABLE** — ${setup.issues.length} setup difference(s) below; the rates are printed, but they do not judge the fix.`
+              : `**Verdict:** ${verdictCounts(metricVerdicts)} across ${metricVerdicts.length} metric(s)` +
+                (classes != null && classes.verdicts.length > 0
+                  ? `; ${verdictCounts(classes.verdicts)} across the control round's top ${classes.verdicts.length} growing class(es).`
+                  : '.'),
+            '',
+            ...(setup.issues.length > 0
+              ? [
+                  '**Setup differences:**',
+                  ...setup.issues.map(i => `- ⚠ ${i}`),
+                  '',
+                ]
+              : []),
+            ...(setup.notes.length > 0
+              ? ['Setup notes:', ...setup.notes.map(n => `- ${n}`), '']
+              : []),
+          ]
+        : []),
       `OFF arm: ${off.paths.length} rungs, cycles ${off.cycles.join(', ')}. ON arm: ${on.paths.length} rungs, cycles ${on.cycles.join(', ')}.` +
         (off2 != null
           ? ` OFF again: ${off2.paths.length} rungs, cycles ${off2.cycles.join(', ')} (an OFF → ON → OFF round: an effect that is the fix reverses in the third arm; one that is drift does not).`
@@ -779,6 +1204,18 @@ export async function abCompare({
     if (errors.length > 0) {
       lines.push('Probe errors:', ...errors.map(e => `- ${e}`), '');
     }
+    if (classes != null) lines.push(...classes.lines);
+    if (setup != null) {
+      lines.push(
+        '### For the test plan',
+        '',
+        markdownTable(
+          ['Metric', 'Control Δ/cycle', 'Fix Δ/cycle', 'Verdict'],
+          compact,
+        ),
+        '',
+      );
+    }
     if (shown.includes(PROD_TOTAL)) {
       lines.push(
         '_Judge the arm totals by the production-only row. Where the raw row disagrees, the difference is memory only a dev build holds (a Fast Refresh or `_debug*` table resizing in one arm, for example)._',
@@ -798,7 +1235,7 @@ export function registerAbCompare(server: McpServer): void {
   server.tool(
     'memlab_ab_compare',
     "Judge an A/B round (`hunt_runner --ab`) in one call: run the same probes on the OFF arm and the ON arm, fit each arm against its own cycles, and print one table with per-cycle rates, the ON/OFF ratio and a verdict per metric — FIX EFFECTIVE / PARTIAL / NO EFFECT / CANNOT JUDGE. Each arm's heap total is a row too, production-only beside raw, so a dev-only resize in one arm is not read as that arm growing more; so is the native memory JS pins (`memlab_native_pin_cost`), which no heap total includes, and the runner's `measureUserAgentSpecificMemory` when it recorded one. Each arm's first interval is left out of its fit by default (`skip_intervals`) when the round shows the page load before an arm still settling (a post-GC step, a new isolate) or an arm has 4+ rungs, and the header names what was left out; that warm-up is not a per-cycle rate. " +
-      'Reads the arms from run.json `ab`. Probes are `memlab_eval` code assigning a number to `result` (as in `memlab_ladder_probe`); `census` adds built-in `memlab_census` populations. Give a metric a `cap` when the fix bounds a population at a size: a round whose OFF arm never reached the cap cannot show the fix working, and is reported CANNOT JUDGE rather than NO EFFECT.',
+      "Reads the arms from run.json `ab`; or pass `control_run_dir` and `fix_run_dir` to compare two single-arm rounds, which also checks that they ran the same build, browser, combos and target cycles, that no arm restarted or changed code mid-ladder, and (with `gate`) that the gate read back OFF in control and ON in the fix, then adds the control round's top growing classes with their rate in each round, an overall verdict and a compact table for a test plan. Probes are `memlab_eval` code assigning a number to `result` (as in `memlab_ladder_probe`); `census` adds built-in `memlab_census` populations. Give a metric a `cap` when the fix bounds a population at a size: a round whose OFF arm never reached the cap cannot show the fix working, and is reported CANNOT JUDGE rather than NO EFFECT.",
     AB_COMPARE_SCHEMA,
     async args => abCompare(args),
   );

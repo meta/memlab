@@ -509,6 +509,27 @@ To measure your own probes on both arms, call `memlab_ladder_probe` once with
 on its own, and returns the `memlab_ab_compare` table. One call replaces a
 call per segment plus an `ab_compare` call, three passes over the same rungs.
 
+### A/B Across Two Rounds
+
+A fix measured as two separate rounds, one without it and one with it, is
+compared with `memlab_ab_compare({control_run_dir, fix_run_dir, gate})`. Each
+round's ladder rungs are one arm, fitted against that round's own cycles, with
+the same probes, census populations and heap totals as an A/B round. Before
+the table, the call checks that the pair is comparable and lists every
+difference: either round restarted its isolate or changed served code
+mid-ladder, the rounds ran a different kind of build or browser, drove
+different combos or targeted a different number of cycles, or `gate` did not
+read back OFF in the control round and ON in the fix round (run.json
+`gating_verified`). Any difference makes the verdict line read NOT COMPARABLE.
+Without `gate`, the gates that read back differently and the served revisions
+are listed, and a pair with the same revision and the same gates is flagged,
+since nothing then shows the fix round had the fix.
+
+The answer opens with one verdict line (how many metrics and classes read FIX
+EFFECTIVE, NO EFFECT and so on), adds the control round's top growing classes
+(`top_classes`, default 10) with their per-cycle count rate and self-size
+change in each round, and ends with a compact table to paste into a test plan.
+
 ## Growth Outside the JavaScript Heap
 
 Some leaks are invisible in every heap figure. These tools find them:
