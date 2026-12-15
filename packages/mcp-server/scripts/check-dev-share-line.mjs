@@ -125,6 +125,19 @@ test('the leak report puts the headline under its heap line', async () => {
   assert.equal(devShareLineOfRound(dir), lines[share]);
 });
 
+test('a report with no growing class still returns dev_growth', async () => {
+  const res = await handlerOf(registerLeakReport)({
+    paths: files,
+    auto_baseline: false,
+    compact: false,
+    min_growth_count: 1e9,
+  });
+  const growth = res.structuredContent?.dev_growth;
+  assert.ok(growth != null, JSON.stringify(res.structuredContent));
+  assert.equal(growth.measured, false);
+  assert.equal(growth.growthBytes, 0);
+});
+
 test('hunt_report and round_digest repeat the round’s headline', async () => {
   const expected = devShareLineOfRound(dir);
   assert.ok(expected != null);

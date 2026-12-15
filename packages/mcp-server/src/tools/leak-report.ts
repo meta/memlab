@@ -1386,7 +1386,11 @@ export function registerLeakReport(server: McpServer): void {
           lines.splice(DEV_SHARE_AT, 0, '', devShareLine([], false));
           return structuredResult(
             capReportSize(cut(lines.join('\n'))),
-            {trace_targets: [], probe_findings: probeFound},
+            {
+              trace_targets: [],
+              probe_findings: probeFound,
+              dev_growth: {...devShareOf([]), measured: false},
+            },
             {snapshot: null, header: pathsHeader(steps.map(s => s.label))},
           );
         }
