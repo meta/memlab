@@ -165,7 +165,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_what_if',
-        'If this set were freed, how many bytes actually come back — dominator-deduped, no double counting. Select by ids, class, typename, shape, or `scope_of` (every context of one function scope, a whole scope chain). When the cut frees little, names the co-holders and sizes the joint cut.',
+        'If this set were freed, how many bytes actually come back — dominator-deduped, no double counting. Select by ids, class, typename, shape, or `scope_of` (every context of one function scope, a whole scope chain). When the cut frees little, names the co-holders and sizes the joint cut. `edge` cuts ONE reference instead: what it frees, and whether it is the sole door or co-held.',
       ],
       [
         'memlab_residual',

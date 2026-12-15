@@ -40,6 +40,9 @@ The assistant picks the tools, runs them, and explains what it finds.
   class, the paths of its newest instances, grouped, with how many follow
   each; in compact form, one line per group, with a head shared with an
   earlier group named rather than repeated.
+- **Would cutting this one reference free it?** The bytes that come back
+  if a single reference were removed, and whether that reference is the
+  only way to the object or other references would keep it alive (named).
 - **Which line of code allocates the class that grows?** From a snapshot
   taken with allocation tracking on, live objects grouped by the stack that
   allocated them, with function, script, line and column. A hunt round that

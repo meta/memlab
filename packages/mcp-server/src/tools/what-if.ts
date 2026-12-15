@@ -106,11 +106,18 @@ function maxNodeId(snapshot: IHeapSnapshot): number {
   return max;
 }
 
+/** One holder's reference, by the holder's id and the edge's name or index. */
+export interface EdgeRef {
+  from: number;
+  name: string;
+}
+
 function reachableFrom(
   snapshot: IHeapSnapshot,
   rootIds: number[],
   removed: Uint8Array,
   maxId: number,
+  skipEdge?: EdgeRef,
 ): Uint8Array {
   const seen = new Uint8Array(maxId + 1);
   const stack: number[] = [];
@@ -128,6 +135,13 @@ function reachableFrom(
       // A weak edge does not keep its target alive, so following it would
       // report objects as surviving that a real GC would collect.
       if (edge.type === 'weak') continue;
+      if (
+        skipEdge != null &&
+        id === skipEdge.from &&
+        String(edge.name_or_index) === skipEdge.name
+      ) {
+        continue;
+      }
       const toId = edge.toNode.id;
       if (toId > maxId || removed[toId] === 1 || seen[toId] === 1) continue;
       seen[toId] = 1;
@@ -211,6 +225,156 @@ export function heldOnlyWithTooling(
     }
   }
   return bytes;
+}
+
+/**
+ * `{from, name}`, `"123.items"`, `"@123[3]"` or a retainer_trace-style
+ * `"Registry @123 .items"`, as the holder id and the edge name; null when the
+ * string names no edge.
+ */
+export function parseEdgeRef(
+  spec: {from: number; name: string | number} | string,
+): EdgeRef | null {
+  if (typeof spec !== 'string') {
+    return {from: spec.from, name: String(spec.name)};
+  }
+  const m = /@?(\d+)\s*(?:\.(.+)|\[([^\]]+)\])\s*$/.exec(spec.trim());
+  if (m == null) return null;
+  return {from: Number(m[1]), name: (m[2] ?? m[3]).trim()};
+}
+
+export interface EdgeCut {
+  /** The holder's references with that name (normally one). */
+  edges: IHeapEdge[];
+  bytes: number;
+  nodes: number;
+  /** Targets of the cut edge(s) still reachable with them cut. */
+  stillHeld: IHeapNode[];
+}
+
+/**
+ * Self bytes and nodes that become unreachable from the GC roots when the one
+ * reference `ref` names is cut, and which of its targets other references
+ * keep alive. Null when the holder has no such reference.
+ */
+export function freedByCuttingEdge(
+  snapshot: IHeapSnapshot,
+  ref: EdgeRef,
+  reach: Reachability = reachabilityOf(snapshot),
+): EdgeCut | null {
+  const holder = snapshot.getNodeById(ref.from);
+  if (holder == null) return null;
+  const edges = holder.references.filter(
+    e => String(e.name_or_index) === ref.name,
+  );
+  if (edges.length === 0) return null;
+  const {roots, maxId, before} = reach;
+  const after = reachableFrom(
+    snapshot,
+    roots,
+    new Uint8Array(maxId + 1),
+    maxId,
+    ref,
+  );
+  let bytes = 0;
+  let nodes = 0;
+  for (let id = 0; id <= maxId; id++) {
+    if (before[id] !== 1 || after[id] === 1) continue;
+    nodes++;
+    bytes += snapshot.getNodeById(id)?.self_size ?? 0;
+  }
+  const stillHeld = edges
+    .map(e => e.toNode)
+    .filter(t => t.id <= maxId && after[t.id] === 1);
+  return {edges, bytes, nodes, stillHeld};
+}
+
+/** The other strong references to `target`, labelled `Class.edge` (at most `max`). */
+function otherHolders(
+  target: IHeapNode,
+  ref: EdgeRef,
+  max = 5,
+): Array<{label: string; id: number}> {
+  const out: Array<{label: string; id: number}> = [];
+  for (const r of target.referrers) {
+    if (r.type === 'weak' || r.type === 'shortcut') continue;
+    const from = r.fromNode;
+    if (from.id === ref.from && String(r.name_or_index) === ref.name) continue;
+    out.push({label: holderLabel(from, r), id: from.id});
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+function renderEdgeCut(
+  snapshot: IHeapSnapshot,
+  ref: EdgeRef,
+  reach: Reachability,
+): string {
+  const holder = snapshot.getNodeById(ref.from);
+  if (holder == null) {
+    throw new Error(
+      `@${ref.from} is not in the active snapshot. Node ids are per-capture — take the holder from a retainer trace on this snapshot.`,
+    );
+  }
+  const cut = freedByCuttingEdge(snapshot, ref, reach);
+  if (cut == null) {
+    const names = holder.references
+      .slice(0, 12)
+      .map(e => `\`${String(e.name_or_index)}\``)
+      .join(', ');
+    throw new Error(
+      `@${ref.from} \`${holder.name}\` has no reference named \`${ref.name}\`. Its references include: ${names}.`,
+    );
+  }
+  const shown = /^\d+$/.test(ref.name) ? `[${ref.name}]` : `.${ref.name}`;
+  const targets = cut.edges.map(
+    e =>
+      `\`${holder.name || `(${holder.type})`} @${holder.id}\` ${shown} → \`${e.toNode.name || `(${e.toNode.type})`} @${e.toNode.id}\` (${e.type}, retains ${formatBytes(e.toNode.retainedSize)})`,
+  );
+  const lines = [
+    `## What if the edge @${ref.from} ${shown} were cut?`,
+    '',
+    ...targets.map(t => `- ${t}`),
+    '',
+  ];
+  if (reach.before[holder.id] !== 1) {
+    lines.push(
+      `**Cutting it frees nothing**: the holder @${holder.id} is not reachable from a GC root itself, so this edge keeps nothing alive.`,
+    );
+    return lines.join('\n');
+  }
+  if (cut.edges.every(e => e.type === 'weak')) {
+    lines.push(
+      '**Cutting it frees nothing**: a weak reference does not keep its target alive.',
+    );
+    return lines.join('\n');
+  }
+  if (cut.stillHeld.length === 0) {
+    lines.push(
+      `**Sole door: cutting it frees ${formatBytes(cut.bytes)}** (${formatNumber(cut.nodes)} node(s) become unreachable; a reachability walk from ${formatNumber(reach.roots.length)} GC root(s)). Nothing else keeps the target reachable, so this edge is a sufficient fix on its own.`,
+    );
+    return lines.join('\n');
+  }
+  lines.push(
+    cut.bytes > 0
+      ? `**Co-held: cutting it frees only ${formatBytes(cut.bytes)}** (${formatNumber(cut.nodes)} node(s)).`
+      : '**Co-held: cutting it frees 0 B.**',
+  );
+  for (const t of cut.stillHeld) {
+    const others = otherHolders(t, ref);
+    lines.push(
+      '',
+      `@${t.id} \`${t.name || `(${t.type})`}\` stays reachable through other references` +
+        (others.length > 0
+          ? `, e.g. ${others.map(o => `\`${o.label}\` (@${o.id})`).join(', ')}`
+          : ' further up its retainer paths') +
+        '. The hypothesis that this edge alone retains it is wrong; cut those too, or list every door with `memlab_island_doors({seed_node_ids: [' +
+        t.id +
+        ']})`.',
+    );
+  }
+  return lines.join('\n');
 }
 
 const STRUCTURAL = new Set(['__proto__', 'map', 'constructor', 'prototype']);
@@ -338,7 +502,7 @@ export function registerWhatIf(server: McpServer): void {
     'memlab_what_if',
     'If this set of objects were freed, how many bytes would actually come back? Reports the dominator-deduped retained size of a population — the bytes that go away when it does, with nothing double-counted and nothing counted that is also reachable another way.\n\n' +
       'This is the number every fix decision needs and the one that is easiest to get wrong by hand. Summing per-object retained sizes double-counts every nested object; quoting the class total counts memory that other live code still holds; quoting a container\'s retained size includes internals that survive. `memlab_detached_dom` already reports it for detached subtrees as "Owner Frees" — this makes the same question askable about any set.\n\n' +
-      'Specify the population by ids, class name, property shape, or `scope_of` (every context of one function scope, which frees a whole scope chain).',
+      'Specify the population by ids, class name, property shape, or `scope_of` (every context of one function scope, which frees a whole scope chain). Or pass `edge` to cut a single reference: the bytes it frees, and whether it is the sole door to its target or co-held.',
     {
       node_ids: z
         .array(z.number())
@@ -369,6 +533,20 @@ export function registerWhatIf(server: McpServer): void {
         .optional()
         .describe(
           'Free every context of one function scope: a context id (a chain head from `memlab_scope_chains`), a closure id (its context), or a `system / ScopeInfo` id. Frees whole same-scope chains, every call of that function that is still held.',
+        ),
+      edge: z
+        .union([
+          z.object({
+            from: z.number().describe('The holder node id.'),
+            name: z
+              .union([z.string(), z.number()])
+              .describe('The edge name, or the element index.'),
+          }),
+          z.string(),
+        ])
+        .optional()
+        .describe(
+          'Cut ONE reference instead of freeing objects: `{from: 123, name: "items"}`, or `"123.items"`, `"@123[3]"`, `"Registry @123 .items"` as a retainer trace prints it. Reports the bytes that become unreachable (a reachability walk from the GC roots) and whether the edge is the sole door to its target or co-held by other references, naming them. Use it to check that a hypothesised root cause actually frees the memory.',
         ),
       breakdown: z
         .boolean()
@@ -401,10 +579,38 @@ export function registerWhatIf(server: McpServer): void {
       breakdown,
       limit,
       cascade,
+      edge,
     }) => {
       try {
         const snapshot = getSnapshot();
         const from_result = fromResult ?? savedPopulation;
+        if (edge != null) {
+          if (
+            (listedIds?.length ?? 0) > 0 ||
+            from_result != null ||
+            class_name != null ||
+            typename != null ||
+            (shape?.length ?? 0) > 0 ||
+            scope_of != null
+          ) {
+            return errorResult(
+              new Error(
+                'Pass edge on its own: it cuts one reference, while the other selectors free a population.',
+              ),
+            );
+          }
+          const ref = parseEdgeRef(edge);
+          if (ref == null) {
+            return errorResult(
+              new Error(
+                `Could not read an edge from "${String(edge)}": pass {from, name}, "123.items", "@123[3]" or "Registry @123 .items".`,
+              ),
+            );
+          }
+          return toolResult(
+            renderEdgeCut(snapshot, ref, reachabilityOf(snapshot)),
+          );
+        }
         if (
           (fromResult != null && savedPopulation != null) ||
           (from_result != null && listedIds != null && listedIds.length > 0)
@@ -425,7 +631,7 @@ export function registerWhatIf(server: McpServer): void {
         if (selectors === 0) {
           return errorResult(
             new Error(
-              'Pass node_ids (or from_result), class_name, typename, shape or scope_of to select what to free.',
+              'Pass node_ids (or from_result), class_name, typename, shape or scope_of to select what to free, or edge to cut one reference.',
             ),
           );
         }

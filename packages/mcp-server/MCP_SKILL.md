@@ -436,6 +436,9 @@ detailed investigation:
   the others. Run it before writing a fix — `retainer_trace` shows one path, which
   is why stacked retainers look like a single one
 - `memlab_dominator_subtree` — what would be freed if this node were collected
+- `memlab_what_if({edge: "Holder @123 .field"})` — validate a root cause: the
+  bytes freed if that ONE reference were cut, and whether it is the sole door
+  or co-held (and by whom)
 - `memlab_closure_inspection` — captured variables in a closure, OR (for a
   suspended generator/async frame) the `parameters_and_registers` slots with
   source variable names resolved where the value is also context-allocated
