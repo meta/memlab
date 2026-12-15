@@ -38,7 +38,8 @@ The assistant picks the tools, runs them, and explains what it finds.
   entry is marked as such, and when only a WeakMap entry holds the object,
   the reply says so and shows what keeps the entry's key alive. For a whole
   class, the paths of its newest instances, grouped, with how many follow
-  each.
+  each; in compact form, one line per group, with a head shared with an
+  earlier group named rather than repeated.
 - **Which line of code allocates the class that grows?** From a snapshot
   taken with allocation tracking on, live objects grouped by the stack that
   allocated them, with function, script, line and column. A hunt round that

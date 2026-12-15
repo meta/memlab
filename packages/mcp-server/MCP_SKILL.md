@@ -503,8 +503,10 @@ When analyzing large snapshots, use these options to reduce token usage:
 - **`memlab_quick_diagnosis`** — replaces 4 separate tool calls (summary +
   objects + histogram + strings) with one combined call, saving ~2,000 tokens
   of repeated headers
-- **`memlab_retainer_summary` with `compact: true`** — abbreviates retainer
+- **`memlab_retainer_summary` with `compact: true`** (or `format: "compact"`) — abbreviates retainer
   paths using → arrows and short names, reducing path tokens by 50-70%
+- **`memlab_trace_all` with `format: "compact"`** — one line per path cluster
+  with its count and share, a shared head named (`= #1 for N hops`), no table
 - **`memlab_retainer_summary` with `framework_filter: true`** — excludes
   V8/Node.js internals (system / Context, PromiseReaction, module cache chains)
   from paths, surfacing only application-level retention

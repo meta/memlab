@@ -2133,8 +2133,20 @@ export function describeSkipped(
   return `_Examined ${formatNumber(examined)} candidates; **${formatNumber(skipped)} were skipped by ${thresholdLabel}** and are NOT reflected in the rows above. Lower it if you expect something smaller._`;
 }
 
+/** Characters one edge name may take on a printed retainer path. */
+export const EDGE_NAME_MAX = 40;
+
+/**
+ * One edge name clipped for a path line. A string-keyed map entry or a
+ * WeakMap pair is named by hundreds of characters, repeated on every path
+ * through it.
+ */
+export function capEdgeName(name: string, max = EDGE_NAME_MAX): string {
+  return name.length > max ? `${name.slice(0, max - 1)}…` : name;
+}
+
 function formatEdgeLabel(name: string, tag?: string): string {
-  const trimmed = name.length > 40 ? `${name.slice(0, 39)}…` : name;
+  const trimmed = capEdgeName(name);
   const suffix = tag ? ` ${tag}` : '';
   if (/^\d+$/.test(trimmed)) return `[${trimmed}]${suffix}`; // array / element index
   if (/^[A-Za-z_$][\w$]*$/.test(trimmed)) return `.${trimmed}${suffix}`; // property

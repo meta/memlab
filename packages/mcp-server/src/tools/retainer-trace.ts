@@ -41,6 +41,7 @@ import {
   instrumentationRetainerNote,
   errorResult,
   toolResult,
+  capEdgeName,
   parseEphemeronEdge,
   ephemeronCaveat,
 } from '../utils.js';
@@ -256,7 +257,7 @@ export function compactRetainerHops(steps: readonly PathStep[]): CompactHop[] {
       if (tag !== '') viaShown += viaShown === '' ? tag : ` ${tag}`;
       continue;
     }
-    const shown = name.length > 40 ? `${name.slice(0, 39)}…` : name;
+    const shown = capEdgeName(name);
     if (type === 'element' || /^\d+$/.test(name)) {
       via += `[${name}]`;
       viaShown += `[${shown}]`;

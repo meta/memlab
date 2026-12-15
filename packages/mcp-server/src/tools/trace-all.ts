@@ -21,6 +21,7 @@ import {getSnapshot, getSnapshotMetadata} from '../heap-state.js';
 import {
   devRouteNote,
   formatTraceChain,
+  formatTraceChainCompact,
   getProductionTrace,
   getRetainerTrace,
   traceToKey,
@@ -29,6 +30,7 @@ import {
 } from './retainer-summary.js';
 import {
   boundedDominatorRetainedSize,
+  capEdgeName,
   errorResult,
   formatBytes,
   formatNumber,
@@ -73,10 +75,18 @@ const SHAPE_TAIL_HOPS = 4;
  * path, whose last node is the target) renders two distinct clusters
  * byte-identically. Show it, with a marker for the hops beyond.
  */
-export function renderClusterChain(steps: TraceStep[]): string {
-  const base = formatTraceChain(steps);
+export function renderClusterChain(
+  steps: TraceStep[],
+  compact?: {frameworkFilter: boolean},
+): string {
   const last = steps[steps.length - 1];
-  return last?.edgeName != null ? `${base} --${last.edgeName}--> ⋯` : base;
+  const edge = last?.edgeName != null ? capEdgeName(last.edgeName) : null;
+  if (compact != null) {
+    const base = formatTraceChainCompact(steps, compact.frameworkFilter);
+    return edge != null ? `${base}.${edge} → ⋯` : base;
+  }
+  const base = formatTraceChain(steps);
+  return edge != null ? `${base} --${edge}--> ⋯` : base;
 }
 
 /**
@@ -290,6 +300,13 @@ export function registerTraceAll(server: McpServer): void {
         .describe(
           'With `sample_target`: `spread` (default; `stratified` is the same) is the stratified sample; `newest` takes the `sample_target` instances with the highest heap-object ids — allocated last, so on a growing population the cohort that grew. Compare the two when the newest instances may be retained differently from the old ones. `sample_strategy` is read as this, as memlab_retainer_summary names it.',
         ),
+      format: z
+        .enum(['full', 'compact'])
+        .optional()
+        .default('full')
+        .describe(
+          '`compact`: one line per rendered path, `#k ×objects (share, retained): Name.edge → Name.edge → …` (abbreviated names, framework frames folded to ⋯ when `framework_filter` is on), a head shared with an earlier path printed as `= #j for N hops`, and no cluster table. `full` (default): the table, then a block per path.',
+        ),
       exclude_dev: z
         .boolean()
         .optional()
@@ -311,8 +328,11 @@ export function registerTraceAll(server: McpServer): void {
       max_trace,
       sample_target,
       sample_order,
+      format,
       exclude_dev,
     }) => {
+      const compact =
+        format === 'compact' ? {frameworkFilter: framework_filter} : undefined;
       try {
         const snapshot = getSnapshot();
         const from_result = fromResult ?? savedPopulation;
@@ -456,11 +476,15 @@ export function registerTraceAll(server: McpServer): void {
                 '',
               ]
             : []),
-          markdownTable(
-            ['#', 'Objects', 'Share', 'Self size', 'Retained', 'Example'],
-            rows,
-            new Set([1, 2, 3, 4]),
-          ),
+          ...(compact == null
+            ? [
+                markdownTable(
+                  ['#', 'Objects', 'Share', 'Self size', 'Retained', 'Example'],
+                  rows,
+                  new Set([1, 2, 3, 4]),
+                ),
+              ]
+            : []),
         ];
         const routeNote = devRouteNote(routes);
         if (routeNote != null) lines.push('', routeNote);
@@ -497,7 +521,7 @@ export function registerTraceAll(server: McpServer): void {
                 `${((c.count / totalTraced) * 100).toFixed(1)}%`,
                 `@${c.exampleIds[0]}`,
                 (c.steps.length > SHAPE_TAIL_HOPS ? '… ' : '') +
-                  renderClusterChain(c.steps.slice(-SHAPE_TAIL_HOPS)),
+                  renderClusterChain(c.steps.slice(-SHAPE_TAIL_HOPS), compact),
               ]),
               new Set([0, 1]),
             ),
@@ -535,9 +559,21 @@ export function registerTraceAll(server: McpServer): void {
             ),
           ),
         );
+        if (compact != null) lines.push('');
         rendered.forEach((c, i) => {
           const bytes = bytesByKey.get(c.key);
           const head = heads[i];
+          if (compact != null) {
+            const share = `${((c.count / totalTraced) * 100).toFixed(1)}%`;
+            lines.push(
+              `**#${i + 1}** ×${formatNumber(c.count)} (${share}${bytes != null ? `, ${formatBytes(bytes.retained)}` : ''})${c.devOnly ? ' DEV-ONLY' : ''}: ` +
+                (head != null
+                  ? `= #${head.ref + 1} for ${head.shared} hops, then … → ${renderClusterChain(c.steps.slice(head.shared - 1), compact)}`
+                  : renderClusterChain(c.steps, compact)) +
+                ` · e.g. @${c.exampleIds[0]}`,
+            );
+            return;
+          }
           lines.push(
             '',
             `### Path ${i + 1}${c.devOnly ? ' — DEV-ONLY (no production path)' : ''} — ${formatNumber(c.count)} object(s), ${((c.count / totalTraced) * 100).toFixed(1)}%${bytes != null ? `, ${formatBytes(bytes.retained)} retained` : ''}`,

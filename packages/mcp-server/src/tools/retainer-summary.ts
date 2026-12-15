@@ -15,6 +15,7 @@ import {getSnapshot} from '../heap-state.js';
 import {populationParam, resolveSavedNodeIds} from '../result-handles.js';
 import {
   abbreviateBlinkTypeName,
+  capEdgeName,
   collapseRepeatedLabels,
   errorResult,
   filterLargestObjectsCounted,
@@ -376,7 +377,9 @@ export function formatTraceChain(steps: TraceStep[]): string {
   for (let i = 0; i < steps.length; i++) {
     const s = steps[i];
     const edge =
-      s.edgeName != null && i < steps.length - 1 ? ` --${s.edgeName}--> ` : '';
+      s.edgeName != null && i < steps.length - 1
+        ? ` --${capEdgeName(s.edgeName)}--> `
+        : '';
     // Same ceiling as the compact formatter: the full chain is the FATTER of
     // the two renderings, so leaving it unbounded means the non-compact path
     // blows the result limit even sooner than the compact one did.
@@ -404,7 +407,7 @@ const COMPACT_TAIL_HOPS = 6;
  * NODE+edge pair instead, which still folds a genuinely repetitive `.next ×12`
  * linked-list walk while keeping two different properties distinct.
  */
-function formatTraceChainCompact(
+export function formatTraceChainCompact(
   steps: TraceStep[],
   frameworkFilter: boolean,
 ): string {
@@ -428,7 +431,9 @@ function formatTraceChainCompact(
     const suffix = isEnd && s.type === 'closure' ? '()' : '';
     // The property on THIS node that holds the next hop.
     const edge =
-      k < keep.length - 1 && s.edgeName != null ? `.${s.edgeName}` : '';
+      k < keep.length - 1 && s.edgeName != null
+        ? `.${capEdgeName(s.edgeName)}`
+        : '';
     parts.push(`${name}${suffix}${edge}`);
     // A filtered-out run between this hop and the next is an elision and must
     // be visible; it also stops a run-collapse from spanning the gap.
@@ -505,6 +510,12 @@ export function registerRetainerSummary(server: McpServer): void {
         .describe(
           'Use compact retainer path format with abbreviated names and → arrows. Reduces token usage by 50-70%.',
         ),
+      format: z
+        .enum(['full', 'compact'])
+        .optional()
+        .describe(
+          "`compact` is `compact: true`, `full` is `compact: false`; the same values as memlab_trace_all's `format`. Wins over `compact` when both are passed.",
+        ),
       raw: z.boolean().optional().describe(RAW_PATH_DESCRIPTION),
       framework_filter: z
         .boolean()
@@ -538,7 +549,8 @@ export function registerRetainerSummary(server: McpServer): void {
       sample,
       sample_strategy,
       max_depth,
-      compact,
+      compact: compactArg,
+      format,
       raw,
       framework_filter,
       include_properties,
@@ -546,6 +558,7 @@ export function registerRetainerSummary(server: McpServer): void {
       population: savedPopulation,
       exclude_dev,
     }) => {
+      const compact = format != null ? format === 'compact' : compactArg;
       // One switch so every selection path below honours the strategy; three
       // call sites drifting apart is how a flag silently applies to only one.
       const pickNodes = (

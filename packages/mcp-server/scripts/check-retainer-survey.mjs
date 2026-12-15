@@ -42,7 +42,8 @@ if (!fs.existsSync(path.join(dist, 'tools', 'trace-all.js'))) {
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
 const {registerTraceAll, newestNodes, cohortIdRange} =
   await load('tools/trace-all.js');
-const {registerRetainerSummary} = await load('tools/retainer-summary.js');
+const {registerRetainerSummary, formatTraceChain, formatTraceChainCompact} =
+  await load('tools/retainer-summary.js');
 const {registerWhatIf} = await load('tools/what-if.js');
 const {registerCohortOwners} = await load('tools/cohort-owners.js');
 const {registerRetainerTrace} = await load('tools/retainer-trace.js');
@@ -288,6 +289,61 @@ test('compact retainer_summary prints the tail of a pattern whose line is elided
     const first = text.split('### Pattern 2')[0];
     assert.doesNotMatch(first, /Tail \(last/, text);
   });
+});
+
+test('trace_all format compact: one line per path, shared heads named, no table', async () => {
+  await withSnapshotAt(file, async () => {
+    const args = {...defaults, class_name: 'TailItemFixture'};
+    const full = textOf(await trace.handler(args));
+    const text = textOf(await trace.handler({...args, format: 'compact'}));
+    assert.doesNotMatch(text, /\| # \| Objects/, text);
+    assert.doesNotMatch(text, /### Path/, text);
+    const rows = text.match(/^\*\*#\d+\*\* ×8 \(25\.0%\): .* · e\.g\. @\d+$/gm);
+    assert.equal(rows?.length, 4, text);
+    assert.match(rows[0], /Object\.g → Object\.(alpha|beta|gamma|delta) → /);
+    assert.match(
+      rows[1],
+      /= #1 for \d+ hops, then … → Object\.g → Object\.(alpha|beta|gamma|delta) → /,
+    );
+    assert.ok(text.length < full.length, `${text.length} vs ${full.length}`);
+  });
+});
+
+test('retainer_summary format is read as compact', async () => {
+  await withSnapshotAt(file, async () => {
+    const args = {
+      class_name: 'TailItemFixture',
+      sample: 32,
+      sample_strategy: 'stratified',
+      framework_filter: true,
+      exclude_dev: true,
+    };
+    const viaFlag = textOf(await summary.handler({...args, compact: true}));
+    const viaFormat = textOf(
+      await summary.handler({...args, compact: false, format: 'compact'}),
+    );
+    assert.equal(viaFormat, viaFlag);
+    const full = textOf(
+      await summary.handler({...args, compact: true, format: 'full'}),
+    );
+    assert.doesNotMatch(full, /Tail \(last/);
+  });
+});
+
+test('a long edge name is clipped on a path line', () => {
+  const long = `cacheKey:${'x'.repeat(120)}`;
+  const steps = [
+    {name: 'Object', type: 'object', edgeName: long},
+    {name: 'ItemFixture', type: 'object'},
+  ];
+  for (const line of [
+    formatTraceChain(steps),
+    formatTraceChainCompact(steps, false),
+  ]) {
+    assert.ok(!line.includes(long), line);
+    assert.match(line, /cacheKey:x+… ?(-->|→) ItemFixture/, line);
+    assert.ok(line.length < 100, line);
+  }
 });
 
 test('retainer_trace on a scope lists its variables by retained size', async () => {
