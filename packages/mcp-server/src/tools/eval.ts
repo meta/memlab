@@ -32,6 +32,7 @@ import {
 import {cachedDevReach} from './dev-artifacts.js';
 import {sizeInput, withSizeHint} from '../byte-size.js';
 import {spillResult} from '../result-spill.js';
+import {compactMarkdownTable} from '../terse-output.js';
 import {minifiedSignal} from '../minified.js';
 import {numbersCaptured, numberValue} from '../numeric-values.js';
 import {promiseReactions, reactionHandlers} from '../promise-chains.js';
@@ -422,6 +423,99 @@ export function shrinkResult(
     droppedEntries: entries.length,
     keptEntries: 0,
   };
+}
+
+const TABLE_KEYS = new Set(['table', 'total', 'columns']);
+const TABLE_CELL_CHARS = 120;
+
+function tableCell(v: unknown): string {
+  let text: string;
+  if (v == null) return '';
+  if (typeof v === 'string') text = v;
+  else if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+  else {
+    try {
+      text = JSON.stringify(v) ?? String(v);
+    } catch {
+      text = String(v);
+    }
+  }
+  text = text.replace(/\s*\n\s*/g, ' ');
+  return text.length > TABLE_CELL_CHARS
+    ? `${text.slice(0, TABLE_CELL_CHARS - 1)}…`
+    : text;
+}
+
+/**
+ * A `{table: rows, total?, columns?}` result as one compact markdown table:
+ * the leading rows that fit in `maxBytes`, under a "showing N of total" line.
+ * `total` is the size of the population the rows were taken from (default:
+ * the row count); `columns` fixes the column order (default: keys in the
+ * order first seen). Null for any other value.
+ */
+export function renderTableResult(
+  value: unknown,
+  maxBytes: number,
+): {text: string; shown: number; rows: number; total: number} | null {
+  if (value == null || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+  const o = value as Record<string, unknown>;
+  if (!Array.isArray(o.table) || Object.keys(o).some(k => !TABLE_KEYS.has(k))) {
+    return null;
+  }
+  const rows = o.table as unknown[];
+  if (!rows.every(r => r != null && typeof r === 'object')) return null;
+  const total =
+    typeof o.total === 'number' && Number.isFinite(o.total)
+      ? o.total
+      : rows.length;
+  let headers: string[];
+  if (
+    Array.isArray(o.columns) &&
+    o.columns.length > 0 &&
+    o.columns.every(c => typeof c === 'string')
+  ) {
+    headers = o.columns as string[];
+  } else {
+    const seen = new Set<string>();
+    for (const r of rows.slice(0, 1000)) {
+      const keys = Array.isArray(r)
+        ? r.map((_, i) => String(i))
+        : Object.keys(r as object);
+      for (const k of keys) seen.add(k);
+    }
+    headers = [...seen];
+  }
+  const cellsOf = (r: unknown): string[] =>
+    headers.map((h, i) =>
+      tableCell(Array.isArray(r) ? r[i] : (r as Record<string, unknown>)[h]),
+    );
+  const numeric = new Set(
+    headers
+      .map((h, i) => [h, i] as const)
+      .filter(([h, i]) =>
+        rows.some(r => {
+          const v = Array.isArray(r) ? r[i] : (r as Record<string, unknown>)[h];
+          return typeof v === 'number';
+        }),
+      )
+      .map(([, i]) => i),
+  );
+  const render = (n: number): string => {
+    const head = `**showing ${n.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} row(s)**`;
+    if (headers.length === 0) return head;
+    return `${head}\n\n${compactMarkdownTable(headers, rows.slice(0, n).map(cellsOf), numeric)}`;
+  };
+  const fits = (n: number) => Buffer.byteLength(render(n), 'utf8') <= maxBytes;
+  let lo = 0;
+  let hi = rows.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (fits(mid)) lo = mid;
+    else hi = mid - 1;
+  }
+  return {text: render(lo), shown: lo, rows: rows.length, total};
 }
 
 /** Numeric fields a "largest first" list is ranked by, in preference order. */
@@ -2721,6 +2815,7 @@ export function registerEval(server: McpServer): void {
       'The code runs in a sandboxed VM with access to `snapshot` (IHeapSnapshot), ' +
       '`utils` (@memlab/core utils), and `helpers` (plugin utility functions). ' +
       'Assign your result to the `result` variable (or `return` it). ' +
+      'Rows print as one compact markdown table when the result is `{table: rows, total}` ("showing N of total", only the rows that fit `max_result_bytes`). ' +
       '`result = helpers.help()` lists every helper with its signature, `helpers.help("name")` gives one in full, and `helpers.global("name")` reads a page global. ' +
       'No require/process/fs/network access. Read-only heap analysis only. ' +
       'A whole-heap eval that would outlast the client tool timeout: pass `async: true` and poll memlab_job_status (memlab_start_job runs any other tool the same way). ' +
@@ -7609,17 +7704,33 @@ export async function runEval({
     } catch (err) {
       safeResult = `[result could not be serialized: ${describeThrown(err)}]`;
     }
-    const shrunk = shrinkResult(safeResult, budgetBytes, {
-      summarize: spill != null,
-    });
+    const table =
+      spill != null ? renderTableResult(safeResult, budgetBytes) : null;
+    const tableClipped = table != null && table.shown < table.rows;
+    const shrunk =
+      table != null
+        ? {
+            value: safeResult,
+            truncated: false,
+            droppedEntries: 0,
+            keptEntries: -1,
+            summary: undefined,
+          }
+        : shrinkResult(safeResult, budgetBytes, {summarize: spill != null});
     const spilled =
-      spill != null && shrunk.truncated ? spillResult(spill, safeResult) : null;
+      spill != null && (shrunk.truncated || tableClipped)
+        ? spillResult(spill, safeResult)
+        : null;
 
     let output: string;
-    try {
-      output = JSON.stringify(shrunk.value, null, 2) ?? 'undefined';
-    } catch {
-      output = String(shrunk.value);
+    if (table != null) {
+      output = table.text;
+    } else {
+      try {
+        output = JSON.stringify(shrunk.value, null, 2) ?? 'undefined';
+      } catch {
+        output = String(shrunk.value);
+      }
     }
 
     // Pretty-printing adds indentation the byte budget above did not account
@@ -7682,7 +7793,13 @@ export async function runEval({
         : 'path' in spilled
           ? ` The full result (${formatBytes(spilled.bytes)}) is in \`${spilled.path}\`; read it from there instead of re-running.`
           : ` The full result could not be saved: ${spilled.error}.`;
-    if (shrunk.summary != null) {
+    if (table != null && tableClipped) {
+      footer.push(
+        `⚠️ truncated: true — ${formatNumber(table.rows - table.shown)} of the ${formatNumber(table.rows)} rows did not fit in ${formatNumber(budgetBytes)} bytes; the table shows the leading ones, so sort before returning.` +
+          spillText +
+          ' Raise `max_result_bytes`, or return fewer rows.',
+      );
+    } else if (shrunk.summary != null) {
       const s = shrunk.summary;
       footer.push(
         `⚠️ truncated: true — the result exceeded ${formatNumber(budgetBytes)} bytes, so it is summarized: ` +

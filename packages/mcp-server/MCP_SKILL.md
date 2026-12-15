@@ -370,6 +370,8 @@ violating them yields opaque errors:
   node on some loads. Counts, property/edge walks, and string values are
   trustworthy; for authoritative retained sizes use the dedicated tools
   (`largest_objects`, `class_histogram`, `pinch_points`, `object_shape`).
+- **Return rows as `{table: rows, total}`** to get one compact markdown table
+  ("showing N of total", bounded by `max_result_bytes`) instead of indented JSON.
 - Run `memlab_eval({mode:"describe_env"})` to print the in-scope globals, the
   IHeapNode/IHeapEdge API, and a runnable example before writing code.
 
