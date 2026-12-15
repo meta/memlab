@@ -89,6 +89,15 @@ test('a call that only fills ctx passes the lint', async () => {
   assert.doesNotMatch(r.text, /Nothing sets `result`/, r.text);
 });
 
+test('a .ctx member of some other object is not an output', async () => {
+  const r = await evalOn(
+    a,
+    'const o = {ctx: {count: 1}}; const total = o.ctx.count;',
+  );
+  assert.equal(r.isError, true, r.text);
+  assert.match(r.text, /Nothing sets `result`/, r.text);
+});
+
 test('each snapshot has its own ctx', async () => {
   const other = await evalOn(b, 'result = ctx.byId === undefined;');
   assert.equal(other.value, true, other.text);

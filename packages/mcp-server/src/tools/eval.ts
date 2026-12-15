@@ -8976,7 +8976,7 @@ function lintRefusals(source: string, helperNames: string[]): string[] {
   // Printing, saving and defining are outputs too.
   if (
     !/\bresult\b/.test(code) &&
-    !/\bconsole\s*\.|(?:\bhelpers|(?<![\w$.])h)\.(save|remember|defineFn)\b|(?<![\w$])ctx\s*[.[]/.test(
+    !/\bconsole\s*\.|(?:\bhelpers|(?<![\w$.])h)\.(save|remember|defineFn)\b|(?<![\w$.])ctx\s*[.[]/.test(
       code,
     ) &&
     !hasTopLevelReturn(source)
