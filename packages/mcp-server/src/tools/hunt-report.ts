@@ -13,6 +13,7 @@ import fs from 'fs';
 import path from 'path';
 import {z} from 'zod';
 import {workerHeapOf} from '../run-manifest.js';
+import {devShareLineOfRound} from '../dev-modules.js';
 import {
   formatNumber,
   markdownTable,
@@ -216,6 +217,9 @@ export function registerHuntReport(server: McpServer): void {
 
         const lines: string[] = [
           `# Leak hunt report — ${manifest.run_id ?? 'unnamed run'}`,
+          '',
+          devShareLineOfRound(path.dirname(run_json)) ??
+            '_Dev-only share of growth: not measured — this round has no leak report from the analysis battery._',
           '',
           '## 1. Configuration',
           '',

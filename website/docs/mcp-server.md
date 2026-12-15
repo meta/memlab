@@ -46,7 +46,10 @@ The assistant picks the tools, runs them, and explains what it finds.
   than by your app. Memory counts as development-only only when nothing
   reaches it once every development-only reference is removed, and an object
   whose shortest path merely runs through one is shown with the path it keeps
-  without it. A custom query can ask the same of any single object.
+  without it. A custom query can ask the same of any single object. Every
+  leak report, hunt report and round digest opens with the share of the
+  growth that only development tooling holds, so a development build's
+  growth is not mistaken for a large leak.
 - **Did anything move since the last time this ran?** A fixed set of checks
   (pending promises, stale React context, Map and Set slots, listeners per
   event, detached elements) run on the idle snapshot and compared with the

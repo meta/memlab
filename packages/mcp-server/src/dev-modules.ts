@@ -31,7 +31,10 @@
  */
 
 import type {IHeapEdge, IHeapNode} from '@memlab/core';
+import fs from 'fs';
+import path from 'path';
 import {appPriorsEnabled} from './app-priors.js';
+import {formatBytes, formatNumber} from './utils.js';
 
 /**
  * Module names that exist only in a dev or instrumented build.
@@ -309,3 +312,80 @@ export const GATED_FOOTNOTE =
   "ordinary app-side reference, so it is bucketed as `App`. Measured: an accessibility auditor's `Map<Element, …>` " +
   'dominating 318,852 detached nodes / 116.4 MB after 400 interactions, behind a gate passing ' +
   '0.0000% of production._';
+
+/** One growing row: its net bytes and the share of its instances held only through dev tooling. */
+export interface DevShareRow {
+  netBytes: number;
+  /** 0..1, or null when the row's dev share was not measured. */
+  devShare: number | null;
+}
+
+/** Past this share of the growth, the headline says the round is mostly a dev-build artifact. */
+const DEV_SHARE_WARN = 0.5;
+
+/** The headline `devShareLine` prints; a report that quotes another's matches it. */
+export const DEV_SHARE_LINE_RE = /^\*\*Dev-only share of growth:.*$/m;
+
+/** Growth of the rows that grew in bytes, and the part only dev tooling holds. */
+export function devShareOf(rows: readonly DevShareRow[]): {
+  devBytes: number;
+  growthBytes: number;
+  rows: number;
+} {
+  let growthBytes = 0;
+  let devBytes = 0;
+  let counted = 0;
+  for (const r of rows) {
+    if (!(r.netBytes > 0)) continue;
+    growthBytes += r.netBytes;
+    counted++;
+    devBytes += r.netBytes * Math.min(1, Math.max(0, r.devShare ?? 0));
+  }
+  return {devBytes: Math.round(devBytes), growthBytes, rows: counted};
+}
+
+/**
+ * One headline for a report: how much of the listed rows' growth only dev
+ * tooling holds. Each row contributes its net bytes times its dev-only
+ * instance share. `measured` is false when no dev or automation root was
+ * found, which makes the share zero rather than unknown.
+ */
+export function devShareLine(
+  rows: readonly DevShareRow[],
+  measured: boolean,
+): string {
+  const {devBytes: dev, growthBytes: growth, rows: counted} = devShareOf(rows);
+  if (counted === 0) {
+    return '**Dev-only share of growth: 0 B** — no listed class grew in bytes.';
+  }
+  const share = dev / growth;
+  const of = `of +${formatBytes(growth)} across ${formatNumber(counted)} growing class(es)`;
+  if (!measured) {
+    return `**Dev-only share of growth: 0 B (0%)** ${of} — no dev or automation root in the final snapshot.`;
+  }
+  return (
+    `**Dev-only share of growth: ${formatBytes(dev)} (${(share * 100).toFixed(0)}%)** ${of}, held only through dev tooling (each class's net bytes × its dev-only instance share); a production build does not carry it.` +
+    (share >= DEV_SHARE_WARN
+      ? ' Most of this growth is a development-build artifact: replicate on a production-like build before filing.'
+      : '')
+  );
+}
+
+/**
+ * The dev-share headline of a round's leak report, as the analysis battery
+ * wrote it (`<run_dir>/analysis/memlab_leak_report.txt`), or null.
+ */
+export function devShareLineOfRound(runDir: string): string | null {
+  for (const sub of ['analysis', 'analysis-x', '.']) {
+    try {
+      const text = fs.readFileSync(
+        path.join(runDir, sub, 'memlab_leak_report.txt'),
+        'utf8',
+      );
+      return DEV_SHARE_LINE_RE.exec(text)?.[0] ?? null;
+    } catch {
+      // not in this directory
+    }
+  }
+  return null;
+}

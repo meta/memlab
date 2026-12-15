@@ -346,6 +346,9 @@ you must decide if it is production-relevant.
    `__REDUX_DEVTOOLS_EXTENSION__`, `window.Debug`, …) and totals the bytes to
    exclude from headline leak numbers. `detached_dom` reports the dev-only share
    inline.
+   The leak report, hunt report and round digest open with a "Dev-only share
+   of growth" line; quote growth net of it, and replicate on a production-like
+   build when it is over half.
 2. `memlab_event_registry` — Backbone/observer per-model registries
    (`{"change:name":[{callback,context}], …}`): top event names by listener
    count, listeners-per-host distribution, and a structural-vs-leak verdict.

@@ -978,7 +978,7 @@ const DIGEST_PATTERNS: ReadonlyArray<{tool: RegExp; re: RegExp; max: number}> =
     },
     {
       tool: /leak_report/,
-      re: /^\*\*Settle: |^> ⚠️ \*\*UNSETTLED|^\*\*Probe findings|^\| [A-Za-z(]/,
+      re: /^\*\*Settle: |^> ⚠️ \*\*UNSETTLED|^\*\*Probe findings|^\*\*Dev-only share of growth|^\| [A-Za-z(]/,
       max: 10,
     },
     // Which candidate, and whether the path shown is its only holder.

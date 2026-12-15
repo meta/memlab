@@ -24,6 +24,7 @@ import {
   sampleCountersSection,
 } from '../run-samples.js';
 import {readToolSidecars} from '../tool-sidecar.js';
+import {devShareLineOfRound} from '../dev-modules.js';
 import {isEnvironmentCaveat} from '../caveat-id.js';
 import {settleNewDocumentOf} from '../run-manifest.js';
 import {rungMetricsSection} from '../rung-metrics.js';
@@ -437,6 +438,9 @@ export function registerRoundDigest(server: McpServer): void {
           `**Audit verdict: ${audit.verdict}**`,
           // Inline under the verdict, never only in a table below it.
           ...verdictReasonLines(audit.checks),
+          '',
+          devShareLineOfRound(dir) ??
+            '_Dev-only share of growth: not measured — no leak report from the analysis battery in this round._',
           '',
         ];
         const reasonStatus = audit.checks.some(c => c.status === 'blocking')

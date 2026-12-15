@@ -105,6 +105,8 @@ import {
 } from '../dev-edges.js';
 import {
   DEV_ONLY_FOOTNOTE,
+  devShareLine,
+  devShareOf,
   GATED_FOOTNOTE,
   moduleProvenanceOf,
 } from '../dev-modules.js';
@@ -1262,6 +1264,9 @@ export function registerLeakReport(server: McpServer): void {
         ).slice(0, limit);
 
         const heapNet = steps[n - 1].totalSize - steps[0].totalSize;
+        // Where the dev-share headline goes once it is known: under the
+        // heap line, above everything else.
+        const DEV_SHARE_AT = 3;
         const lines: string[] = [
           `## Leak report (${n} snapshots)`,
           '',
@@ -1372,6 +1377,7 @@ export function registerLeakReport(server: McpServer): void {
               include_artifacts,
             ),
           );
+          lines.splice(DEV_SHARE_AT, 0, '', devShareLine([], false));
           return structuredResult(
             capReportSize(lines.join('\n')),
             {trace_targets: [], probe_findings: probeFound},
@@ -1743,6 +1749,26 @@ export function registerLeakReport(server: McpServer): void {
 
         const perCycle = cycles != null && cycles > 0;
         const showDevOnly = reached != null;
+        const devShareRows = candidates.map(r => {
+          const ev = evidence.get(r.key);
+          return {
+            netBytes: r.netSize,
+            devShare:
+              showDevOnly && ev != null && ev.total > 0
+                ? ev.devOnly / ev.total
+                : null,
+          };
+        });
+        const devGrowth = {
+          ...devShareOf(devShareRows),
+          measured: showDevOnly,
+        };
+        lines.splice(
+          DEV_SHARE_AT,
+          0,
+          '',
+          devShareLine(devShareRows, showDevOnly),
+        );
         // Only when something was actually flagged: an all-`—` column on every
         // report is the cost of a check that usually finds nothing.
         const MIN_PROVENANCE_SAMPLE = 3;
@@ -2751,7 +2777,11 @@ export function registerLeakReport(server: McpServer): void {
               ? `${AUTO_COMPACT_NOTE}\n\n${kept}`
               : kept,
           ),
-          {trace_targets: traceTargets, probe_findings: probeFound},
+          {
+            trace_targets: traceTargets,
+            probe_findings: probeFound,
+            dev_growth: devGrowth,
+          },
           {snapshot: null, header: pathsHeader(steps.map(s => s.label))},
         );
       } catch (err) {
