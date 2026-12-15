@@ -256,6 +256,9 @@ callback/handler/listener + context properties in high counts.
    which edges?"
 5. `memlab_find_by_property` with `property_name: "callback"` to find all
    objects with callback properties
+6. Over a ladder, `memlab_collection_diff` finds a module-level Set/Map/Array
+   of subscriber callbacks that grows, and names the class its closures
+   capture (the data source each subscription pins) with a sample chain.
 
 **Common fixes:**
 - Signal/event subscriptions not unsubscribed on unmount → add cleanup in

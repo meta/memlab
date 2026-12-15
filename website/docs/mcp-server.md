@@ -70,6 +70,11 @@ The assistant picks the tools, runs them, and explains what it finds.
   idle, it stepped once and went flat, its growth is slowing, a known family
   bounds it, only development tooling holds it, or a cap or timer bounds it.
   When nothing does, the reply says so and lists what it checked.
+- **What does a growing collection hold?** For the collections that grow
+  most, the server samples the newest entries and names the class most of
+  them are. A list of callbacks is named by what the callbacks keep alive, so
+  a module-level set of subscribers reads as the data source it pins, with
+  one example chain of references.
 - **Does the app cap or expire it?** For a collection, the server looks for a
   pending cleanup timer that holds its entries (with the delay), a size cap
   next to it, or an LRU shape, and says when the snapshot holds no numbers to

@@ -62,6 +62,9 @@ import {ScanTimeoutError} from '../analysis-budget.js';
 import {classifyKeys, keyCell, sampleKeys} from '../key-shapes.js';
 import {currentProgress} from '../progress.js';
 import {registerScanCache, rungFilesOf} from '../auto-job.js';
+import {arrayElements} from './framework-buffers.js';
+import {compactRetainerHops, formatCompactHops} from './retainer-trace.js';
+import {fitSlope} from '../slope-stats.js';
 
 const {utils: memlabUtils} = memlabCore;
 const {getFullHeapFromFile} = memlabHeapAnalysis;
@@ -596,6 +599,196 @@ interface Row {
   appendLog?: boolean;
 }
 
+/** Rows whose largest instance's entries are read for what they capture. */
+export const PAYLOAD_ROWS = 5;
+/** Entries sampled per collection, newest first. */
+export const PAYLOAD_SAMPLE = 200;
+const TRACE_MAX_HOPS = 12;
+
+/** A collection's entries: a Map's values, a Set's or an Array's elements. */
+function collectionElements(node: IHeapNode): IHeapNode[] {
+  if (node.name === 'Map' || node.name === 'WeakMap') {
+    return enumerateMapEntries(node)
+      .map(e => e.value)
+      .filter((v): v is IHeapNode => v != null);
+  }
+  if (node.name === 'Set' || node.name === 'WeakSet') {
+    return enumerateSetElements(node);
+  }
+  return arrayElements(node);
+}
+
+/** The scope a closure captures, through its internal `context` edge. */
+function closureContext(fn: IHeapNode): IHeapNode | null {
+  for (const e of fn.references) {
+    if (e.type === 'internal' && String(e.name_or_index) === 'context') {
+      return e.toNode;
+    }
+  }
+  return null;
+}
+
+/** Objects a closure captures: one level of its scope's variables. */
+function capturedObjects(
+  fn: IHeapNode,
+): Array<{variable: string; node: IHeapNode}> {
+  const ctx = closureContext(fn);
+  if (ctx == null) return [];
+  const out: Array<{variable: string; node: IHeapNode}> = [];
+  for (const e of ctx.references) {
+    // A block-scoped binding is a hidden indexed slot, not a named one.
+    if (e.type !== 'context' && e.type !== 'hidden') continue;
+    const t = e.toNode;
+    if (t.type !== 'object' || t.name === '' || t.name.startsWith('system /')) {
+      continue;
+    }
+    out.push({variable: String(e.name_or_index), node: t});
+  }
+  return out;
+}
+
+export interface DominantCapture {
+  /** The class most entries are, or (for closures) most entries capture. */
+  className: string;
+  count: number;
+  sampled: number;
+  /** Entries were closures and the class is what their scopes hold. */
+  viaClosure: boolean;
+  /** An entry that is (or captures) the class, for the sample trace. */
+  example: IHeapNode;
+}
+
+/**
+ * The class that dominates a collection's entries. A closure entry counts as
+ * the classes of the objects its scope captures, each once: a subscriber set
+ * of callbacks is named by the data source the callbacks hold, which is what
+ * keeps the memory, not by the anonymous functions.
+ */
+export function dominantCapture(
+  elements: readonly IHeapNode[],
+): DominantCapture | null {
+  const counts = new Map<
+    string,
+    {count: number; viaClosure: boolean; example: IHeapNode}
+  >();
+  let sampled = 0;
+  for (const el of elements) {
+    if (el == null || el.id <= 3) continue;
+    sampled++;
+    const names = new Set<string>();
+    let viaClosure = false;
+    if (el.type === 'closure') {
+      for (const c of capturedObjects(el)) names.add(c.node.name);
+      viaClosure = names.size > 0;
+      if (names.size === 0) names.add(`(closure ${el.name || 'anonymous'})`);
+    } else if (el.type === 'object' && el.name !== '') {
+      names.add(el.name);
+    } else {
+      continue;
+    }
+    for (const name of names) {
+      const c = counts.get(name);
+      if (c == null) counts.set(name, {count: 1, viaClosure, example: el});
+      else c.count++;
+    }
+  }
+  const top = [...counts].sort((a, b) => b[1].count - a[1].count)[0];
+  if (top == null) return null;
+  return {
+    className: top[0],
+    count: top[1].count,
+    sampled,
+    viaClosure: top[1].viaClosure,
+    example: top[1].example,
+  };
+}
+
+/**
+ * One holder chain for an entry, compact: up through its first strong
+ * referrer to the scope or root that holds the collection, then down into the
+ * captured object when the entry is a closure.
+ */
+function sampleTrace(entry: IHeapNode, captured: string | null): string {
+  const up: Array<{node: IHeapNode; edgeName?: string; edgeType?: string}> = [
+    {node: entry},
+  ];
+  const seen = new Set<number>([entry.id]);
+  let cur = entry;
+  for (let hop = 0; hop < TRACE_MAX_HOPS; hop++) {
+    if (cur.name === 'system / Context' && hop > 0) break;
+    let pick: IHeapEdge | null = null;
+    for (const e of cur.referrers) {
+      if (e.type === 'weak' || e.type === 'shortcut') continue;
+      if (e.fromNode.id <= 3 || seen.has(e.fromNode.id)) continue;
+      pick = e;
+      break;
+    }
+    if (pick == null) break;
+    seen.add(pick.fromNode.id);
+    up.unshift({
+      node: pick.fromNode,
+      edgeName: String(pick.name_or_index),
+      edgeType: pick.type,
+    });
+    cur = pick.fromNode;
+  }
+  const steps = up;
+  if (captured != null && entry.type === 'closure') {
+    const ctx = closureContext(entry);
+    const hit = capturedObjects(entry).find(c => c.node.name === captured);
+    if (ctx != null && hit != null) {
+      steps[steps.length - 1] = {
+        node: entry,
+        edgeName: 'context',
+        edgeType: 'internal',
+      };
+      steps.push(
+        {node: ctx, edgeName: hit.variable, edgeType: 'context'},
+        {node: hit.node},
+      );
+    }
+  }
+  return formatCompactHops(compactRetainerHops(steps));
+}
+
+/**
+ * For the first `PAYLOAD_ROWS` rows: what the largest instance's newest
+ * `PAYLOAD_SAMPLE` entries are, or capture, with a sample holder chain.
+ */
+export function capturedPayloadLines(
+  rows: ReadonlyArray<{sig: string; moduleLabel: string | null}>,
+  last: Map<string, CollectionStat>,
+  snapshot: IHeapSnapshot,
+): string[] {
+  const out: string[] = [];
+  for (const r of rows.slice(0, PAYLOAD_ROWS)) {
+    const stat = last.get(r.moduleLabel ?? r.sig) ?? last.get(r.sig);
+    const largest = [...(stat?.ids ?? [])].sort(
+      (a, b) => b.entries - a.entries,
+    )[0];
+    if (largest == null) continue;
+    const node = snapshot.getNodeById(largest.id);
+    if (node == null) continue;
+    const dom = dominantCapture(
+      collectionElements(node).slice(-PAYLOAD_SAMPLE).reverse(),
+    );
+    if (dom == null || dom.sampled === 0) continue;
+    const share = Math.round((dom.count / dom.sampled) * 100);
+    out.push(
+      `- \`${r.moduleLabel ?? r.sig}\`: ${dom.viaClosure ? 'closures capturing ' : ''}\`${dom.className}\` in ${share}% of ${formatNumber(dom.sampled)} sampled entries (largest instance @${node.id}). Sample trace: ${sampleTrace(dom.example, dom.viaClosure ? dom.className : null)}`,
+    );
+  }
+  if (out.length === 0) return [];
+  return [
+    '',
+    '### What the growing collections hold',
+    '',
+    `_Newest ${PAYLOAD_SAMPLE} entries of each top row's largest instance on the last rung; a closure entry counts as the objects its scope captures, one level deep._`,
+    '',
+    ...out,
+  ];
+}
+
 /**
  * Profile the keys of each row's largest instances on the last rung: the
  * newest keys of each, pooled. Keys unique per request (URLs with a query,
@@ -902,6 +1095,7 @@ export function registerCollectionDiff(server: McpServer): void {
       'It is also the answer to the case the single-snapshot tools structurally cannot see: memlab_cache_analysis and memlab_growth_signals rank by SIZE on one rung, so they surface big-and-static collections and miss the small-but-unbounded one. This tool applies NO size floor — growth is the filter — because the store that matters most may hold 2 entries at the baseline. ' +
       'The signatures it emits are valid memlab_collection_trend locators: confirm a candidate, and later verify a fix, by pasting one straight in. ' +
       'Loads each rung transiently in LIGHT mode (one graph resident at a time), so it is safe on ladders too large to hold in memory at once; a rung already parsed is read from memory, and a rung censused before (by this tool or memlab_verdict_table, file unchanged) is not parsed at all. Each rung gets its own scan budget, and a call whose rungs predict more than 90 s (parse, or scan of cached rungs) runs as a background job. ' +
+      'Each row has a least-squares slope, and the top rows say what their entries are, or for closures what their scopes capture (`include_payload`), with a sample holder chain. ' +
       'Pass include_objects:true to also list same-id objects of ANY class whose edge count or retained size grew at every rung (record buffers on plugin objects, linked-list holders with their chain length) — growth the Map/Set/Array view does not name.',
     {
       run_dir: z
@@ -988,6 +1182,13 @@ export function registerCollectionDiff(server: McpServer): void {
         .describe(
           "Scan budget PER RUNG in ms (default: scaled to the rung's file size, at least 60 s; 0 for none).",
         ),
+      include_payload: z
+        .boolean()
+        .optional()
+        .default(true)
+        .describe(
+          `For the top ${PAYLOAD_ROWS} rows, sample the newest ${PAYLOAD_SAMPLE} entries of the largest instance on the last rung and name the class that dominates them, following a closure entry into the objects its scope captures (a subscriber set of callbacks is named by the data source they hold), with its share and a compact sample holder chain. Default true.`,
+        ),
       key_profile: z
         .boolean()
         .optional()
@@ -1013,6 +1214,7 @@ export function registerCollectionDiff(server: McpServer): void {
       timeout_ms,
       detail,
       key_profile,
+      include_payload,
     }) => {
       // The rung being read, for a scan that runs out of budget.
       let scanning = '';
@@ -1173,6 +1375,20 @@ export function registerCollectionDiff(server: McpServer): void {
                 Number(a.monotonic && !!(a.uniqueKeys || a.appendLog)),
           );
         }
+        let payloadLines: string[] = [];
+        if (include_payload && lastLocal != null && shown.length > 0) {
+          const graph =
+            lastSnapshot ??
+            (await memlabUtils.getSnapshotFromFile(lastLocal, {
+              buildNodeIdIndex: true,
+              verbose: false,
+            }));
+          payloadLines = capturedPayloadLines(
+            shown,
+            perRung[perRung.length - 1],
+            graph,
+          );
+        }
         const showKeys = shown.some(r => r.keys != null);
         for (const r of shown.slice(0, 15)) {
           recordLead(null, {
@@ -1185,6 +1401,28 @@ export function registerCollectionDiff(server: McpServer): void {
           });
         }
         const perCycle = cycles != null && cycles > 0;
+        // Fitted on the driven rungs only: the settle rung has no cycle.
+        const driven = settleAt
+          .map((isSettle, i) => (isSettle ? -1 : i))
+          .filter(i => i >= 0);
+        const slopeAxis = {
+          perCycle:
+            cyclesPerRung != null &&
+            driven.every(i => typeof cyclesPerRung[i] === 'number'),
+          xs: driven.map(i =>
+            cyclesPerRung != null && typeof cyclesPerRung[i] === 'number'
+              ? (cyclesPerRung[i] as number)
+              : i,
+          ),
+        };
+        const lsqCell = (series: readonly number[]): string => {
+          if (driven.length < 3) return '—';
+          const fit = fitSlope(
+            slopeAxis.xs,
+            driven.map(i => series[i]),
+          );
+          return `${fit.slope.toFixed(2)} (${fit.r2.toFixed(2)})`;
+        };
 
         const lines: string[] = [
           `## Collection diff across ${resolved.length} rung(s)`,
@@ -1206,6 +1444,7 @@ export function registerCollectionDiff(server: McpServer): void {
           ...labels.map((_, i) => `r${i}`),
           'Δ',
           ...(perCycle ? ['Δ/cycle'] : []),
+          `LSQ/${slopeAxis.perCycle ? 'cycle' : 'rung'} (r²)`,
           'Δ bytes (est.)',
           ...(perCycle ? ['bytes/cycle'] : []),
           'Instances',
@@ -1241,6 +1480,7 @@ export function registerCollectionDiff(server: McpServer): void {
           ...r.series.map(v => formatNumber(v)),
           `${r.delta >= 0 ? '+' : ''}${formatNumber(r.delta)}`,
           ...(perCycle ? [(r.delta / (cycles as number)).toFixed(2)] : []),
+          lsqCell(r.series),
           signedBytes(r.bytesDelta),
           ...(perCycle
             ? [signedBytes(Math.round(r.bytesDelta / (cycles as number)))]
@@ -1323,6 +1563,7 @@ export function registerCollectionDiff(server: McpServer): void {
           '',
           '_Instances is the count of DISTINCT collections sharing a signature. When instances grow but the largest single collection does not, the OWNERS are accumulating, not the collection — a different fix (stop minting owners) from bounding one container._',
           '_Signatures are structural, not identities: two unrelated collections bound to the same-named field of the same-named class share a row. The `Instances` column is what exposes that._',
+          ...payloadLines,
           ...objectLines,
         );
         return toolResult(lines.join('\n'), pathsHeader(labels));
