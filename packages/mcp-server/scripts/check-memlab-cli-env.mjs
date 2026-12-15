@@ -174,3 +174,43 @@ test('NODE_PATH defaults to the installed server modules when unset', () => {
   assert.equal(run({NODE_PATH: ''}), modules);
   assert.equal(run({NODE_PATH: '/mine'}), '/mine');
 });
+
+test('doctor reports the plugin version and whether its bundled server runs', () => {
+  const plugin = path.join(tmp, 'plugin');
+  fs.mkdirSync(path.join(plugin, '.claude-plugin'), {recursive: true});
+  fs.mkdirSync(path.join(plugin, 'server'), {recursive: true});
+  fs.writeFileSync(
+    path.join(plugin, '.claude-plugin', 'plugin.json'),
+    JSON.stringify({name: 'p', version: '3.4.5'}),
+  );
+  fs.writeFileSync(path.join(plugin, 'server', 'memlab-cli.js'), '');
+  const doctor = bundled => {
+    fs.writeFileSync(
+      path.join(plugin, 'server', 'package.json'),
+      JSON.stringify({name: 'memlab-mcp', version: bundled}),
+    );
+    const res = spawnSync(process.execPath, [cli, 'doctor', '--json'], {
+      env: {...process.env, MEMLAB_MCP_SERVER: fake, MEMLAB_PLUGIN_DIR: plugin},
+      encoding: 'utf8',
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return JSON.parse(res.stdout);
+  };
+  const same = doctor('1');
+  assert.equal(same.plugin_version, '3.4.5');
+  assert.equal(same.plugin_server_version, '1');
+  assert.equal(same.server_version, '1');
+  assert.equal(same.version_match, true);
+  assert.equal(doctor('2').version_match, false);
+  const none = spawnSync(process.execPath, [cli, 'doctor', '--json'], {
+    env: {
+      ...process.env,
+      MEMLAB_MCP_SERVER: fake,
+      MEMLAB_PLUGIN_DIR: path.join(tmp, 'nowhere'),
+    },
+    encoding: 'utf8',
+  });
+  const report = JSON.parse(none.stdout);
+  assert.equal(report.plugin_version, null);
+  assert.equal(report.version_match, null);
+});

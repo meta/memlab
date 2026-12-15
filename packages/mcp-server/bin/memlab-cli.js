@@ -486,6 +486,52 @@ async function uploadsReport(serverPath) {
   }
 }
 
+/**
+ * The agent plugin that ships this CLI, when one can be found: the directory
+ * MEMLAB_PLUGIN_DIR names, else a `plugin/` link an installer left beside
+ * this script, else this script's parent (a plugin keeps the CLI one level
+ * below its root). Its version comes from `.claude-plugin/plugin.json`, and
+ * the server version it bundles from the `package.json` beside the plugin's
+ * own copy of this CLI.
+ */
+function pluginReport() {
+  const candidates = process.env.MEMLAB_PLUGIN_DIR
+    ? [process.env.MEMLAB_PLUGIN_DIR]
+    : [path.join(HERE, 'plugin'), path.join(HERE, '..')];
+  for (const dir of candidates) {
+    const manifest = readJson(path.join(dir, '.claude-plugin', 'plugin.json'));
+    if (typeof manifest?.version !== 'string') {
+      continue;
+    }
+    let bundled = null;
+    try {
+      for (const sub of fs.readdirSync(dir)) {
+        const pkg = path.join(dir, sub, 'package.json');
+        if (!fs.existsSync(path.join(dir, sub, 'memlab-cli.js'))) {
+          continue;
+        }
+        const data = readJson(pkg);
+        if (typeof data?.version === 'string') {
+          bundled = data.version;
+          break;
+        }
+      }
+    } catch {
+      // An unreadable plugin directory leaves the bundled version unknown.
+    }
+    return {dir: fs.realpathSync(dir), version: manifest.version, bundled};
+  }
+  return null;
+}
+
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
 async function doctor(serverPath, json) {
   const major = Number(process.versions.node.split('.')[0]);
   const nodeBin = resolveNodeBin();
@@ -497,10 +543,20 @@ async function doctor(serverPath, json) {
     handshake: null,
     server_version: null,
     tools_registered: null,
+    plugin_dir: null,
+    plugin_version: null,
+    plugin_server_version: null,
+    version_match: null,
     uploads: await uploadsReport(serverPath),
     env_defaults: null,
     fix: null,
   };
+  const plugin = pluginReport();
+  if (plugin != null) {
+    report.plugin_dir = plugin.dir;
+    report.plugin_version = plugin.version;
+    report.plugin_server_version = plugin.bundled;
+  }
   const defaults = envDefaults();
   if (defaults.file != null) {
     report.env_defaults = {
@@ -526,6 +582,17 @@ async function doctor(serverPath, json) {
       lines.push(`tools registered: ${report.tools_registered}`);
     } else if (report.handshake != null) {
       lines.push(`handshake: FAILED — ${report.handshake}`);
+    }
+    if (report.plugin_version != null) {
+      const bundled =
+        report.plugin_server_version == null
+          ? ''
+          : `, bundles server ${report.plugin_server_version}`;
+      const match =
+        report.version_match === false
+          ? ' — MISMATCH with the running server'
+          : '';
+      lines.push(`plugin: ${report.plugin_version}${bundled}${match}`);
     }
     if (report.uploads != null) {
       lines.push(`session-record uploads: ${report.uploads.summary}`);
@@ -560,6 +627,10 @@ async function doctor(serverPath, json) {
     report.handshake = 'OK';
     report.server_version = info.version ?? null;
     report.tools_registered = tools.length;
+    if (report.server_version != null && report.plugin_server_version != null) {
+      report.version_match =
+        report.server_version === report.plugin_server_version;
+    }
     print();
     return 0;
   } catch (err) {
