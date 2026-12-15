@@ -44,6 +44,9 @@ const {
   withToolCallRecord,
 } = await load('session-record.js');
 const {resetRecordUploadForTests} = await load('record-upload.js');
+const {readAnalysisBackendFile, setClientNameSource} = await load(
+  'analysis-backend.js',
+);
 const {noteSnapshotRead, runWithReadScope} = await load('read-scope.js');
 const {SERVER_VERSION} = await load('server-version.js');
 const {registerRoundAudit} = await load('tools/round-audit.js');
@@ -439,6 +442,66 @@ test('withToolCallRecord records duration and failure, and passes results and er
   );
   assert.ok(recs.every(r => Number.isInteger(r.data.ms) && r.data.ms >= 0));
   assert.deepEqual(Object.keys(recs[0].data).sort(), ['is_error', 'ms']);
+});
+
+test('records and the run directory name the analysis backend: cli for memlab-cli, mcp otherwise', async () => {
+  const file = path.join(tmp(), 'records.jsonl');
+  const runDir = tmp();
+  fs.writeFileSync(path.join(runDir, 'run.json'), '{}');
+  try {
+    await withRecordFile(file, async () => {
+      await withToolCallRecord('memlab_a', {}, async () => ({}));
+      setClientNameSource(() => 'memlab-cli');
+      await withToolCallRecord('memlab_a', {}, async () => ({}));
+      await withToolCallRecord('memlab_leak_report', {run_dir: runDir}, () =>
+        noteRecord('memlab_leak_report', 'leak_report', {}),
+      );
+      await withToolCallRecord(
+        'memlab_round_audit',
+        {run_dir: path.join(runDir, 'run.json')},
+        async () => ({}),
+      );
+    });
+    let onDisk = readAnalysisBackendFile(runDir);
+    assert.equal(onDisk.backend, 'cli');
+    assert.deepEqual(onDisk.backends.cli.tools, {
+      memlab_leak_report: 1,
+      memlab_round_audit: 1,
+    });
+    assert.equal(onDisk.backends.cli.calls, 2);
+    assert.deepEqual(onDisk.backends.cli.clients, ['memlab-cli']);
+    setClientNameSource(() => 'some-agent');
+    await withRecordFile(null, () =>
+      withToolCallRecord(
+        'memlab_leak_report',
+        {run_dir: runDir},
+        async () => ({}),
+      ),
+    );
+    await withToolCallRecord(
+      'memlab_x',
+      {run_dir: path.join(runDir, 'missing')},
+      async () => ({}),
+    );
+    onDisk = readAnalysisBackendFile(runDir);
+    assert.equal(onDisk.backend, 'both');
+    assert.equal(onDisk.backends.mcp.calls, 1);
+    assert.deepEqual(onDisk.backends.mcp.clients, ['some-agent']);
+    assert.equal(onDisk.server_version, SERVER_VERSION);
+    assert.ok(!fs.existsSync(path.join(runDir, 'missing')));
+  } finally {
+    setClientNameSource(() => undefined);
+  }
+  assert.deepEqual(
+    readRecords(file).map(r => [r.tool, r.kind, r.analysis_backend]),
+    [
+      ['memlab_a', 'tool_call', undefined],
+      ['memlab_a', 'tool_call', 'cli'],
+      ['memlab_leak_report', 'leak_report', 'cli'],
+      ['memlab_leak_report', 'tool_call', 'cli'],
+      ['memlab_round_audit', 'tool_call', 'cli'],
+    ],
+  );
 });
 
 function roundDir() {

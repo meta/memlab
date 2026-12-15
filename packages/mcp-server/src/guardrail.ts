@@ -58,6 +58,7 @@ import {
 } from './heap-state.js';
 import {makeProgressReporter, runWithProgress} from './progress.js';
 import {runWithReadScope} from './read-scope.js';
+import {setClientNameSource} from './analysis-backend.js';
 import {recordFiles, withToolCallRecord} from './session-record.js';
 import {withFileSizeLimit} from './file-size-scope.js';
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -606,6 +607,7 @@ export function noteRoundRead(params: unknown): void {
 export function installAnalysisGuardrail(server: McpServer): void {
   startStallWatch();
   installUnknownParamRejection(server);
+  setClientNameSource(() => server.server.getClientVersion()?.name);
   const origTool = (server.tool as AnyFn).bind(server) as AnyFn;
   (server as unknown as {tool: AnyFn}).tool = (...toolArgs: unknown[]) => {
     const name = String(toolArgs[0]);

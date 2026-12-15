@@ -15,6 +15,8 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
+import {analysisBackend, noteAnalysisBackend} from './analysis-backend.js';
+import type {AnalysisBackend} from './analysis-backend.js';
 import {evalCodeFields} from './code-hash.js';
 import {getSnapshotMetadata, sourcePathOf} from './heap-state.js';
 import {lastSnapshotReadInScope, noteRoundPath} from './read-scope.js';
@@ -37,6 +39,9 @@ import {SERVER_VERSION} from './server-version.js';
  * recording tool appends one JSON line, and every tool call appends a
  * `tool_call` line with its duration and whether it failed. The tool's answer
  * is the same either way.
+ *
+ * Each record names its `analysis_backend`: `cli` when `memlab-cli` drove the
+ * server, `mcp` for any other client (`analysis-backend.ts`).
  *
  * Each record names the round it belongs to: the directory of the snapshot
  * ladder the call read, as a hash of host and path, plus the directory's name
@@ -80,6 +85,8 @@ export interface SessionRecord {
   kind: RecordKind;
   at: string;
   server_version: string;
+  /** How the client reached the server (`analysis-backend.ts`). */
+  analysis_backend?: AnalysisBackend;
   round?: RecordRound;
   data: Record<string, unknown>;
 }
@@ -170,12 +177,14 @@ export function noteRecord(
     return false;
   }
   const round = named === undefined ? currentRound() : (named ?? undefined);
+  const backend = analysisBackend();
   const record: SessionRecord = {
     contract: RECORD_CONTRACT_VERSION,
     tool,
     kind,
     at: new Date().toISOString(),
     server_version: SERVER_VERSION,
+    ...(backend != null ? {analysis_backend: backend} : {}),
     ...(round != null ? {round} : {}),
     data,
   };
@@ -392,6 +401,7 @@ export function shortestPathItems(node: IHeapNode): Array<{
 
 /**
  * Run one tool call and, when recording is on, append its `tool_call` record.
+ * A call naming a `run_dir` counts toward that round's analysis backend.
  * A call that throws (a timeout, say) is recorded as an error and rethrown.
  * The round its parameters name counts as read, so a tool that loads rungs
  * without noting them still names its round; files it reads take precedence.
@@ -401,6 +411,7 @@ export async function withToolCallRecord<T>(
   params: unknown,
   call: () => Promise<T>,
 ): Promise<T> {
+  noteAnalysisBackend(tool, params);
   if (recordFiles().length === 0) {
     return call();
   }

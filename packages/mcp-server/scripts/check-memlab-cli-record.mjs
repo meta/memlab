@@ -144,13 +144,20 @@ test('script --record writes the records and leaves output and exit status alone
   assert.equal((fs.statSync(file).mode % 0o1000).toString(8), '600');
 });
 
-test('without --record no file is written', () => {
+test('without --record no record file is written', () => {
   const steps = roundScript();
   const dir = path.dirname(steps);
   const before = fs.readdirSync(dir).sort();
   const res = runCli(['script', '--json', steps]);
   assert.equal(res.status, 0, res.stderr);
-  assert.deepEqual(fs.readdirSync(dir).sort(), before);
+  // The round's analysis backend note is the only file a call adds.
+  assert.deepEqual(
+    fs
+      .readdirSync(dir)
+      .filter(f => f !== 'analysis_backend.json')
+      .sort(),
+    before,
+  );
 });
 
 test('--record is refused where it cannot work', () => {

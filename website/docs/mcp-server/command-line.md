@@ -46,6 +46,11 @@ entry per call. `structured_content` is the tool's machine-readable result
 (typed rows, raw byte counts, node ids), left out when it has none. With
 `--json` the exit status is 1 when any call reports an error.
 
+A call that names a `run_dir` notes in `<run_dir>/analysis_backend.json`
+that the round was analyzed with `memlab-cli` (`backend: "cli"`), with the
+tools it called. A server an MCP client started notes `mcp` there, and a
+round analyzed both ways reads `both`.
+
 ## Keep Snapshots Loaded Between Commands
 
 Loading a large snapshot can take minutes, and each `call` or `script` starts
