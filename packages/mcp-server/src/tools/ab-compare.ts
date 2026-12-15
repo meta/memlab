@@ -251,6 +251,12 @@ export function crossRunChecks(
         }
       } else if (JSON.stringify(cv) === JSON.stringify(fv)) {
         issues.push(`\`${gate}\` read back ${JSON.stringify(cv)} in both runs`);
+      } else if (cs != null || fs_ != null) {
+        // One side is plainly on or off; the other is not a value that says
+        // which, so nothing shows the arms ran OFF then ON.
+        issues.push(
+          `\`${gate}\` read back ${JSON.stringify(cv)} in the control run and ${JSON.stringify(fv)} in the fix run; ${JSON.stringify(cs == null ? cv : fv)} is neither on nor off, so the arms are not shown OFF then ON`,
+        );
       }
     }
   }
@@ -1206,12 +1212,22 @@ export async function abCompare({
     }
     if (classes != null) lines.push(...classes.lines);
     if (setup != null) {
+      // A pasted table must not claim a verdict the setup does not support.
+      const comparable = setup.issues.length === 0;
       lines.push(
         '### For the test plan',
         '',
+        ...(comparable
+          ? []
+          : [
+              `**NOT COMPARABLE:** ${setup.issues.length} setup difference(s) (listed above); the per-metric verdicts are withheld.`,
+              '',
+            ]),
         markdownTable(
           ['Metric', 'Control Δ/cycle', 'Fix Δ/cycle', 'Verdict'],
-          compact,
+          comparable
+            ? compact
+            : compact.map(row => [...row.slice(0, 3), 'NOT COMPARABLE']),
         ),
         '',
       );

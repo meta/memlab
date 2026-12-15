@@ -237,3 +237,44 @@ test('two rounds are judged per class, with a verdict line and a test-plan table
     /\| Metric\s*\| Control Δ\/cycle\s*\| Fix Δ\/cycle\s*\| Verdict/,
   );
 });
+
+test('a gate value recognized in one run only is a setup issue', () => {
+  const control = writeRound('half-control', {
+    gating_verified: {fix_gate: true},
+  });
+  const fix = writeRound('half-fix', {
+    gating_verified: {fix_gate: 'variant_b'},
+  });
+  const {issues} = crossRunChecks(
+    {dir: control.dir, arm: readRunArm(control.dir, 'off')},
+    {dir: fix.dir, arm: readRunArm(fix.dir, 'on')},
+    'fix_gate',
+  );
+  assert.match(issues.join('\n'), /"variant_b" is neither on nor off/);
+});
+
+test('the test-plan table withholds verdicts when the pair is not comparable', async () => {
+  const control = snapshotRound('nc-control', true);
+  const fix = snapshotRound('nc-fix', false, {
+    gating_verified: {fix_gate: true, other_gate: true},
+    environment: {dev_build: false, browser_version: 'Browser/9.0'},
+  });
+  const res = await abCompare({
+    control_run_dir: control,
+    fix_run_dir: fix,
+    gate: 'fix_gate',
+    totals: true,
+    top_classes: 5,
+  });
+  const text = res.content.map(c => c.text).join('\n');
+  const plan = text.slice(text.indexOf('### For the test plan'));
+  assert.match(plan, /\*\*NOT COMPARABLE:\*\*/);
+  const tableRows = plan
+    .split('\n')
+    .filter(l => l.startsWith('|') && !/Metric|---/.test(l));
+  assert.ok(tableRows.length > 0, plan);
+  for (const r of tableRows) {
+    assert.doesNotMatch(r, /FIX EFFECTIVE|NO EFFECT|PARTIAL/, r);
+    assert.match(r, /NOT COMPARABLE/, r);
+  }
+});
