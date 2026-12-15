@@ -77,6 +77,11 @@ The assistant picks the tools, runs them, and explains what it finds.
   snapshot, survives the idle snapshot, is held by production code, and
   nothing known bounds it. Every other row says what to report it as
   instead (one-time, transient, bounded, development-only).
+- **What usually holds a class like this?** Name a growing class and the
+  server tests the common explanations together across the series — a set
+  of subscriber callbacks, a cache that never evicts, a queue of pending
+  updates, a detached element, a closure over a component, a timer or
+  listener — and says which one grows, with an example object to trace.
 - **What argues against calling it a leak?** For one population, the
   reasons the claim would be wrong, strongest first: it drains once the app is
   idle, it stepped once and went flat, its growth is slowing, a known family

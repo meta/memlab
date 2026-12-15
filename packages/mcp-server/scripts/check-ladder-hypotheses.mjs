@@ -43,6 +43,23 @@ const {z} = await import('zod');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'memlab-hypo-'));
 after(() => fs.rmSync(tmp, {recursive: true, force: true}));
 
+class TrackedSourceFixture {
+  constructor(i) {
+    this.i = [i];
+  }
+}
+const trackedSubscribers = new Set();
+globalThis.__trackedKeep = () => trackedSubscribers.size;
+// Written while the module loads, before any test has parsed a snapshot
+// into this heap, so the three rungs stay small enough to walk quickly.
+const classHypFiles = [0, 1, 2].map(i => {
+  while (trackedSubscribers.size < 20 + i * 20) {
+    const src = new TrackedSourceFixture(trackedSubscribers.size);
+    trackedSubscribers.add(() => src.i);
+  }
+  return v8.writeHeapSnapshot(path.join(tmp, `class_hyp_${i}.heapsnapshot`));
+});
+
 test('grows / absent / present expectations', () => {
   assert.match(judgeExpectation([1, 3, 7], 'grows'), /^OK \(grows: \+6/);
   assert.match(
@@ -308,4 +325,51 @@ test('when no metric has two usable rungs, the error carries each rung error', a
   assert.ok(res.isError, text);
   assert.match(text, /No metric produced two usable rungs/);
   assert.match(text, /unusable_01_c10[^\n]*missingOnLaterRung/);
+});
+
+const {registerHypothesis, classHypotheses} = await load('tools/hypothesis.js');
+
+test('memlab_hypothesis class_name: generated predicates all compile', () => {
+  const specs = classHypotheses('Some"Class');
+  assert.equal(specs[0].expect, undefined);
+  assert.ok(specs.length >= 7);
+  for (const s of specs.slice(1)) assert.equal(s.expect, 'grows');
+  for (const s of specs) {
+    // eslint-disable-next-line no-new-func
+    assert.doesNotThrow(() => new Function('node', `return ${s.predicate};`));
+  }
+});
+
+test('memlab_hypothesis class_name: the subscriber-set row PASSes with an example id', async () => {
+  const files = classHypFiles;
+  let shape;
+  let handler;
+  registerHypothesis({
+    tool: (...a) => {
+      shape = a[2];
+      handler = a.at(-1);
+    },
+  });
+  const res = await handler(
+    z.object(shape).parse({paths: files, class_name: 'TrackedSourceFixture'}),
+  );
+  const text = res.content.map(c => c.text ?? '').join('\n');
+  const row = label => text.split('\n').find(l => l.startsWith(`| ${label}`));
+  assert.match(
+    row('all TrackedSourceFixture') ?? '',
+    /\| \+40 +\| ↑ every step/,
+    text,
+  );
+  assert.match(
+    row('captured by closures in a Set/Map') ?? '',
+    /✅ PASS .*\| @\d+ +\|$/,
+    text,
+  );
+  assert.match(row('a Map value or plain-Object') ?? '', /❌ FAIL.*\| — +\|$/);
+  assert.match(row('captured by a timer or listener') ?? '', /❌ FAIL/);
+  assert.match(text, /Example \(last rung\)/);
+  const refused = await handler(
+    z.object(shape).parse({paths: files, class_name: 'X', auto: true}),
+  );
+  assert.equal(refused.isError, true);
 });

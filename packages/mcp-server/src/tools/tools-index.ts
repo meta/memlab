@@ -395,7 +395,7 @@ const GROUPS: Group[] = [
       ],
       [
         'memlab_hypothesis',
-        'Test MANY predicates against every rung in ONE pass each, with an `expect` per predicate for a PASS/FAIL column. Use it instead of hand-writing a `memlab_eval` per theory — a second forEach over a multi-million-node graph aborts on the cumulative node budget. `watch: true` keeps them for the sweep, and each later battery reports which ones flipped. For whole eval programs as hypotheses, `memlab_ladder_probe` metrics `{code, expect}`.',
+        'Test MANY predicates against every rung in ONE pass each, with an `expect` per predicate for a PASS/FAIL column. Use it instead of hand-writing a `memlab_eval` per theory — a second forEach over a multi-million-node graph aborts on the cumulative node budget. `watch: true` keeps them for the sweep, and each later battery reports which ones flipped. `class_name` generates the standard explanations for one growing class (subscriber set, cache without eviction, update queue, detached DOM, closure over a component, timer or listener), each with an example node id. For whole eval programs as hypotheses, `memlab_ladder_probe` metrics `{code, expect}`.',
       ],
       [
         'memlab_hypothesis_sweep',

@@ -334,7 +334,11 @@ captures?"
    reload or restart). For those, `memlab_diff_snapshots` matches objects by id
    and lists the ones allocated in between that are still alive; captures from
    different isolates can only be compared by class counts and sizes.
-3. A leak no class row names (pending React updates are the usual one) shows
+3. For a class that grows, `memlab_hypothesis({run_dir, class_name})` tests
+   the usual holders at once (subscriber set, cache, update queue, detached
+   DOM, closure over a component, timer/listener) and gives an example node
+   id for the one that holds.
+4. A leak no class row names (pending React updates are the usual one) shows
    under "Probe findings" in `memlab_react_update_queues` and in the leak
    report on the same rungs. Each row's fingerprint is its finding id: pass
    the printed `kind` + `keys` to `memlab_finding_index`, not a generic class.

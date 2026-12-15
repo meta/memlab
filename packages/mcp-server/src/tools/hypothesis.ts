@@ -278,6 +278,94 @@ const AUTO_HYPOTHESES: ReadonlyArray<{
   },
 ];
 
+/**
+ * Direct holders of `n`, plus the holders of a holder that is V8 storage (a
+ * collection's backing table, a context): enough to see the Set behind a
+ * Set's element or the closure behind a captured variable. Weak edges are
+ * not holders. Embedded in the predicates below, which run sandboxed.
+ */
+const HOLDERS_FN = `(n) => {
+  const out = [];
+  for (const e of n.referrers) {
+    if (e.type === 'weak' || e.type === 'shortcut') continue;
+    const f = e.fromNode;
+    out.push({edge: String(e.name_or_index), type: e.type, from: f});
+    if (f.type === 'array' || f.type === 'hidden' || /^system \\/|^\\(/.test(f.name)) {
+      for (const e2 of f.referrers) {
+        if (e2.type === 'weak' || e2.type === 'shortcut') continue;
+        out.push({edge: String(e2.name_or_index), type: e2.type, from: e2.fromNode});
+      }
+    }
+  }
+  return out;
+}`;
+
+/**
+ * Closures whose scope captures `n`, as `(n) => [closure]`. A scope holds a
+ * variable through a `context` edge, or a hidden indexed one for a
+ * block-scoped binding, so the holder is matched by name.
+ */
+const CAPTURERS_FN = `(n) => {
+  const out = [];
+  for (const e of n.referrers) {
+    if (e.type === 'weak' || e.fromNode.name !== 'system / Context') continue;
+    for (const c of e.fromNode.referrers) {
+      if (c.fromNode.type === 'closure') out.push(c.fromNode);
+    }
+  }
+  return out;
+}`;
+
+/**
+ * The standard explanations for one class's growth, as predicates scoped to
+ * its instances, each expected to `grow`: the row that PASSes names the
+ * mechanism that holds the new instances. The first row counts every
+ * instance, for scale.
+ */
+export function classHypotheses(className: string): Array<{
+  label: string;
+  predicate: string;
+  expect?: Expectation;
+}> {
+  const c = JSON.stringify(className);
+  const is = `node.name === ${c} && !/string|^closure$|^code$/.test(node.type)`;
+  const holders = `(${HOLDERS_FN})`;
+  const capturers = `(${CAPTURERS_FN})`;
+  return [
+    {label: `all ${className}`, predicate: is},
+    {
+      label: 'captured by closures in a Set/Map (subscriber set)',
+      predicate: `${is} && ${capturers}(node).some(fn => ${holders}(fn).some(h => /^(Set|Map)$/.test(h.from.name)))`,
+      expect: 'grows',
+    },
+    {
+      label: 'a Map value or plain-Object property (cache, no eviction)',
+      predicate: `${is} && ${holders}(node).some(h => h.from.name === 'Map' || (h.from.name === 'Object' && h.from.type === 'object' && h.type === 'property'))`,
+      expect: 'grows',
+    },
+    {
+      label: 'reached via queue / pending / next (update queue)',
+      predicate: `${is} && ${holders}(node).some(h => /^(queue|pending|next|baseQueue|shared|first|last)$/.test(h.edge))`,
+      expect: 'grows',
+    },
+    {
+      label: 'held under a detached DOM node',
+      predicate: `${is} && (node.is_detached === true || ${holders}(node).some(h => h.from.is_detached === true || /^Detached /.test(h.from.name)))`,
+      expect: 'grows',
+    },
+    {
+      label: 'captured beside a fiber / stateNode (closure over a component)',
+      predicate: `${is} && node.referrers.some(e => e.fromNode.name === 'system / Context' && e.fromNode.references.some(r => (r.type === 'context' || r.type === 'hidden') && (/^(fiber|stateNode|_reactInternals|_reactInternalFiber)$/.test(String(r.name_or_index)) || r.toNode.name === 'FiberNode')))`,
+      expect: 'grows',
+    },
+    {
+      label: 'captured by a timer or listener callback',
+      predicate: `${is} && ${capturers}(node).some(fn => fn.referrers.some(e => /^(_onTimeout|callback|listener|handler|handleEvent|_listener)$/.test(String(e.name_or_index)) || /Timeout|Timer|EventListener/.test(e.fromNode.name)))`,
+      expect: 'grows',
+    },
+  ];
+}
+
 function resultLabel(pass: boolean | null): string {
   return pass == null ? 'undecidable' : pass ? 'PASS' : 'FAIL';
 }
@@ -399,6 +487,12 @@ export function registerHypothesis(server: McpServer): void {
         .describe(
           "With `run_dir`: stop keeping these labels for the round's sweep.",
         ),
+      class_name: z
+        .string()
+        .optional()
+        .describe(
+          'Generate the standard explanations for ONE growing class, each a predicate over its instances expected to grow: captured by closures held in a Set/Map (a subscriber set), held as a Map value or plain-Object property (a cache without eviction), reached via a queue/pending/next edge (an update queue), held under a detached DOM node, captured beside a fiber/stateNode (a closure over a component), and captured by a timer or listener callback. A first row counts every instance for scale, and an Example column gives one matching node id on the last rung as evidence. Instead of `predicate`/`predicates`/`auto`.',
+        ),
     },
     async ({
       run_dir,
@@ -411,6 +505,7 @@ export function registerHypothesis(server: McpServer): void {
       max_file_size_mb,
       watch,
       unwatch: unwatchLabels,
+      class_name,
     }) => {
       try {
         if (unwatchLabels != null && unwatchLabels.length > 0) {
@@ -476,6 +571,18 @@ export function registerHypothesis(server: McpServer): void {
           return errorResult(
             'Pass `run_dir` (recommended — it reads the rung list from run.json) or `paths`.',
           );
+        }
+        if (class_name != null && class_name !== '') {
+          if (
+            auto ||
+            predicate != null ||
+            (predicates != null && predicates.length > 0)
+          ) {
+            return errorResult(
+              '`class_name` generates its own predicate set; pass it without `auto`, `predicate` or `predicates`.',
+            );
+          }
+          predicates = classHypotheses(class_name);
         }
         if (auto) {
           if (
@@ -548,6 +655,7 @@ export function registerHypothesis(server: McpServer): void {
           matched: number[];
           selfBytes: number[];
           shapes: Array<Map<string, number>>;
+          examples: Array<number | null>;
         }> = [];
 
         const {paths: rungPaths} = resolveLadderPaths(paths);
@@ -574,6 +682,7 @@ export function registerHypothesis(server: McpServer): void {
           scaleBudgetToHeap(snapshot.nodes.length);
           const matched = specs.map(() => 0);
           const selfBytes = specs.map(() => 0);
+          const examples: Array<number | null> = specs.map(() => null);
           let scanned = 0;
           let predicateError: string | null = null;
           let failingLabel = '';
@@ -616,6 +725,7 @@ export function registerHypothesis(server: McpServer): void {
                 }
                 if (!hit) continue;
                 matched[t]++;
+                if (examples[t] == null) examples[t] = node.id;
                 selfBytes[t] += node.self_size;
                 if (group_by_shape && shapes[t].size < MAX_SHAPES) {
                   const k = shapeKey(node);
@@ -641,6 +751,7 @@ export function registerHypothesis(server: McpServer): void {
             selfBytes,
             scanned,
             shapes,
+            examples,
           });
         }
 
@@ -682,6 +793,7 @@ export function registerHypothesis(server: McpServer): void {
                 ...rungs.map((_, i) => `#${i + 1}`),
                 ...(rungs.length > 1 ? ['Δ', 'Trend'] : []),
                 ...(anyExpect ? ['Expected', 'Result'] : []),
+                ...(class_name != null ? ['Example (last rung)'] : []),
               ],
               specs.map((spec, t) => {
                 const per = rungs.map(r => r.matched[t]);
@@ -710,6 +822,14 @@ export function registerHypothesis(server: McpServer): void {
                             }`,
                       ]
                     : []),
+                  ...(class_name != null
+                    ? [
+                        (() => {
+                          const id = rungs[rungs.length - 1]?.examples[t];
+                          return id != null ? `@${id}` : '—';
+                        })(),
+                      ]
+                    : []),
                 ];
               }),
               new Set(rungs.map((_, i) => i + 1).concat([rungs.length + 1])),
@@ -717,6 +837,12 @@ export function registerHypothesis(server: McpServer): void {
             '',
             `_All ${specs.length} predicates were applied in the SAME walk of each rung, so the counts are of one heap state and are directly comparable. Rungs: ${rungs.map(r => r.label).join(' → ')}._`,
           );
+          if (class_name != null) {
+            lines.push(
+              '',
+              `_Each row is one way \`${class_name}\` instances can be held, expected to grow: a PASS names a mechanism holding the new instances, and its example id is the node to \`memlab_retainer_trace\`. The holder checks look one level up (two through V8 storage), so a FAIL rules out only that direct holder._`,
+            );
+          }
           if (anyExpect) {
             const decided = verdicts.filter(v => v != null);
             const passed = decided.filter(v => v?.pass).length;
