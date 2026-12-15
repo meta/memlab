@@ -327,6 +327,9 @@ export function classHypotheses(className: string): Array<{
   predicate: string;
   expect?: Expectation;
 }> {
+  // Labels end with the class (a table clips the end, not the mechanism):
+  // watched hypotheses are keyed by label, and two classes watched in one
+  // run must not share one.
   const c = JSON.stringify(className);
   const is = `node.name === ${c} && !/string|^closure$|^code$/.test(node.type)`;
   const holders = `(${HOLDERS_FN})`;
@@ -334,32 +337,32 @@ export function classHypotheses(className: string): Array<{
   return [
     {label: `all ${className}`, predicate: is},
     {
-      label: 'captured by closures in a Set/Map (subscriber set)',
+      label: `captured by closures in a Set/Map (subscriber set) · ${className}`,
       predicate: `${is} && ${capturers}(node).some(fn => ${holders}(fn).some(h => /^(Set|Map)$/.test(h.from.name)))`,
       expect: 'grows',
     },
     {
-      label: 'a Map value or plain-Object property (cache, no eviction)',
+      label: `a Map value or plain-Object property (cache, no eviction) · ${className}`,
       predicate: `${is} && ${holders}(node).some(h => h.from.name === 'Map' || (h.from.name === 'Object' && h.from.type === 'object' && h.type === 'property'))`,
       expect: 'grows',
     },
     {
-      label: 'reached via queue / pending / next (update queue)',
+      label: `reached via queue / pending / next (update queue) · ${className}`,
       predicate: `${is} && ${holders}(node).some(h => /^(queue|pending|next|baseQueue|shared|first|last)$/.test(h.edge))`,
       expect: 'grows',
     },
     {
-      label: 'held under a detached DOM node',
+      label: `held under a detached DOM node · ${className}`,
       predicate: `${is} && (node.is_detached === true || ${holders}(node).some(h => h.from.is_detached === true || /^Detached /.test(h.from.name)))`,
       expect: 'grows',
     },
     {
-      label: 'captured beside a fiber / stateNode (closure over a component)',
+      label: `captured beside a fiber / stateNode (closure over a component) · ${className}`,
       predicate: `${is} && node.referrers.some(e => e.fromNode.name === 'system / Context' && e.fromNode.references.some(r => (r.type === 'context' || r.type === 'hidden') && (/^(fiber|stateNode|_reactInternals|_reactInternalFiber)$/.test(String(r.name_or_index)) || r.toNode.name === 'FiberNode')))`,
       expect: 'grows',
     },
     {
-      label: 'captured by a timer or listener callback',
+      label: `captured by a timer or listener callback · ${className}`,
       predicate: `${is} && ${capturers}(node).some(fn => fn.referrers.some(e => /^(_onTimeout|callback|listener|handler|handleEvent|_listener)$/.test(String(e.name_or_index)) || /Timeout|Timer|EventListener/.test(e.fromNode.name)))`,
       expect: 'grows',
     },

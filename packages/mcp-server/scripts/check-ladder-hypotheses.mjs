@@ -340,6 +340,16 @@ test('memlab_hypothesis class_name: generated predicates all compile', () => {
   }
 });
 
+test('memlab_hypothesis class_name: two classes never share a label', () => {
+  const a = classHypotheses('AFixture').map(s => s.label);
+  const b = classHypotheses('BFixture').map(s => s.label);
+  assert.equal(new Set(a).size, a.length);
+  assert.deepEqual(
+    a.filter(l => b.includes(l)),
+    [],
+  );
+});
+
 test('memlab_hypothesis class_name: the subscriber-set row PASSes with an example id', async () => {
   const files = classHypFiles;
   let shape;
