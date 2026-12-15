@@ -61,6 +61,7 @@ import {
 } from '../artifact-classes.js';
 import {classifyNumericCapture, SMI_NUMBER_CLASS_KEY} from '../capture-mode.js';
 import {missingSnapshotMessage} from '../rung-select.js';
+import {fitSlope} from '../slope-stats.js';
 import {
   growthShape,
   isSettleLabel,
@@ -193,6 +194,24 @@ export interface SequenceRow {
   artifact: ArtifactKind | null;
 }
 
+/** A class whose instance count rises on a straight line, whatever its size. */
+export interface CountGrower {
+  key: string;
+  type: string;
+  name: string;
+  counts: number[];
+  /** Least-squares instances per unit of the axis (cycles, else rungs). */
+  slope: number;
+  r2: number;
+  netSize: number;
+  artifact: ArtifactKind | null;
+}
+
+/** `countGrowers` thresholds: rungs, r² and slope (instances per cycle). */
+export const COUNT_GROWER_MIN_RUNGS = 3;
+export const COUNT_GROWER_MIN_R2 = 0.95;
+export const COUNT_GROWER_MIN_SLOPE = 1;
+
 export interface SequenceTrends {
   steps: SequenceStep[];
   // Growing classes, filtered and sorted. Known artifacts are INCLUDED and
@@ -210,6 +229,12 @@ export interface SequenceTrends {
   cachedRungs: string[];
   // Union of non-noise class keys across all steps (for new-since-baseline).
   keys: Set<string>;
+  /**
+   * Classes whose count grows linearly (r² ≥ 0.95, ≥ 1 per cycle, 3+ rungs)
+   * with no count or size floor, steepest first. A small-object leak never
+   * reaches a size-ranked cut; this is where it shows.
+   */
+  countGrowers: CountGrower[];
 }
 
 /**
@@ -249,6 +274,8 @@ export async function computeSequenceTrends(
      * are built in the same parallel pass as the rungs'.
      */
     alsoPrewarm?: string[];
+    /** Cycles at each rung, the axis `countGrowers` fits on (default: rung index). */
+    xs?: readonly number[] | null;
   },
 ): Promise<SequenceTrends> {
   const toolName = opts.toolName ?? 'memlab_sequence_analysis';
@@ -416,11 +443,36 @@ export async function computeSequenceTrends(
   }
 
   const rows: SequenceRow[] = [];
+  const countGrowers: CountGrower[] = [];
+  const axis =
+    opts.xs != null && opts.xs.length === n
+      ? [...opts.xs]
+      : steps.map((_, i) => i);
   for (const k of keys) {
     const counts = steps.map(s => s.hist.get(k)?.count ?? 0);
     const sizes = steps.map(s => s.hist.get(k)?.selfSize ?? 0);
     const netCount = counts[n - 1] - counts[0];
     const netSize = sizes[n - 1] - sizes[0];
+    if (n >= COUNT_GROWER_MIN_RUNGS && netCount > 0) {
+      const fit = fitSlope(axis, counts);
+      if (
+        fit.slope >= COUNT_GROWER_MIN_SLOPE &&
+        fit.r2 >= COUNT_GROWER_MIN_R2
+      ) {
+        const sep = k.indexOf('::');
+        const name = k.slice(sep + 2);
+        countGrowers.push({
+          key: k,
+          type: k.slice(0, sep),
+          name,
+          counts,
+          slope: fit.slope,
+          r2: fit.r2,
+          netSize,
+          artifact: classifyArtifactAt(name, counts[n - 1]),
+        });
+      }
+    }
     if (netCount < opts.minGrowthCount) continue;
     const trend = classifyTrend(counts);
     if (opts.monotonicOnly && trend !== 'monotonic-up') continue;
@@ -448,7 +500,9 @@ export async function computeSequenceTrends(
     return b.netSize - a.netSize;
   });
 
-  return {steps, rows, keys, reusedHandles, cachedRungs};
+  countGrowers.sort((a, b) => b.slope - a.slope);
+
+  return {steps, rows, keys, reusedHandles, cachedRungs, countGrowers};
 }
 
 /**

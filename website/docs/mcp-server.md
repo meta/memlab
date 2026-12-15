@@ -28,7 +28,9 @@ The assistant picks the tools, runs them, and explains what it finds.
   has gone idle. Every ladder table names the shape of each row's growth
   (`linear`, `step→flat`, `drains-at-settle`, …) beside the change in the
   last interval, and only steady growth that survives idle is a leak
-  candidate.
+  candidate. Small objects are not lost behind large ones: besides the
+  classes that grew most in bytes, the report lists every class whose count
+  rises on a straight line, however small each instance is.
 - **Why is this object still in memory?** The chain of references that keeps
   it alive, and which reference to break; in compact form, one line of the
   app's own objects and one sentence naming the reference to cut. For a whole

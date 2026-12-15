@@ -79,7 +79,9 @@ import {linearFit} from './ladder-probe.js';
 import {
   buildHistogram,
   computeSequenceTrends,
+  COUNT_GROWER_MIN_R2,
   normalizeClassName,
+  type CountGrower,
   type SequenceRow,
 } from './sequence-analysis.js';
 import {resolveRungs, withSnapshotAt} from '../snapshot-borrow.js';
@@ -325,6 +327,52 @@ const PROSE_NAME_MAX = 60;
  * A CLIPPED name still reads as pasteable and matches nothing.
  */
 const PASTEABLE_NAME_MAX = 200;
+
+/** Rows of the "Count growth (all sizes)" section. */
+export const COUNT_GROWTH_ROWS = 30;
+
+/**
+ * Classes whose COUNT grows linearly and that the size-ranked table above does
+ * not list. A small-object leak (a few dozen bytes per instance) never ranks by
+ * net bytes and can sit below the count floor, so this section has neither.
+ */
+export function countGrowthLines(
+  growers: readonly CountGrower[],
+  listed: ReadonlySet<string>,
+  perCycle: boolean,
+  includeArtifacts: boolean,
+): string[] {
+  const rows = growers.filter(
+    g => !listed.has(g.key) && (includeArtifacts || g.artifact == null),
+  );
+  if (rows.length === 0) return [];
+  const shown = rows.slice(0, COUNT_GROWTH_ROWS);
+  const unit = perCycle ? 'cycle' : 'rung';
+  return [
+    '',
+    '### Count growth (all sizes)',
+    '',
+    `_Classes not listed above whose instance count rises on a least-squares line (r² ≥ ${COUNT_GROWER_MIN_R2}, ≥ 1 per ${unit}, 3+ rungs), steepest first, with no count or byte floor: a leak of small objects ranks nowhere by bytes._`,
+    '',
+    markdownTable(
+      ['Class', 'Count per rung', `Slope/${unit}`, 'r²', 'Net bytes'],
+      shown.map(g => [
+        `${displayName(g)} (${g.type})`,
+        g.counts.map(c => formatNumber(c)).join(' · '),
+        `+${g.slope.toFixed(2)}`,
+        g.r2.toFixed(3),
+        `${g.netSize >= 0 ? '+' : '−'}${formatBytes(Math.abs(g.netSize))}`,
+      ]),
+      new Set([2, 3, 4]),
+    ),
+    ...(rows.length > shown.length
+      ? [
+          '',
+          `_… ${rows.length - shown.length} more linear count grower(s) not shown._`,
+        ]
+      : []),
+  ];
+}
 
 /** Candidates the structured result names an example node of, strongest first. */
 const TRACE_TARGETS_MAX = 5;
@@ -1162,48 +1210,50 @@ export function registerLeakReport(server: McpServer): void {
                 inputs.segmentCount,
               ).path
             : null;
-        const {steps, rows, cachedRungs} = await computeSequenceTrends(paths, {
-          alsoPrewarm:
-            settleToPrewarm != null && fs.existsSync(settleToPrewarm)
-              ? [settleToPrewarm]
-              : [],
-          minGrowthCount: min_growth_count,
-          monotonicOnly: monotonic_only,
-          maxFileSizeMB: max_file_size_mb,
-          toolName: 'memlab_leak_report',
-          progress,
-          adjust:
-            excludable.length > 0
-              ? async rungs => {
-                  for (const [i, st] of rungs.entries()) {
-                    progress.phase(
-                      i + 1,
-                      rungs.length,
-                      `subtracting registered families: ${st.label}`,
-                    );
-                    const ex = await withSnapshotAt(st.localPath, snap =>
-                      excludedFamilies(
-                        snap,
-                        excludable,
-                        node =>
-                          `${node.type}::${normalizeClassName(node.name)}`,
-                      ),
-                    );
-                    excluded.push(ex);
-                    for (const fam of ex) {
-                      st.totalSize -= fam.bytes;
-                      st.nodeCount -= fam.nodes;
-                      for (const [k, c] of fam.byClass) {
-                        const h = st.hist.get(k);
-                        if (h == null) continue;
-                        h.count = Math.max(0, h.count - c.count);
-                        h.selfSize = Math.max(0, h.selfSize - c.selfSize);
+        const {steps, rows, cachedRungs, countGrowers} =
+          await computeSequenceTrends(paths, {
+            xs: ladderAxis,
+            alsoPrewarm:
+              settleToPrewarm != null && fs.existsSync(settleToPrewarm)
+                ? [settleToPrewarm]
+                : [],
+            minGrowthCount: min_growth_count,
+            monotonicOnly: monotonic_only,
+            maxFileSizeMB: max_file_size_mb,
+            toolName: 'memlab_leak_report',
+            progress,
+            adjust:
+              excludable.length > 0
+                ? async rungs => {
+                    for (const [i, st] of rungs.entries()) {
+                      progress.phase(
+                        i + 1,
+                        rungs.length,
+                        `subtracting registered families: ${st.label}`,
+                      );
+                      const ex = await withSnapshotAt(st.localPath, snap =>
+                        excludedFamilies(
+                          snap,
+                          excludable,
+                          node =>
+                            `${node.type}::${normalizeClassName(node.name)}`,
+                        ),
+                      );
+                      excluded.push(ex);
+                      for (const fam of ex) {
+                        st.totalSize -= fam.bytes;
+                        st.nodeCount -= fam.nodes;
+                        for (const [k, c] of fam.byClass) {
+                          const h = st.hist.get(k);
+                          if (h == null) continue;
+                          h.count = Math.max(0, h.count - c.count);
+                          h.selfSize = Math.max(0, h.selfSize - c.selfSize);
+                        }
                       }
                     }
                   }
-                }
-              : undefined,
-        });
+                : undefined,
+          });
 
         const n = steps.length;
         const artifactRows = rows.filter(r => r.artifact != null);
@@ -1314,6 +1364,14 @@ export function registerLeakReport(server: McpServer): void {
               `> 🧹 ${formatNumber(artifactRows.length)} growing class(es) were known measurement artifacts (pass \`include_artifacts: true\` to see them).`,
             );
           }
+          lines.push(
+            ...countGrowthLines(
+              countGrowers,
+              new Set(),
+              ladderAxis != null,
+              include_artifacts,
+            ),
+          );
           return structuredResult(
             capReportSize(lines.join('\n')),
             {trace_targets: [], probe_findings: probeFound},
@@ -2280,6 +2338,15 @@ export function registerLeakReport(server: McpServer): void {
             );
           }
         }
+
+        lines.push(
+          ...countGrowthLines(
+            countGrowers,
+            new Set(candidates.map(c => c.key)),
+            ladderAxis != null,
+            include_artifacts,
+          ),
+        );
 
         if (cachedRungs.length > 0) {
           lines.push(
