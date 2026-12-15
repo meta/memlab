@@ -15,7 +15,16 @@ import path from 'path';
 import {z} from 'zod';
 import {getSnapshot} from '../heap-state.js';
 import {withSnapshotRef} from '../snapshot-ref.js';
-import {allocationTraces, formatFrame} from '../allocation-traces.js';
+import {
+  sourceMapSpec,
+  symbolicate,
+  type OriginalPosition,
+} from '../source-map.js';
+import {
+  allocationTraces,
+  formatFrame,
+  type Frame,
+} from '../allocation-traces.js';
 import {
   encodePageToken,
   offsetParam,
@@ -118,6 +127,12 @@ export function registerAllocationSites(server: McpServer): void {
         .optional()
         .default(8)
         .describe('Frames shown per stack, innermost first (default 8).'),
+      source_map: z
+        .string()
+        .optional()
+        .describe(
+          "Map minified frames back to original names and lines: a directory of .map files (`<script file>.map`, else `<url path>.map`), one .map file, or a path pattern with `{file}` / `{path}`. Defaults to the session's `memlab_snapshots({source_map})`, else `MEMLAB_SOURCEMAP_DIR`. Local files only.",
+        ),
     },
     async ({
       run_dir,
@@ -129,6 +144,7 @@ export function registerAllocationSites(server: McpServer): void {
       offset: offsetArg,
       page: pageToken,
       depth,
+      source_map,
     }) => {
       const offset = resolveOffset(offsetArg, pageToken);
       const sites = () =>
@@ -140,6 +156,7 @@ export function registerAllocationSites(server: McpServer): void {
           limit,
           offset,
           depth,
+          source_map,
         });
       try {
         if (run_dir == null || run_dir === '') return sites();
@@ -174,6 +191,7 @@ function allocationSites({
   limit,
   offset,
   depth,
+  source_map,
 }: {
   class_name?: string;
   node_type?: string;
@@ -182,13 +200,27 @@ function allocationSites({
   limit: number;
   offset: number;
   depth: number;
+  source_map?: string;
 }) {
   try {
     const snapshot = getSnapshot();
-    const traces = allocationTraces(snapshot);
-    if (traces == null) {
+    const found = allocationTraces(snapshot);
+    if (found == null) {
       return structuredResult(NO_TRACES, {has_allocation_traces: false});
     }
+    const spec = sourceMapSpec(source_map);
+    type Shown = Frame & {original?: OriginalPosition};
+    const traces = {
+      stack: (id: number, n: number): Shown[] => {
+        const frames = found.stack(id, n);
+        if (spec == null) return frames;
+        return frames.map(f => {
+          const original = symbolicate(f.script, f.line, f.column, spec);
+          return original == null ? f : {...f, original};
+        });
+      },
+    };
+    const show = (f: Shown) => formatFrame(f, f.original);
     if (node_id != null) {
       const node = snapshot.getNodeById(node_id);
       if (node == null) return errorResult(`Node @${node_id} not found`);
@@ -199,9 +231,7 @@ function allocationSites({
           : [
               `**@${node_id} ${node.name} (${node.type}) was allocated at:**`,
               '',
-              ...frames.map(
-                (f, i) => `${i === 0 ? '→' : ' '} ${formatFrame(f)}`,
-              ),
+              ...frames.map((f, i) => `${i === 0 ? '→' : ' '} ${show(f)}`),
             ].join('\n'),
         {has_allocation_traces: true, node_id, stack: frames},
       );
@@ -258,7 +288,7 @@ function allocationSites({
         lines.push('  (no frames recorded)');
       }
       frames.forEach((f, j) => {
-        lines.push(`  ${j === 0 ? '→' : ' '} ${formatFrame(f)}`);
+        lines.push(`  ${j === 0 ? '→' : ' '} ${show(f)}`);
       });
     });
     lines.push('', ...pageLines(page, 'stacks'));

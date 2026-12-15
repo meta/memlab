@@ -11,6 +11,7 @@
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {z} from 'zod';
 import {releaseMemory} from '../memory-release.js';
+import {setSessionSourceMap, sourceMapSpec} from '../source-map.js';
 import {
   cachedRungLine,
   listSnapshots,
@@ -33,7 +34,7 @@ import {
 export function registerSnapshots(server: McpServer): void {
   server.tool(
     'memlab_snapshots',
-    'Manage the multi-snapshot session: list resident snapshots, switch the active one, or unload one to free memory. Also toggles session-level output controls (quiet header, suppress suggestions, terse) to trim repeated boilerplate tokens. Load several snapshots with memlab_load_snapshot({keep_previous:true}) then switch between them by handle. Node ids are only valid within the snapshot they came from. `repeat_notes` reprints the standing explanatory notes that tools print once per session.',
+    "Manage the multi-snapshot session: list resident snapshots, switch the active one, or unload one to free memory. Also toggles session-level output controls (quiet header, suppress suggestions, terse) to trim repeated boilerplate tokens. Load several snapshots with memlab_load_snapshot({keep_previous:true}) then switch between them by handle. Node ids are only valid within the snapshot they came from. `repeat_notes` reprints the standing explanatory notes that tools print once per session. `source_map` names where the app's source maps are, so minified frames and closures show original names and lines.",
     {
       action: z
         .enum(['list', 'switch', 'unload'])
@@ -78,6 +79,12 @@ export function registerSnapshots(server: McpServer): void {
         .describe(
           'How every tool renders tables for the rest of the session: aligned markdown (default) or compact CSV in a fenced block, which costs far fewer tokens on long rankings.',
         ),
+      source_map: z
+        .string()
+        .optional()
+        .describe(
+          'Symbolicate minified code for the rest of the session from the app\'s source maps: a directory of .map files (`<script file>.map`, else `<url path>.map`), one .map file, or a path pattern with `{file}` / `{path}`; "" turns it off. Allocation frames, closure positions and names in retainer traces, and `helpers.sourceOf` then show the original name, file and line. Local files only; defaults to `MEMLAB_SOURCEMAP_DIR`.',
+        ),
       repeat_notes: z
         .boolean()
         .optional()
@@ -93,10 +100,20 @@ export function registerSnapshots(server: McpServer): void {
       terse,
       max_name_length,
       table_format,
+      source_map,
       repeat_notes,
     }) => {
       try {
         const configChanges: string[] = [];
+        if (source_map != null) {
+          setSessionSourceMap(source_map);
+          const spec = sourceMapSpec();
+          configChanges.push(
+            spec == null
+              ? 'Source maps: off.'
+              : `Source maps: read from \`${spec}\` for the rest of the session.`,
+          );
+        }
         if (repeat_notes === true) {
           resetEmittedNotes();
           configChanges.push(

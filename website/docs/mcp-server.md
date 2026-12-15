@@ -45,6 +45,9 @@ The assistant picks the tools, runs them, and explains what it finds.
   allocated them, with function, script, line and column. A hunt round that
   captured its final snapshot that way records it in `run.json`, and passing
   the round's directory with a class name reads that snapshot directly.
+  On a minified build, point the server at the app's source maps and the
+  frames, and the closures in retainer paths, show their original names and
+  lines.
 - **Who holds the bytes of this class?** One call tallies a class's
   largest (or newest, or all) instances by owner, ranked by bytes, with the
   property each hangs off and its share. It works for raw buffer memory too.

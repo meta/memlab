@@ -383,6 +383,9 @@ violating them yields opaque errors:
   {kind: "timeout"|"max_nodes"|"memory", limit, elapsed_ms, nodes_visited,
   edges_visited, partial}` with the partial `result`, or as an error when
   nothing was assigned.
+- **Minified names:** with the app's source maps on disk, `memlab_snapshots({source_map:
+  "<dir|file.map|pattern with {file}>"})` makes allocation frames, retainer-trace closures and
+  `helpers.sourceOf(...).original` show original names and lines.
 - **Return rows as `{table: rows, total}`** to get one compact markdown table
   ("showing N of total", bounded by `max_result_bytes`) instead of indented JSON.
 - Run `memlab_eval({mode:"describe_env"})` to print the in-scope globals, the

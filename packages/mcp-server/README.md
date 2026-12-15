@@ -301,6 +301,10 @@ On a minified build, variable names are mangled but record fields are not. A pro
 
 Both `.heapsnapshot` files and `.heaptimeline` files (snapshots recorded with allocation tracking on) load, and either suffix may be left off a handle. `memlab_allocation_sites` reads the allocation stacks such a capture carries. Given a hunt round's `run_dir`, it reads the rung that round's run.json `alloc_rung` names (a final rung the runner captured with allocation tracking on over its last cycles), so `class_name` of a class that grows names the line of code its new instances come from.
 
+### Source maps
+
+On a minified build a function is `t` at `app.js:1:48213`. When the app's source maps are on disk, memlab maps such positions back to the original file, line, column and name: allocation frames (`memlab_allocation_sites`, which also takes `source_map` per call), closure positions and closure names in `memlab_retainer_trace`, and `helpers.sourceOf` in `memlab_eval` (an `original` field). Point it at the maps with `memlab_snapshots({source_map})` for the session, or `MEMLAB_SOURCEMAP_DIR` at startup: a directory searched for `<script file>.map`, then `<url path>.map`; one `.map` file (applied only to the script its `file` names); or a path pattern with `{file}` (the script's file name) and `{path}` (its URL path). Only local files are read, and only revision 3 maps with a flat `mappings` field (not index maps with `sections`). With none configured nothing changes and nothing is read. A map is decoded once, and the last 8 are kept.
+
 ### Chrome DevTools
 
 1. Open DevTools (F12) > Memory tab
@@ -694,7 +698,7 @@ Manages the multi-snapshot session and session-wide output controls.
 
 ```
 Input:  { action?: "list"|"switch"|"unload", handle?, quiet?, suppress_suggestions?,
-          terse?, repeat_notes? }
+          terse?, source_map?, repeat_notes? }
 Output: resident snapshots (active one marked), or switch/unload result
 ```
 
@@ -798,6 +802,7 @@ The server keeps a few small files so that work survives a restart:
 | `MEMLAB_CLI_VERBOSE` | `1` prints full tool output, with suggestions, from `memlab-cli script` |
 | `MEMLAB_REPEAT_NOTES` | `1` prints standing explanatory notes on every call instead of once per session |
 | `MEMLAB_TERSE` | `1` starts the session terse, as `memlab_snapshots({terse: true})` does |
+| `MEMLAB_SOURCEMAP_DIR` | Where the app's source maps are, for symbolication: a directory of `.map` files, one `.map` file, or a path pattern with `{file}` / `{path}` (see [Source maps](#source-maps)); `memlab_snapshots({source_map})` overrides it for the session |
 | `MEMLAB_ROUND_INDEX` | Root of the shared round index (default `~/.memlab-mcp/rounds`): `<app>/<round>/` holds a round's `summary.json` and copies of its small files, so `memlab_round_digest({round})` and `memlab_compare_rounds` can read rounds whose run directory is on another host |
 | `MEMLAB_PREWARM_CONCURRENCY` | Number of workers that build sidecar indexes for a ladder in parallel |
 | `MEMLAB_PROGRESS_HEARTBEAT_MS` | Interval of the "still parsing <file> (<size>): <n>s so far" and "prewarm: k/N rungs parsed" progress lines while a snapshot is read or a ladder's sidecars are built in parallel (default 10000, `0` off). They go to stderr and, when the client sent a progress token, as progress notifications, so a slow parse is visibly alive |

@@ -9,6 +9,7 @@
  */
 
 import type {IHeapSnapshot} from '@memlab/core';
+import {formatOriginal, type OriginalPosition} from './source-map.js';
 
 /**
  * Allocation stacks recorded with allocation tracking on (a heap timeline, or
@@ -144,9 +145,19 @@ export function allocationTraces(
   return traces;
 }
 
-export function formatFrame(f: Frame): string {
+/**
+ * `name (file:line:col)`. With the frame's `original` position (from a
+ * source map), the original name and place, then the built one in brackets.
+ */
+export function formatFrame(
+  f: Frame,
+  original?: OriginalPosition | null,
+): string {
   const where = f.script
     ? `${f.script.replace(/^.*\//, '')}${f.line > 0 ? `:${f.line}${f.column > 0 ? `:${f.column}` : ''}` : ''}`
     : '';
+  if (original != null) {
+    return `${formatOriginal(original, f.name)}${where ? ` [${where}]` : ''}`;
+  }
   return where ? `${f.name} (${where})` : f.name;
 }

@@ -35,6 +35,7 @@ import {sizeInput, withSizeHint} from '../byte-size.js';
 import {spillResult} from '../result-spill.js';
 import {compactMarkdownTable} from '../terse-output.js';
 import {structuredResult} from '../structured.js';
+import {symbolicate} from '../source-map.js';
 import {withSnapshotRef} from '../snapshot-ref.js';
 import {rankMatches} from './match-object.js';
 import {minifiedSignal} from '../minified.js';
@@ -4129,7 +4130,17 @@ export async function runEval({
     // The module whose code a node belongs to (see memlab_source_for_node).
     const sourceOf = (nodeOrId: number | {id: number}) => {
       const node = resolveNode(nodeOrId);
-      return node == null ? null : sourceOfNode(snapshot, node);
+      if (node == null) return null;
+      const src = sourceOfNode(snapshot, node);
+      const original =
+        src.location != null
+          ? symbolicate(
+              src.script,
+              src.location.line + 1,
+              src.location.column + 1,
+            )
+          : null;
+      return original == null ? src : {...src, original};
     };
     const moduleName = (nodeOrId: number | {id: number}) =>
       sourceOf(nodeOrId)?.module ?? null;
@@ -9256,7 +9267,7 @@ function describeEnvLines(): string[] {
     '- `helpers.moduleSource(name, {maxLen = 20000}) -> [{script, offset, kind, length, source}]` — the module\'s served source: the `__d("<name>", …)` span of every script that defines it (`kind: "haste"`), or a script whose URL names it (`kind: "script"`). The same read as `memlab_module_source`, inside an eval. See recipe 17.',
     '- `helpers.scripts({match?}) -> [{id, url, sourceId, length}]` — every script and its source string, longest first (`match` is a URL substring). Read a source with `helpers.stringValue(sourceId, {maxLen})`; searching these is far cheaper than scanning every string node.',
     '- `helpers.stringsBySize({minLen = 1000, limit = 1000}) -> [{id, length}]` — flat string nodes, longest first, from an index built once per snapshot (strings of 32+ characters; a smaller `minLen` walks the heap). Node.js snapshots truncate string contents at 1024 characters, so lengths cap there.',
-    "- `helpers.sourceOf(nodeOrId) -> {module, via, hops, script, location}` — the module whose code a node belongs to, read through its closure's scope chain.",
+    "- `helpers.sourceOf(nodeOrId) -> {module, via, hops, script, location, original?}` — the module whose code a node belongs to, read through its closure's scope chain. `original` is `{source, line, column, name}` (1-based) from the app's source map, when one is configured (`memlab_snapshots({source_map})` or `MEMLAB_SOURCEMAP_DIR`) and covers the script.",
     '- `helpers.moduleName(nodeOrId) -> string | null` — just the `module` of `sourceOf`, for grouping: `h.histogram(ids, n => h.moduleName(n))`.',
     '- `helpers.stableKey(nodeOrId) -> string | null` and `helpers.byStableKey(key) -> id | null` — `<Module>.<edge>…` from the module scope down to the node, the same at every rung of a ladder.',
     '',

@@ -16,6 +16,7 @@
  */
 
 import type {IHeapNode} from '@memlab/core';
+import {formatOriginal, symbolicate} from './source-map.js';
 
 /**
  * The script URL of a closure (or SharedFunctionInfo, a `code` node), without
@@ -58,7 +59,26 @@ export function closurePosition(node: IHeapNode | null): string | null {
   const script = scriptNameOf(node);
   const loc = node.location;
   const pos = loc != null ? `:${loc.line + 1}:${loc.column + 1}` : '';
+  const orig =
+    script != null && loc != null
+      ? symbolicate(script, loc.line + 1, loc.column + 1)
+      : null;
+  if (orig != null) {
+    return `${formatOriginal(orig, node.name)} [${scriptFileLabel(script as string)}${pos}]`;
+  }
   if (script != null) return `${scriptFileLabel(script)}${pos}`;
   if (loc != null) return `script ${loc.script_id}${pos}`;
   return null;
+}
+
+/**
+ * A closure's original name from the session's source maps, when it differs
+ * from the snapshot's; null with no map, or for any other node.
+ */
+export function originalClosureName(node: IHeapNode): string | null {
+  if (node.type !== 'closure') return null;
+  const loc = node.location;
+  if (loc == null) return null;
+  const orig = symbolicate(scriptNameOf(node), loc.line + 1, loc.column + 1);
+  return orig?.name != null && orig.name !== node.name ? orig.name : null;
 }

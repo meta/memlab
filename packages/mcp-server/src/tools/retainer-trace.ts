@@ -9,7 +9,7 @@
  */
 
 import {moduleHeadOf, RAW_PATH_DESCRIPTION} from '../module-labels.js';
-import {closurePosition} from '../source-position.js';
+import {closurePosition, originalClosureName} from '../source-position.js';
 import {sourceOfNode} from './module-attribution.js';
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {IHeapNode, IHeapEdge, IHeapSnapshot} from '@memlab/core';
@@ -271,9 +271,12 @@ export function compactRetainerHops(steps: readonly PathStep[]): CompactHop[] {
 }
 
 function compactNodeName(n: IHeapNode): string {
-  return n.name === ''
-    ? `(anonymous ${n.type})`
-    : truncateNodeName(n.name, n.type, n.self_size, 40);
+  const name =
+    n.name === ''
+      ? `(anonymous ${n.type})`
+      : truncateNodeName(n.name, n.type, n.self_size, 40);
+  const original = originalClosureName(n);
+  return original != null ? `${name} (${original})` : name;
 }
 
 /** `Window @5 .registry → Registry @9 .items[3] → Foo @123`. */
