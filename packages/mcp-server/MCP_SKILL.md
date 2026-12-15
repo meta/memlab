@@ -375,6 +375,8 @@ violating them yields opaque errors:
   edge; null = only weakly reachable). `mode:"recipes"` shows them in use.
 - **`ctx` persists across calls** on the same loaded snapshot (live values,
   dropped on unload): build an index once with `ctx.idx ??= new Map(...)`.
+- **Two snapshots in one eval:** `compare_to: <handle|path>` binds `a` (active)
+  and `b`; `h.match(nodeOfA)` finds its counterpart in `b` (ids differ per capture).
 - **Return rows as `{table: rows, total}`** to get one compact markdown table
   ("showing N of total", bounded by `max_result_bytes`) instead of indented JSON.
 - Run `memlab_eval({mode:"describe_env"})` to print the in-scope globals, the

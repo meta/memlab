@@ -33,6 +33,8 @@ import {cachedDevReach} from './dev-artifacts.js';
 import {sizeInput, withSizeHint} from '../byte-size.js';
 import {spillResult} from '../result-spill.js';
 import {compactMarkdownTable} from '../terse-output.js';
+import {withSnapshotRef} from '../snapshot-ref.js';
+import {rankMatches} from './match-object.js';
 import {minifiedSignal} from '../minified.js';
 import {numbersCaptured, numberValue} from '../numeric-values.js';
 import {promiseReactions, reactionHandlers} from '../promise-chains.js';
@@ -88,6 +90,7 @@ import {
   setSavedResult,
   getEvalScratch,
   getSnapshotByHandle,
+  runWithBorrowedHandle,
   getSnapshotMetadata,
   getSessionConfig,
   noteAlreadyEmitted,
@@ -1082,7 +1085,7 @@ const RETAINED_SIZE_PROPS = new Set(['retainedSize', 'retained_size']);
  * with the id-resolved value instead of throwing: ranking scripts read the
  * field, and refusing it forced every one to be rewritten.
  */
-let retainedSizeOf: ((id: number) => number) | null = null;
+let retainedSizeOf: ((id: number, raw: IHeapNode) => number) | null = null;
 
 interface FiberHookRow {
   index: number;
@@ -1203,7 +1206,7 @@ function wrapNode(node: unknown): unknown {
       if (typeof prop === 'string' && RETAINED_SIZE_PROPS.has(prop)) {
         const id = (target as {id?: unknown}).id;
         if (retainedSizeOf != null && typeof id === 'number') {
-          return retainedSizeOf(id);
+          return retainedSizeOf(id, target as IHeapNode);
         }
         throw new Error(
           `node.${prop} is not readable inside eval — it can come back ~0 for every node on some loads, which silently corrupts any ranking built on it. ` +
@@ -2254,6 +2257,7 @@ export function edgeNamesOf(node: IHeapNode): string[] {
  * against this list at compile time, so the two cannot drift.
  */
 const HELPER_NAMES = [
+  'match',
   'ctx',
   'retained',
   'closureVars',
@@ -2499,7 +2503,7 @@ export function helperHelp(name?: string): string {
         h.signature.length > 56 ? `${h.signature.slice(0, 55)}…` : h.signature;
       // Clipped to fit every helper under the result budget; `help(name)`
       // prints one in full.
-      const what = firstSentence(h.purpose, 36);
+      const what = firstSentence(h.purpose, 34);
       return what !== '' ? `${sig} — ${what}` : sig;
     });
   const aliases = Object.entries(HELPER_ALIASES)
@@ -3062,6 +3066,12 @@ export function registerEval(server: McpServer): void {
         .describe(
           'Run as a background job and return a job id at once; collect the result with memlab_job_status. For a whole-heap eval that would outlast the client tool timeout (~120 s) and be backgrounded with no handle. The code is syntax-checked first. Helper indexes the code uses (`pathTree`, and `pathLabel` / `familyOf` in a full walk) are built first in yielding chunks, so a status poll shows nodes done / total; while the code itself runs, a poll is answered when it finishes. On a heap small enough that a full walk is predicted under 60 s (about 20M nodes), and with no `timeout_ms` over 90 s, the eval runs inline instead and says so: a job would only add a call to collect it.',
         ),
+      compare_to: z
+        .string()
+        .optional()
+        .describe(
+          "A second snapshot to read beside the active one: a resident handle or alias, or a .heapsnapshot path (parsed once and kept in the session rung cache). The code then sees `a` (the active snapshot, also `snapshot`) and `b` (this one), and `h.match(nodeOfA, {minScore = 0.5})` returns the node of `b` that corresponds to it — the best class + shape + retainer-path match (memlab_match_object's scoring) when one candidate stands out, else the node at the same `stableKey` — or null. Ids are not shared between captures, so match rather than `b.getNodeById(id)`. Helpers read `a`; walk `b` through its nodes. Not with `async` or `restrict_to_ids`.",
+        ),
       max_nodes: z
         .number()
         .int()
@@ -3077,6 +3087,7 @@ export function registerEval(server: McpServer): void {
       code_file,
       queries,
       save_metric,
+      compare_to,
       ...rest
     }) => {
       let args: typeof rest & {spill?: string};
@@ -3098,6 +3109,22 @@ export function registerEval(server: McpServer): void {
         max_result_bytes: args.max_result_bytes ?? EVAL_RESULT_BYTES,
         spill: 'eval',
       };
+      if (compare_to != null && compare_to !== '') {
+        if (background === true || args.restrict_to_ids != null) {
+          return errorResult(
+            '`compare_to` runs inline and over whole snapshots: drop `async` and `restrict_to_ids`.',
+          );
+        }
+        try {
+          return saved(
+            await withCompareTo(compare_to, other =>
+              runEval({...args, ownsScanBudget: true, compareTo: other}),
+            ),
+          );
+        } catch (err) {
+          return errorResult(err);
+        }
+      }
       if (background === true) {
         const predicted = predictEvalMs(getSnapshot().nodes.length);
         const longTimeout =
@@ -3511,6 +3538,65 @@ function updateEvalStore(
   }
 }
 
+interface CompareTo {
+  snapshot: IHeapSnapshot;
+  handle: string | null;
+}
+
+/**
+ * Run `fn` with `ref` resident beside the active snapshot, which stays the
+ * active one.
+ */
+async function withCompareTo<T>(
+  ref: string,
+  fn: (other: CompareTo) => Promise<T>,
+): Promise<T> {
+  const active = getCurrentHandle();
+  if (active == null) {
+    throw new Error(
+      'No snapshot is loaded: `compare_to` is read beside the active snapshot, so load that one first.',
+    );
+  }
+  return withSnapshotRef(ref, async () => {
+    const handle = getCurrentHandle();
+    if (handle === active) {
+      throw new Error(
+        `\`compare_to: "${ref}"\` is the active snapshot itself; name the other one.`,
+      );
+    }
+    const other = {snapshot: getSnapshot({allowLight: true}), handle};
+    return runWithBorrowedHandle(active, () => fn(other));
+  });
+}
+
+/** Per snapshot, the node indexes of each `type\0name` class asked for. */
+const sameClassIndex = new WeakMap<IHeapSnapshot, Map<string, number[]>>();
+
+function sameClassIn(
+  snapshot: IHeapSnapshot,
+  name: string,
+  type: string,
+): number[] {
+  let byClass = sameClassIndex.get(snapshot);
+  if (byClass == null) {
+    byClass = new Map();
+    sameClassIndex.set(snapshot, byClass);
+  }
+  const key = `${type}\u0000${name}`;
+  let at = byClass.get(key);
+  if (at == null) {
+    const found: number[] = [];
+    snapshot.nodes.forEach(n => {
+      if (n.id > 3 && n.name === name && n.type === type) {
+        found.push(n.nodeIndex);
+      }
+    });
+    at = found;
+    byClass.set(key, at);
+  }
+  return at;
+}
+
 export async function runEval({
   mode,
   code,
@@ -3528,6 +3614,7 @@ export async function runEval({
   ownsScanBudget,
   onResult,
   rung,
+  compareTo,
 }: {
   mode?: 'eval' | 'describe_env' | 'recipes' | 'list_saved' | 'lint';
   code?: string;
@@ -3570,6 +3657,8 @@ export async function runEval({
    * Unset: read from the active snapshot's file name.
    */
   rung?: EvalRung | null;
+  /** `memlab_eval({compare_to})`: the second snapshot, bound as `b`. */
+  compareTo?: CompareTo | null;
 }): Promise<ReturnType<typeof toolResult>> {
   // Schema defaults are applied by the MCP layer for tool calls; a direct
   // caller (memlab_eval_across) gets them here so both paths behave alike.
@@ -3851,7 +3940,11 @@ export async function runEval({
       const n = resolveNode(nodeOrId);
       return n ? n.retainedSize : 0;
     };
-    retainedSizeOf = id => retainedSize(id);
+    // A node of `b` (compare_to) is read off itself: its id names a node of `a`.
+    retainedSizeOf = (id, raw) =>
+      compareTo != null && raw.snapshot === compareTo.snapshot
+        ? raw.retainedSize
+        : retainedSize(id);
     const retainedSizes = (ids: NodeRef[]): Record<number, number> => {
       requireRetention('retainedSizes');
       const out: Record<number, number> = {};
@@ -3931,7 +4024,43 @@ export async function runEval({
       nodeOrId: NodeRef | null | undefined,
     ): IHeapNode | null => {
       if (nodeOrId == null) return null;
+      if (compareTo != null && typeof nodeOrId === 'object') {
+        const raw = (nodeOrId as {[RAW_NODE]?: unknown})[RAW_NODE] ?? nodeOrId;
+        if ((raw as {snapshot?: unknown}).snapshot === compareTo.snapshot) {
+          throw new Error(
+            `Node @${toNodeId(nodeOrId)} belongs to \`b\`, and helpers read \`a\`: walk \`b\`'s nodes directly (\`.references\`, \`.retainedSize\`), or pass a node of \`a\`.`,
+          );
+        }
+      }
       return nodeByIdOrStray(snapshot, toNodeId(nodeOrId));
+    };
+
+    // The node of `b` that corresponds to a node of `a`.
+    const match = (nodeOrId: NodeRef, opts?: {minScore?: number}) => {
+      if (compareTo == null) {
+        throw new Error(
+          'helpers.match needs a second snapshot: pass `compare_to` (a resident handle or a .heapsnapshot path) to memlab_eval, and `b` is that snapshot.',
+        );
+      }
+      const src = resolveNode(nodeOrId);
+      if (src == null) return null;
+      const other = compareTo.snapshot;
+      const minScore = opts?.minScore ?? 0.5;
+      const pool = sameClassIn(other, src.name, src.type);
+      const top = rankMatches(src, visit => {
+        for (const i of pool) {
+          const n = other.nodes.get(i);
+          if (n != null) visit(n);
+        }
+      }).candidates.filter(c => c.score >= minScore);
+      if (top.length === 1 || (top.length > 1 && top[0].score > top[1].score)) {
+        return wrapNode(top[0].node);
+      }
+      const key = stableKeyOf(snapshot, src);
+      const same = key == null ? null : resolveStableKey(other, key);
+      return same != null && same.name === src.name && same.type === src.type
+        ? wrapNode(same)
+        : null;
     };
 
     // `<Module>.<edge>.<edge>` — the same name at every rung, unlike an id.
@@ -7614,6 +7743,7 @@ export async function runEval({
       global: globalHelper,
       help: helperHelp,
       ctx: evalCtx(),
+      match,
     } satisfies Record<(typeof HELPER_NAMES)[number], unknown>;
 
     /**
@@ -7673,6 +7803,9 @@ export async function runEval({
       helpers,
       h: helpers,
       ctx: helpersImpl.ctx,
+      ...(compareTo != null
+        ? {a: wrappedSnapshot, b: wrapSnapshot(compareTo.snapshot, budget)}
+        : {}),
       console: capturedConsole,
       result: undefined as unknown,
       // Standard JS globals
@@ -8909,6 +9042,8 @@ function describeEnvLines(): string[] {
     "- `helpers.help(name?) -> string` — every helper's signature with a short purpose, or one helper in full with `name` (with near names when it does not exist). Cheaper than this whole page.",
     '- `snapshot` — IHeapSnapshot: `.nodes.forEach(cb)`, `.edges.forEach(cb)`, `.getNodeById(id)`.',
     '- `utils` — @memlab/core utils (e.g. `aggregateDominatorMetrics`, `isFiberNode`, `isDetachedDOMNode`).',
+    '- `a`, `b` — only with the `compare_to` parameter: `a` is the active snapshot (the same as `snapshot`) and `b` the one `compare_to` names, both with `.nodes`, `.getNodeById` and the same walk budget. Node ids are not shared between captures: `h.match(nodeOfA)` finds the counterpart in `b`. Helpers read `a`; read `b` through its nodes.',
+    '- `helpers.match(nodeOrId, {minScore = 0.5}) -> node | null` — with `compare_to`: the node of `b` that corresponds to this node of `a`. The best class + property-shape + retainer-path candidate (the scoring of `memlab_match_object`) when exactly one scores highest at or above `minScore`, else the node of `b` at the same `stableKey`, else null (no counterpart, or several equally good ones).',
     '- `h` — the same object as `helpers`, shorter to type (`h.byClass(name)`), with short aliases: `h.retained` is `retainedSize`, `h.closureVars` is `ctxVars`, `h.str` is `stringValue`. `mode: "recipes"` has worked examples written with it.',
     '- `helpers` — `serializeNodeSummary`, `serializeNodeDetail`, `formatBytes`, `formatNumber`, `markdownTable`, `isNodeWorthInspecting`, `filterLargestObjects`, `queryNodes`, `groupReferrersByEdge(nodeId)`, `groupByShape(ids, {limit})`, `topRetainers(ids, {limit})`, `referrerChains(id, {depth, limit})`, `edgeWalk(id, [edge names])`, `groupArrayElementsByProperty(arrayNodeId, prop)`, `isOrphaned(nodeId, ownerEdges[])`, `countUniqueTargets(arrayNodeId, prop)`, `retainedSize(id) -> number`, `retainedSizes(ids[]) -> Record<id, bytes>` (an OBJECT keyed by id, NOT an array — use `sizes[id]` or `Object.values(sizes)`, not `.reduce`/`.map` directly).',
     '- Standard JS built-ins (Array, Object, Map, Set, JSON, Math, RegExp, …). No require/process/fs/network.',

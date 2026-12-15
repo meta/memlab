@@ -64,7 +64,7 @@ function jaccard(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
   return union === 0 ? 0 : inter / union;
 }
 
-interface Candidate {
+export interface MatchCandidate {
   node: IHeapNode;
   score: number;
   shapeScore: number;
@@ -73,6 +73,48 @@ interface Candidate {
   // findings, and only the score can no longer tell them apart.
   shapeKnown: boolean;
   retainerMatch: boolean;
+}
+
+/**
+ * Score the same-class nodes of another snapshot as matches for `src`, best
+ * first. `eachSameClass` visits every node of the other snapshot with
+ * `src`'s name and type; only the first `MAX_CANDIDATES` are scored.
+ */
+export function rankMatches(
+  src: IHeapNode,
+  eachSameClass: (visit: (node: IHeapNode) => void) => void,
+): {
+  candidates: MatchCandidate[];
+  sameClass: number;
+  truncated: boolean;
+  srcRetainer: string;
+} {
+  const srcShapeProps = shapeOf(src);
+  const srcShape = srcShapeProps == null ? null : new Set(srcShapeProps);
+  const srcRetainer = getFirstNonFrameworkRetainer(src);
+  const candidates: MatchCandidate[] = [];
+  let sameClass = 0;
+  let truncated = false;
+  eachSameClass(node => {
+    sameClass++;
+    if (candidates.length >= MAX_CANDIDATES) {
+      truncated = true;
+      return;
+    }
+    const candProps = shapeOf(node);
+    // Either side being unfingerprintable means the shape term carries no
+    // evidence; score it 0 rather than 1 so a wide object cannot reach a
+    // perfect score on class and retainer alone.
+    const shapeKnown = srcShape != null && candProps != null;
+    const shapeScore = shapeKnown ? jaccard(srcShape, new Set(candProps)) : 0;
+    const retainerMatch =
+      srcRetainer !== '(unknown)' &&
+      getFirstNonFrameworkRetainer(node) === srcRetainer;
+    const score = 0.7 * shapeScore + 0.3 * (retainerMatch ? 1 : 0);
+    candidates.push({node, score, shapeScore, shapeKnown, retainerMatch});
+  });
+  candidates.sort((a, b) => b.score - a.score);
+  return {candidates, sameClass, truncated, srcRetainer};
 }
 
 export function registerMatchObject(server: McpServer): void {
@@ -122,35 +164,15 @@ export function registerMatchObject(server: McpServer): void {
         const src = source.getNodeById(node_id);
         if (!src) return errorResult(`Node @${node_id} not found.`);
 
-        const srcShapeProps = shapeOf(src);
-        const srcShape = srcShapeProps == null ? null : new Set(srcShapeProps);
-        const srcRetainer = getFirstNonFrameworkRetainer(src);
-
-        const candidates: Candidate[] = [];
-        let sameClass = 0;
-        let truncated = false;
-        target.nodes.forEach(node => {
-          if (node.id <= 3) return;
-          if (node.name !== src.name || node.type !== src.type) return;
-          sameClass++;
-          if (candidates.length >= MAX_CANDIDATES) {
-            truncated = true;
-            return;
-          }
-          const candProps = shapeOf(node);
-          // Either side being unfingerprintable means the shape term carries no
-          // evidence; score it 0 rather than 1 so a wide object cannot reach a
-          // perfect score on class and retainer alone.
-          const shapeKnown = srcShape != null && candProps != null;
-          const shapeScore = shapeKnown
-            ? jaccard(srcShape, new Set(candProps))
-            : 0;
-          const retainerMatch =
-            srcRetainer !== '(unknown)' &&
-            getFirstNonFrameworkRetainer(node) === srcRetainer;
-          const score = 0.7 * shapeScore + 0.3 * (retainerMatch ? 1 : 0);
-          candidates.push({node, score, shapeScore, shapeKnown, retainerMatch});
-        });
+        const {candidates, sameClass, truncated, srcRetainer} = rankMatches(
+          src,
+          visit =>
+            target.nodes.forEach(node => {
+              if (node.id <= 3) return;
+              if (node.name !== src.name || node.type !== src.type) return;
+              visit(node);
+            }),
+        );
 
         if (sameClass === 0) {
           return toolResult(
@@ -159,7 +181,6 @@ export function registerMatchObject(server: McpServer): void {
           );
         }
 
-        candidates.sort((a, b) => b.score - a.score);
         const shown = candidates
           .filter(c => c.score >= min_score)
           .slice(0, limit);
