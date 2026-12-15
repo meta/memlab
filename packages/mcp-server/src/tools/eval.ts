@@ -435,7 +435,8 @@ export function shrinkResult(
 const TABLE_KEYS = new Set(['table', 'total', 'columns']);
 const TABLE_CELL_CHARS = 120;
 
-function tableCell(v: unknown): string {
+/** A cell's text, clipped; `clipped.n` counts the cells cut. */
+function tableCell(v: unknown, clipped?: {n: number}): string {
   let text: string;
   if (v == null) return '';
   if (typeof v === 'string') text = v;
@@ -448,9 +449,9 @@ function tableCell(v: unknown): string {
     }
   }
   text = text.replace(/\s*\n\s*/g, ' ');
-  return text.length > TABLE_CELL_CHARS
-    ? `${text.slice(0, TABLE_CELL_CHARS - 1)}…`
-    : text;
+  if (text.length <= TABLE_CELL_CHARS) return text;
+  if (clipped != null) clipped.n++;
+  return `${text.slice(0, TABLE_CELL_CHARS - 1)}…`;
 }
 
 /**
@@ -463,7 +464,14 @@ function tableCell(v: unknown): string {
 export function renderTableResult(
   value: unknown,
   maxBytes: number,
-): {text: string; shown: number; rows: number; total: number} | null {
+): {
+  text: string;
+  shown: number;
+  rows: number;
+  total: number;
+  /** Cells of the shown rows cut at the cell width. */
+  clippedCells: number;
+} | null {
   if (value == null || typeof value !== 'object' || Array.isArray(value)) {
     return null;
   }
@@ -485,8 +493,10 @@ export function renderTableResult(
   ) {
     headers = o.columns as string[];
   } else {
+    // Every row prints at least `|` and a newline, so no more than this many
+    // rows can ever be shown: their keys are every column that can print.
     const seen = new Set<string>();
-    for (const r of rows.slice(0, 1000)) {
+    for (const r of rows.slice(0, Math.floor(maxBytes / 2) + 1)) {
       const keys = Array.isArray(r)
         ? r.map((_, i) => String(i))
         : Object.keys(r as object);
@@ -494,35 +504,56 @@ export function renderTableResult(
     }
     headers = [...seen];
   }
-  const cellsOf = (r: unknown): string[] =>
+  // A row takes at least one byte per column plus its two edges; bounding
+  // the search by it keeps a heap-sized row list from rendering in full.
+  const maxRows = Math.min(
+    rows.length,
+    Math.floor(maxBytes / (headers.length + 2)) + 1,
+  );
+  const clipped = {n: 0};
+  const cellsOf = (r: unknown, count?: {n: number}): string[] =>
     headers.map((h, i) =>
-      tableCell(Array.isArray(r) ? r[i] : (r as Record<string, unknown>)[h]),
+      tableCell(
+        Array.isArray(r) ? r[i] : (r as Record<string, unknown>)[h],
+        count,
+      ),
     );
   const numeric = new Set(
     headers
       .map((h, i) => [h, i] as const)
       .filter(([h, i]) =>
-        rows.some(r => {
+        rows.slice(0, maxRows).some(r => {
           const v = Array.isArray(r) ? r[i] : (r as Record<string, unknown>)[h];
           return typeof v === 'number';
         }),
       )
       .map(([, i]) => i),
   );
-  const render = (n: number): string => {
+  const render = (n: number, count?: {n: number}): string => {
     const head = `**showing ${n.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} row(s)**`;
     if (headers.length === 0) return head;
-    return `${head}\n\n${compactMarkdownTable(headers, rows.slice(0, n).map(cellsOf), numeric)}`;
+    return `${head}\n\n${compactMarkdownTable(
+      headers,
+      rows.slice(0, n).map(r => cellsOf(r, count)),
+      numeric,
+    )}`;
   };
   const fits = (n: number) => Buffer.byteLength(render(n), 'utf8') <= maxBytes;
   let lo = 0;
-  let hi = rows.length;
+  let hi = maxRows;
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
     if (fits(mid)) lo = mid;
     else hi = mid - 1;
   }
-  return {text: render(lo), shown: lo, rows: rows.length, total};
+  const text = render(lo, clipped);
+  return {
+    text,
+    shown: lo,
+    rows: rows.length,
+    total,
+    clippedCells: clipped.n,
+  };
 }
 
 /** Numeric fields a "largest first" list is ranked by, in preference order. */
@@ -8046,6 +8077,7 @@ export async function runEval({
     const table =
       spill != null ? renderTableResult(safeResult, budgetBytes) : null;
     const tableClipped = table != null && table.shown < table.rows;
+    const cellsClipped = table != null && table.clippedCells > 0;
     const shrunk =
       table != null
         ? {
@@ -8057,7 +8089,7 @@ export async function runEval({
           }
         : shrinkResult(safeResult, budgetBytes, {summarize: spill != null});
     const spilled =
-      spill != null && (shrunk.truncated || tableClipped)
+      spill != null && (shrunk.truncated || tableClipped || cellsClipped)
         ? spillResult(spill, safeResult)
         : null;
 
@@ -8132,6 +8164,12 @@ export async function runEval({
         : 'path' in spilled
           ? ` The full result (${formatBytes(spilled.bytes)}) is in \`${spilled.path}\`; read it from there instead of re-running.`
           : ` The full result could not be saved: ${spilled.error}.`;
+    if (table != null && cellsClipped) {
+      footer.push(
+        `ℹ️ ${formatNumber(table.clippedCells)} cell(s) longer than ${TABLE_CELL_CHARS} characters are cut with "…".` +
+          (tableClipped ? '' : spillText),
+      );
+    }
     if (table != null && tableClipped) {
       footer.push(
         `⚠️ truncated: true — ${formatNumber(table.rows - table.shown)} of the ${formatNumber(table.rows)} rows did not fit in ${formatNumber(budgetBytes)} bytes; the table shows the leading ones, so sort before returning.` +

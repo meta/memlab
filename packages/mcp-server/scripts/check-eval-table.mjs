@@ -128,3 +128,26 @@ test('a clipped table says how many rows were left out', async () => {
   );
   assert.match(text, /The full result \([^)]+\) is in `[^`]+`/, text);
 });
+
+test('a cut cell spills the full result and says so', async () => {
+  const text = await evalText({
+    code: "result = {table: [{path: 'x'.repeat(300)}, {path: 'short'}]};",
+  });
+  assert.match(text, /x{119}…/, text);
+  assert.match(text, /1 cell\(s\) longer than 120 characters are cut/, text);
+  assert.match(text, /The full result \([^)]+\) is in `[^`]+`/, text);
+});
+
+test('columns of every row that can print are headers; huge row lists are bounded', () => {
+  const rows = [
+    ...Array.from({length: 1500}, (_, i) => ({i})),
+    {i: 1500, late: 'yes'},
+  ];
+  const t = renderTableResult({table: rows}, 1_000_000);
+  assert.match(t.text, /\|i\|late\|/);
+  const huge = Array.from({length: 2_000_000}, (_, i) => ({i}));
+  const started = Date.now();
+  const h = renderTableResult({table: huge}, 8192);
+  assert.ok(h.shown < 3000 && h.rows === 2_000_000, String(h.shown));
+  assert.ok(Date.now() - started < 5000, 'bounded by the byte budget');
+});
