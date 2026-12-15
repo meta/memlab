@@ -18,6 +18,7 @@ import {
   nearestComponentFiber,
   nearestFiber,
   fiberComponentName,
+  isFiberNode,
   isUpdateRecord,
   UPDATE_RECORD_FIELDS,
   type HookInfo,
@@ -125,8 +126,11 @@ function reactElementAbove(
         if (e.type === 'weak') continue;
         const from = e.fromNode;
         if (from.id <= 3 || seen.has(from.id)) continue;
-        if (domFiber(from) != null) return from;
         seen.add(from.id);
+        // A fiber reached first means a hook or fiber holds the node, not a
+        // rendered element: neither an answer here nor a way up to one.
+        if (isFiberNode(from)) continue;
+        if (domFiber(from) != null) return from;
         if (seen.size >= maxVisit) return null;
         next.push(from);
       }

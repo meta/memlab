@@ -357,14 +357,22 @@ export function hookHolding(
   for (const h of hooksOfFiber(fiber)) {
     if (h.hook.id === node.id || h.queue?.id === node.id) return h;
     if (edgeTo(h.hook, 'memoizedState')?.id === node.id) return h;
+    // Pending updates sit on `queue.pending` until a render moves them to
+    // `hook.baseQueue`, where skipped lower-priority ones stay.
+    const heads = [
+      h.queue != null ? edgeTo(h.queue, 'pending') : null,
+      edgeTo(h.hook, 'baseQueue'),
+    ];
     const seen = new Set<number>();
-    for (
-      let rec = h.queue != null ? edgeTo(h.queue, 'pending') : null;
-      rec != null && !seen.has(rec.id) && seen.size < maxChain;
-      rec = edgeTo(rec, 'next')
-    ) {
-      if (rec.id === node.id) return h;
-      seen.add(rec.id);
+    for (const head of heads) {
+      for (
+        let rec = head;
+        rec != null && !seen.has(rec.id) && seen.size < maxChain;
+        rec = edgeTo(rec, 'next')
+      ) {
+        if (rec.id === node.id) return h;
+        seen.add(rec.id);
+      }
     }
   }
   return null;

@@ -158,7 +158,22 @@ function reactGraph() {
   edge(h2, q2, 'queue');
   edge(q2, node('listReducer', 'closure'), 'lastRenderedReducer');
   const stray = node('Object');
-  return {comp, host, div, span, h0, h1, value, q2, rec, stray};
+  // A rendered update moved to baseQueue, pending emptied.
+  const based = node('Object');
+  for (const f of ['action', 'lane', 'hasEagerState']) {
+    edge(based, node('Object'), f);
+  }
+  edge(based, based, 'next');
+  edge(h1, based, 'baseQueue');
+  // A detached canvas kept in useState: hook #3's value.
+  const h3 = hook();
+  edge(h2, h3, 'next');
+  const q3 = node('Object');
+  edge(h3, q3, 'queue');
+  edge(q3, node('basicStateReducer', 'closure'), 'lastRenderedReducer');
+  const canvas = node('HTMLCanvasElement', 'native');
+  edge(h3, canvas, 'memoizedState');
+  return {comp, host, div, span, h0, h1, value, q2, rec, stray, based, canvas};
 }
 
 test('node mode: a hook, its value, queue or pending update names component and position', () => {
@@ -204,4 +219,18 @@ test('node mode: a DOM node names its host fiber and the component that rendered
     /has no fiber of its own\. \*\*Its nearest React-rendered ancestor/,
   );
   assert.equal(ownerOfNode(g.stray, 12), null);
+});
+
+test('node mode: a baseQueue update record and a DOM node kept in state name their hook', () => {
+  const g = reactGraph();
+  const based = ownerOfNode(g.based, 12);
+  assert.equal(based.via, 'referrers');
+  assert.equal(based.hook?.index, 1, formatNodeOwner(g.based, based));
+  const canvas = ownerOfNode(g.canvas, 12);
+  assert.equal(canvas.via, 'referrers', formatNodeOwner(g.canvas, canvas));
+  assert.equal(canvas.hook?.index, 3);
+  assert.match(
+    formatNodeOwner(g.canvas, canvas),
+    /`ProfileCardFixture` › hook #3 \(useState #3\)/,
+  );
 });
