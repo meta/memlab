@@ -43,6 +43,12 @@ export interface ProbeRow {
   setter?: string | null;
   /** Bytes the population holds on the last rung, when measured. */
   bytes?: number | null;
+  /**
+   * A display-only example (the hook of the longest queue), never part of
+   * the fingerprint: a component-wide count keyed by one of its hooks would
+   * change id whenever another hook's queue becomes the longest.
+   */
+  example?: string | null;
 }
 
 export interface ProbeFinding {
@@ -56,6 +62,7 @@ export interface ProbeFinding {
   slope: number;
   r2: number;
   retained_bytes: number | null;
+  example: string | null;
 }
 
 /** Below this r² a rising series is not called linear. */
@@ -113,6 +120,7 @@ export function probeFindings(
       slope: Math.round(fit.slope * 1000) / 1000,
       r2: Math.round(fit.r2 * 1000) / 1000,
       retained_bytes: row.bytes ?? null,
+      example: row.example ?? null,
     });
   }
   return out.sort((a, b) => b.slope - a.slope);
@@ -159,7 +167,7 @@ export function probeFindingLines(
       findings.map(f => [
         `\`${f.fingerprint}\``,
         f.kind,
-        keysText(f),
+        f.example != null ? `${keysText(f)} (${f.example})` : keysText(f),
         f.counts.join(' · '),
         `+${f.slope}`,
         f.r2.toFixed(3),

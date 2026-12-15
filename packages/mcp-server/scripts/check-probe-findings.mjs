@@ -83,6 +83,21 @@ test('a linear series over the slope floor is a finding; others are not', () => 
   assert.equal(found[0].component, 'Unnamed', 'steepest first');
 });
 
+test('an example hook is shown but never changes the fingerprint', () => {
+  const row = example => ({
+    probe: 'react_update_queues',
+    component: 'C',
+    counts: [0, 10, 20, 30],
+    example,
+  });
+  const [a] = probeFindings([row('longest queue: state #3, setOpen')]);
+  const [b] = probeFindings([row('longest queue: state #1, setValue')]);
+  assert.equal(a.kind, 'probe');
+  assert.deepEqual(a.keys, {probe: 'react_update_queues:C'});
+  assert.equal(a.fingerprint, b.fingerprint);
+  assert.equal(a.example, 'longest queue: state #3, setOpen');
+});
+
 /** A hook queue whose pending list holds `n` update records. */
 function queueOf(n) {
   let head = null;

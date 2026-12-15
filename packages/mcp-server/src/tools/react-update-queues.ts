@@ -642,13 +642,20 @@ async function ladderReport(args: {
   const findings = probeFindings(
     rows.map(r => {
       const site = sites.get(r.name);
+      // The counts sum every queue the component owns, so the finding is
+      // keyed by the component; its longest queue's hook is only an example.
+      const hook = [
+        site?.statefulOrdinal != null ? `state #${site.statefulOrdinal}` : null,
+        site?.setter ?? null,
+      ]
+        .filter(Boolean)
+        .join(', ');
       return {
         probe: 'react_update_queues',
         component: r.name,
         counts: r.series,
-        hookOrdinal: site?.statefulOrdinal ?? null,
-        setter: site?.setter ?? null,
         bytes: r.bytes,
+        example: hook !== '' ? `longest queue: ${hook}` : null,
       };
     }),
     undefined,
