@@ -32,7 +32,7 @@ const ISOLATION = "import './test-isolation.mjs';";
 test('every test script imports the isolation before anything else', () => {
   const missing = fs
     .readdirSync(here)
-    .filter(f => /^check-.*\.mjs$/.test(f))
+    .filter(f => /^check-.*\.mjs$/.test(f) || f === 'run-checks.mjs')
     .filter(f => {
       const imports = fs
         .readFileSync(path.join(here, f), 'utf8')
@@ -57,7 +57,7 @@ function bareNodeCommands(scripts) {
     .filter(c => /^node(?:\s|$)/.test(c))
     .filter(
       c =>
-        !/^node scripts\/check-[\w-]+\.mjs(?:\s|$)/.test(c) &&
+        !/^node scripts\/(?:check-[\w-]+|run-checks)\.mjs(?:\s|$)/.test(c) &&
         !/^node --import \.\/scripts\/test-isolation\.mjs\s/.test(c) &&
         !/^node scripts\/sync-tool-catalog\.mjs(?:\s|$)/.test(c),
     );

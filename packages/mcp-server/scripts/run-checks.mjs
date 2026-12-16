@@ -1,0 +1,234 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+/**
+ * Runs the unit checks against the built dist/ (`npm run test-units`):
+ *
+ *   node scripts/run-checks.mjs [--only <regex>] [--fast | --slow]
+ *                               [--jobs <n>] [--timeout <seconds>] [--list]
+ *
+ * Every `scripts/check-*.mjs` is a unit check unless `EXCLUDED` names it, so
+ * a new check needs no registration. Every `dist/**\/__tests__/*.test.js` runs
+ * under `node --test`. Checks run in parallel (`--jobs`, default up to 8),
+ * each in its own process with its own test HOME, and the run reports every
+ * failure, not only the first.
+ *
+ * `SLOW` checks start first so they overlap the rest. `--fast` skips them
+ * for a quick local pass; `--slow` runs only them. `--only` keeps the checks
+ * whose file name matches the pattern. `--list` prints the selection.
+ */
+import './test-isolation.mjs';
+import {spawn} from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import {fileURLToPath} from 'url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const pkgDir = path.join(here, '..');
+
+/** check-*.mjs files that are not unit checks, with where they run instead. */
+export const EXCLUDED = {
+  'check-tool-docs.mjs': 'source-only; runs in test-pkg',
+  'check-tool-index.mjs': 'source-only; runs in test-pkg',
+  'check-version-sync.mjs': 'source-only; runs in test-pkg',
+  'check-fixtures.mjs': 'end-to-end fixtures; runs in test-fixtures',
+  'check-huge-heap.mjs': 'opt-in gate: minutes and ~10 GB of RAM',
+};
+
+/** Checks that take minutes rather than seconds, with why. */
+export const SLOW = {
+  'check-ab-cross-run.mjs':
+    'about 4 minutes: two rounds of real heap snapshots',
+  'check-ladder-hypotheses.mjs':
+    'about 1.5 minutes: probes over real heap snapshots',
+  'check-leak-report-bounded.mjs': 'about 4 minutes: real heap snapshots',
+  'check-settle-ladders.mjs':
+    'about 4 minutes: split and settled ladders of real heap snapshots',
+};
+
+export function discoverChecks(scriptsDir = here) {
+  return fs
+    .readdirSync(scriptsDir)
+    .filter(f => /^check-.*\.mjs$/.test(f) && !(f in EXCLUDED))
+    .sort();
+}
+
+function discoverNodeTests(dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+    const p = path.join(dir, entry.name);
+    if (entry.isDirectory()) discoverNodeTests(p, out);
+    else if (
+      path.basename(dir) === '__tests__' &&
+      entry.name.endsWith('.test.js')
+    )
+      out.push(p);
+  }
+  return out.sort();
+}
+
+export function parseArgs(argv) {
+  const opts = {
+    only: null,
+    fast: false,
+    slow: false,
+    list: false,
+    jobs: Math.max(1, Math.min(8, os.availableParallelism?.() ?? 4)),
+    timeout: 600,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const value = () => {
+      if (i + 1 >= argv.length) throw new Error(`${a} needs a value`);
+      return argv[++i];
+    };
+    if (a === '--only') opts.only = new RegExp(value());
+    else if (a === '--fast') opts.fast = true;
+    else if (a === '--slow') opts.slow = true;
+    else if (a === '--list') opts.list = true;
+    else if (a === '--jobs') opts.jobs = Number(value());
+    else if (a === '--timeout') opts.timeout = Number(value());
+    else throw new Error(`unknown argument ${a}`);
+  }
+  if (opts.fast && opts.slow)
+    throw new Error('--fast and --slow exclude each other');
+  if (!Number.isInteger(opts.jobs) || opts.jobs < 1)
+    throw new Error('--jobs must be a positive integer');
+  if (!(opts.timeout > 0)) throw new Error('--timeout must be positive');
+  return opts;
+}
+
+/** The checks to run, slow ones first, as {name, args}. */
+export function selectChecks(opts, checks, nodeTests) {
+  const jobs = [
+    ...checks.map(f => ({name: f, args: [path.join('scripts', f)]})),
+    ...nodeTests.map(f => ({
+      name: path.relative(pkgDir, f),
+      args: ['--import', './scripts/test-isolation.mjs', '--test', f],
+    })),
+  ]
+    .filter(j => !opts.only || opts.only.test(j.name))
+    .filter(j => !opts.fast || !(j.name in SLOW))
+    .filter(j => !opts.slow || j.name in SLOW);
+  return [
+    ...jobs.filter(j => j.name in SLOW),
+    ...jobs.filter(j => !(j.name in SLOW)),
+  ];
+}
+
+function runOne(job, timeoutMs, cwd) {
+  return new Promise(resolve => {
+    const env = {...process.env};
+    // A fresh test HOME per check, so parallel checks never share state.
+    delete env.MEMLAB_TEST_HOME;
+    const started = Date.now();
+    const child = spawn(process.execPath, job.args, {
+      cwd,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    child.stdout.on('data', d => (output += d));
+    child.stderr.on('data', d => (output += d));
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, timeoutMs);
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      resolve({
+        ...job,
+        ok: code === 0 && !timedOut,
+        code,
+        signal,
+        timedOut,
+        seconds: (Date.now() - started) / 1000,
+        output,
+      });
+    });
+  });
+}
+
+/**
+ * Runs `selected` with at most `jobs` at a time and resolves to every result,
+ * failures included; `log` gets one line per finished check.
+ */
+export async function runAll(
+  selected,
+  {jobs, timeout, cwd = pkgDir, log = console.log},
+) {
+  const results = [];
+  const queue = [...selected];
+  await Promise.all(
+    Array.from({length: Math.min(jobs, queue.length)}, async () => {
+      while (queue.length > 0) {
+        const r = await runOne(queue.shift(), timeout * 1000, cwd);
+        results.push(r);
+        const how = r.timedOut
+          ? `TIMEOUT after ${timeout}s`
+          : r.ok
+            ? 'ok'
+            : `FAIL (exit ${r.code ?? r.signal})`;
+        log(
+          `${how.padEnd(12)} ${r.seconds.toFixed(1).padStart(6)}s  ${r.name}`,
+        );
+      }
+    }),
+  );
+  return results;
+}
+
+async function main() {
+  let opts;
+  try {
+    opts = parseArgs(process.argv.slice(2));
+  } catch (e) {
+    console.error(`run-checks: ${e.message}`);
+    process.exit(2);
+  }
+  const selected = selectChecks(
+    opts,
+    discoverChecks(),
+    discoverNodeTests(path.join(pkgDir, 'dist')),
+  );
+  if (opts.list) {
+    for (const j of selected)
+      console.log(j.name in SLOW ? `${j.name} (slow)` : j.name);
+    return;
+  }
+  if (selected.length === 0) {
+    console.error('run-checks: no check matches the selection.');
+    process.exit(2);
+  }
+  console.log(`run-checks: ${selected.length} checks, ${opts.jobs} at a time`);
+  const started = Date.now();
+  const results = await runAll(selected, opts);
+  const failed = results.filter(r => !r.ok);
+  for (const r of failed) {
+    console.log(`\n===== ${r.name} =====\n${r.output.trimEnd()}`);
+  }
+  const wall = ((Date.now() - started) / 1000).toFixed(1);
+  console.log(
+    `\nrun-checks: ${results.length - failed.length} passed, ${failed.length} failed in ${wall}s`,
+  );
+  if (failed.length > 0) {
+    console.log(`failed: ${failed.map(r => r.name).join(' ')}`);
+    process.exitCode = 1;
+  }
+}
+
+if (
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
+  await main();
+}
