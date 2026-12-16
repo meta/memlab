@@ -26,6 +26,7 @@ import {fileURLToPath} from 'url';
 import {
   EXCLUDED,
   SLOW,
+  defaultInstallDir,
   discoverChecks,
   parseArgs,
   preflight,
@@ -158,7 +159,8 @@ setInterval(() => {}, 1000);`,
 });
 
 test('a setup no check can run in stops the run with one message', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memlab-preflight-'));
+  // A quote in the path must survive the printed shell commands.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "memlab-preflight-it's-"));
   const pkg = path.join(root, 'pkg');
   const install = path.join(root, 'install');
   const mkdir = (...p) => fs.mkdirSync(path.join(...p), {recursive: true});
@@ -175,18 +177,24 @@ test('a setup no check can run in stops the run with one message', () => {
     'preflight-only-dep',
   ])
     mkdir(install, 'node_modules', dep);
+  // A partial install: the scope dir is real and lacks the package.
+  mkdir(pkg, 'node_modules', '@modelcontextprotocol', 'other');
   const unlinked = preflight(pkg, install);
   assert.match(
     unlinked,
     /Not resolvable from .*: zod @modelcontextprotocol\/sdk acorn\./,
   );
-  assert.match(
-    unlinked,
-    /for d in zod @modelcontextprotocol acorn; do ln -sfn/,
-  );
+  assert.match(unlinked, /ln -sfn '[^\n]*\/@modelcontextprotocol\/sdk' /);
 
   const link = unlinked.split('\n').find(l => l.trim().startsWith('mkdir -p'));
   execFileSync('bash', ['-c', link]);
+  for (const dep of ['zod', '@modelcontextprotocol/sdk', 'acorn'])
+    assert.ok(fs.existsSync(path.join(pkg, 'node_modules', dep)), dep);
+  assert.ok(
+    fs.existsSync(
+      path.join(pkg, 'node_modules', '@modelcontextprotocol', 'other'),
+    ),
+  );
   const core = path.join(pkg, 'node_modules', '@memlab', 'core');
   mkdir(core);
   fs.writeFileSync(
@@ -203,7 +211,24 @@ test('a setup no check can run in stops the run with one message', () => {
     /NODE_PATH='.*install\/node_modules' node scripts\/run-checks\.mjs/,
   );
 
+  assert.doesNotMatch(preflight(pkg, null), /NODE_PATH=/);
+
   fs.writeFileSync(path.join(core, 'index.js'), 'module.exports = {};');
   assert.equal(preflight(pkg, install), null);
   fs.rmSync(root, {recursive: true, force: true});
+});
+
+test('no install dir hint when the user has no passwd entry', () => {
+  const noPasswd = () => {
+    throw new Error('uv_os_get_passwd returned ENOENT');
+  };
+  assert.equal(defaultInstallDir({}, noPasswd), null);
+  assert.equal(
+    defaultInstallDir({MEMLAB_MCP_INSTALL_DIR: '/opt/m'}, noPasswd),
+    '/opt/m',
+  );
+  assert.equal(
+    defaultInstallDir({}, () => ({homedir: '/home/u'})),
+    path.join('/home/u', '.memlab-mcp'),
+  );
 });

@@ -135,19 +135,38 @@ function resolvableFrom(dir, mod) {
 }
 
 /**
+ * The memlab-mcp install dir, which may have the dependencies to link, or
+ * null when there is no way to tell where it is. HOME is the test HOME by
+ * now, so the default is under the real home dir of the user, which a uid
+ * without a passwd entry does not have.
+ */
+export function defaultInstallDir(
+  env = process.env,
+  userInfo = () => os.userInfo(),
+) {
+  if (env.MEMLAB_MCP_INSTALL_DIR) return env.MEMLAB_MCP_INSTALL_DIR;
+  try {
+    return path.join(userInfo().homedir, '.memlab-mcp');
+  } catch {
+    return null;
+  }
+}
+
+/** `s` quoted for a POSIX shell. */
+function shellQuote(s) {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
  * What keeps every check from running, so the run stops with one message
  * instead of the same failure from each check: no built dist/, an ES module
  * dependency that does not resolve (ESM ignores NODE_PATH), or
  * `@memlab/core` that cannot load one of its own dependencies (it is
  * CommonJS, so NODE_PATH reaches those). Null when none.
  */
-export function preflight(
-  dir = pkgDir,
-  // HOME is the test HOME by now; the install dir is under the real one.
-  installDir = process.env.MEMLAB_MCP_INSTALL_DIR ??
-    path.join(os.userInfo().homedir, '.memlab-mcp'),
-) {
-  const installed = path.join(installDir, 'node_modules');
+export function preflight(dir = pkgDir, installDir = defaultInstallDir()) {
+  const installed =
+    installDir == null ? null : path.join(installDir, 'node_modules');
   if (!fs.existsSync(path.join(dir, 'dist', 'index.js'))) {
     return 'dist/ is not built; run `bash scripts/build-dist.sh` (or `npm run build-pkg`) first.';
   }
@@ -158,11 +177,18 @@ export function preflight(
     const lines = [
       `Not resolvable from ${dir}: ${missing.join(' ')}. Install the dependencies (npm install).`,
     ];
-    if (fs.existsSync(installed)) {
-      const scopes = [...new Set(missing.map(m => m.split('/')[0]))];
+    if (installed != null && fs.existsSync(installed)) {
+      // One link per package, so a scope dir that already exists keeps its
+      // other packages and gets the missing one inside it.
+      const target = m => path.join(dir, 'node_modules', m);
+      const dirs = [...new Set(missing.map(m => path.dirname(target(m))))];
+      const links = missing.map(
+        m =>
+          `ln -sfn ${shellQuote(path.join(installed, m))} ${shellQuote(target(m))}`,
+      );
       lines.push(
         `Or link them from ${installDir}, which has them:`,
-        `  mkdir -p '${dir}/node_modules' && for d in ${scopes.join(' ')}; do ln -sfn "${installed}/$d" "${dir}/node_modules/$d"; done`,
+        `  mkdir -p ${dirs.map(shellQuote).join(' ')} && ${links.join(' && ')}`,
       );
     }
     return lines.join('\n');
@@ -173,10 +199,14 @@ export function preflight(
     if (e?.code !== 'MODULE_NOT_FOUND') throw e;
     const mod = /Cannot find module '([^']+)'/.exec(e.message)?.[1] ?? '?';
     const lines = [`@memlab/core does not load: it cannot find '${mod}'.`];
-    if (mod !== '@memlab/core' && fs.existsSync(path.join(installed, mod))) {
+    if (
+      installed != null &&
+      mod !== '@memlab/core' &&
+      fs.existsSync(path.join(installed, mod))
+    ) {
       lines.push(
         `${installDir} has it; run with it on NODE_PATH:`,
-        `  NODE_PATH='${installed}' node scripts/run-checks.mjs`,
+        `  NODE_PATH=${shellQuote(installed)} node scripts/run-checks.mjs`,
       );
     }
     return lines.join('\n');
