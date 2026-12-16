@@ -218,11 +218,13 @@ export function rememberProbeFindings(
   try {
     const file = probeFile(runDir);
     fs.mkdirSync(path.dirname(file), {recursive: true});
-    fs.writeFileSync(
-      file,
-      JSON.stringify({version: 1, rungs: key, findings}),
-      'utf8',
+    // One entry per rung set: an A/B round's arms each have theirs, and a
+    // single entry kept only the last arm's (often none).
+    const sets = savedSets(file).filter(
+      s => JSON.stringify(s.rungs) !== JSON.stringify(key),
     );
+    sets.push({rungs: key, findings: [...findings]});
+    fs.writeFileSync(file, JSON.stringify({version: 2, sets}), 'utf8');
   } catch {
     // The in-memory copy still answers this session.
   }
@@ -242,14 +244,28 @@ export function probeFindingsFor(
   const hit = remembered.get(text);
   if (hit != null) return hit;
   if (runDir == null || runDir === '') return null;
+  const saved = savedSets(probeFile(runDir)).find(
+    s => JSON.stringify(s.rungs) === text,
+  );
+  return saved != null && Array.isArray(saved.findings) ? saved.findings : null;
+}
+
+interface SavedSet {
+  rungs?: unknown;
+  findings?: ProbeFinding[];
+}
+
+/** The rung sets saved in `file`: `{sets}`, or a version-1 single set. */
+function savedSets(file: string): SavedSet[] {
   try {
-    const saved = JSON.parse(fs.readFileSync(probeFile(runDir), 'utf8')) as {
-      rungs?: unknown;
-      findings?: ProbeFinding[];
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8')) as SavedSet & {
+      sets?: SavedSet[];
     };
-    if (JSON.stringify(saved.rungs) !== text) return null;
-    return Array.isArray(saved.findings) ? saved.findings : null;
+    if (Array.isArray(saved.sets)) return saved.sets;
+    return saved.rungs != null
+      ? [{rungs: saved.rungs, findings: saved.findings}]
+      : [];
   } catch {
-    return null;
+    return [];
   }
 }

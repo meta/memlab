@@ -192,6 +192,22 @@ test('the leak report on the same rungs lists and records the probe findings', a
   }
 });
 
+test('each rung set keeps its own findings in the round file', async () => {
+  const {rememberProbeFindings} = await load('probe-findings.js');
+  const arms = fs.mkdtempSync(path.join(dir, 'arms-'));
+  const off = files.slice(0, 2);
+  const on = files.slice(1);
+  rememberProbeFindings(off, [{fingerprint: 'off-1'}], arms);
+  rememberProbeFindings(on, [], arms);
+  const saved = JSON.parse(
+    fs.readFileSync(path.join(arms, 'analysis', 'probe-findings.json'), 'utf8'),
+  );
+  assert.equal(saved.sets.length, 2);
+  assert.deepEqual(saved.sets.find(s => s.findings.length === 1).findings, [
+    {fingerprint: 'off-1'},
+  ]);
+});
+
 test('a rung rewritten since the probe ran has no probe findings', () => {
   const later = new Date(Date.now() + 5000);
   fs.utimesSync(files[1], later, later);
