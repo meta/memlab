@@ -97,7 +97,9 @@ export function registerAllocationSites(server: McpServer): void {
       class_name: z
         .string()
         .optional()
-        .describe('Case-insensitive regex on the class or node name.'),
+        .describe(
+          'Case-insensitive regex on the class or node name; a name that contains the text as written also matches, so `setTimeout_$0` needs no escaping.',
+        ),
       node_type: z
         .string()
         .optional()
@@ -262,14 +264,23 @@ function allocationSites({
       });
     }
 
+    // The name as written, too: a closure name such as `setTimeout_$0` is a
+    // regex that matches nothing (`$` anchors the end).
     const nameRe = class_name != null ? textPattern(class_name).re : null;
+    const literal = class_name?.toLowerCase();
     const sites = new Map<number, Site>();
     let matched = 0;
     let untraced = 0;
     snapshot.nodes.forEach((node: IHeapNode) => {
       if (node.id <= 3) return;
       if (node_type != null && node.type !== node_type) return;
-      if (nameRe != null && !nameRe.test(node.name)) return;
+      if (
+        nameRe != null &&
+        !nameRe.test(node.name) &&
+        !node.name.toLowerCase().includes(literal ?? '')
+      ) {
+        return;
+      }
       matched++;
       const tid = node.trace_node_id;
       if (!tid) {

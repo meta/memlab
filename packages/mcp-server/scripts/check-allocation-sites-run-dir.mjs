@@ -66,13 +66,16 @@ function writeTrackedSnapshot(file) {
   };
   add('GrowingItem', 3, 3);
   add('OldItem', 2, 0);
+  add('setTimeout_$0', 2, 3);
   const flatNodes = [];
   const flatEdges = [];
   nodes.forEach(([type, name, size, kids, trace], i) => {
     flatNodes.push(type, str(name), i * 2 + 1, size, kids.length, trace, 0);
     kids.forEach((k, j) => flatEdges.push(2, str(`p${j}`), k * 7));
   });
-  const script = str('https://app.example.test/static/app.js');
+  const script = str(
+    'https://app.example.test/static/app.js?v=1&origin=https://cdn.example.test/x',
+  );
   // function_id, name, script_name, script_id, line, column
   const infos = [
     [0, str('(root)'), 0, 0, 0, 0],
@@ -222,6 +225,11 @@ test('class_name on run_dir names the allocating line', async () => {
   );
   assert.match(text, /→ addItem \(app\.js:42:7\)/);
   assert.match(text, /onClick \(app\.js:10:3\)/);
+});
+
+test('a class name with `$` matches as written', async () => {
+  const text = await sites({run_dir: round, class_name: 'setTimeout_$0'});
+  assert.match(text, /2 object\(s\) match; 2 have an allocation stack/);
 });
 
 test('objects older than tracking are counted as untraced', async () => {

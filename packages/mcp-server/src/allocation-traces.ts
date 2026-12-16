@@ -149,12 +149,25 @@ export function allocationTraces(
  * `name (file:line:col)`. With the frame's `original` position (from a
  * source map), the original name and place, then the built one in brackets.
  */
+const MAX_SCRIPT_LABEL = 60;
+
+/**
+ * A script URL as its file name: no query string or fragment (a bundle URL's
+ * query ran to more than 1 KB per frame), then no directories, then capped.
+ */
+export function scriptLabel(script: string): string {
+  const file = script.replace(/[?#].*$/, '').replace(/^.*\//, '') || script;
+  return file.length > MAX_SCRIPT_LABEL
+    ? `${file.slice(0, MAX_SCRIPT_LABEL - 1)}…`
+    : file;
+}
+
 export function formatFrame(
   f: Frame,
   original?: OriginalPosition | null,
 ): string {
   const where = f.script
-    ? `${f.script.replace(/^.*\//, '')}${f.line > 0 ? `:${f.line}${f.column > 0 ? `:${f.column}` : ''}` : ''}`
+    ? `${scriptLabel(f.script)}${f.line > 0 ? `:${f.line}${f.column > 0 ? `:${f.column}` : ''}` : ''}`
     : '';
   if (original != null) {
     return `${formatOriginal(original, f.name)}${where ? ` [${where}]` : ''}`;

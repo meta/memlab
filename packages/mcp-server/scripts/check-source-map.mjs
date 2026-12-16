@@ -228,10 +228,10 @@ test('a fast cache hit protects a hot map from eviction', () => {
 
 test('a frame shows the original name and place, then the built one', () => {
   const frame = {name: 'n', script: SCRIPT, line: 1, column: 11};
-  assert.equal(formatFrame(frame), 'n (app.js?v=3:1:11)');
+  assert.equal(formatFrame(frame), 'n (app.js:1:11)');
   assert.equal(
     formatFrame(frame, symbolicate(SCRIPT, 1, 11, dir)),
-    'createItem (handlers.ts:4:3) [app.js?v=3:1:11]',
+    'createItem (handlers.ts:4:3) [app.js:1:11]',
   );
 });
 
@@ -365,19 +365,15 @@ test('memlab_allocation_sites symbolicates frames with source_map', async () => 
     return res;
   };
   const plain = await run({class_name: '^MappedItem$'});
-  assert.match(plain.content[0].text, /→ n \(app\.js\?v=3:1:11\)/);
+  assert.match(plain.content[0].text, /→ n \(app\.js:1:11\)/);
   const mapped = await run({class_name: '^MappedItem$', source_map: dir});
   const text = mapped.content[0].text;
   assert.match(
     text,
-    /→ createItem \(handlers\.ts:4:3\) \[app\.js\?v=3:1:11\]/,
+    /→ createItem \(handlers\.ts:4:3\) \[app\.js:1:11\]/,
     text,
   );
-  assert.match(
-    text,
-    /handleClick \(handlers\.ts:2:1\) \[app\.js\?v=3:1:1\]/,
-    text,
-  );
+  assert.match(text, /handleClick \(handlers\.ts:2:1\) \[app\.js:1:1\]/, text);
   assert.deepEqual(mapped.structuredContent.sites[0].stack[0].original, {
     source: 'webpack:///src/handlers.ts',
     line: 4,
