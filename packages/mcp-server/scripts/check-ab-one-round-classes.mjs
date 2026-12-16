@@ -1,0 +1,109 @@
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @format
+ * @oncall memory_lab
+ */
+
+/**
+ * `memlab_ab_compare` on ONE A/B round (`run_dir`) compares the OFF arm's top
+ * growing classes per cycle in each arm when `top_classes` is given, and the
+ * analysis battery's A/B step passes it, so a fix that moves one class's
+ * count while the heap totals barely move is visible in the battery table.
+ *
+ *   npm run build-pkg && node scripts/check-ab-one-round-classes.mjs
+ *
+ * Runs against the BUILT dist/.
+ */
+import './test-isolation.mjs';
+import assert from 'assert/strict';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import {after, test} from 'node:test';
+import {fileURLToPath, pathToFileURL} from 'url';
+import v8 from 'v8';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const dist = path.join(here, '..', 'dist');
+const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
+const {abCompare} = await load('tools/ab-compare.js');
+const {perArmPlan} = await load('tools/analysis-battery.js');
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-one-round-'));
+after(() => fs.rmSync(dir, {recursive: true, force: true}));
+
+class OneRoundLeakFixture {}
+
+// OFF arm: rungs 0-3, the fixture grows 5 per cycle. ON arm: rungs 4-7, a
+// fresh page where it stays flat.
+const CYCLES = [0, 10, 20, 30];
+const rungs = [];
+for (const [arm, grows] of [
+  ['off', true],
+  ['on', false],
+]) {
+  const held = [];
+  CYCLES.forEach(cycles => {
+    const want = grows ? 60 + cycles * 5 : 60;
+    while (held.length < want) held.push(new OneRoundLeakFixture());
+    globalThis.__oneRoundFixture = held;
+    const index = rungs.length;
+    const file = path.join(dir, `rung_0${index}_${arm}.heapsnapshot`);
+    v8.writeHeapSnapshot(file);
+    rungs.push({
+      index,
+      path: file,
+      cycles: arm === 'off' ? cycles : 30 + cycles,
+    });
+  });
+}
+delete globalThis.__oneRoundFixture;
+fs.writeFileSync(
+  path.join(dir, 'run.json'),
+  JSON.stringify({
+    rungs,
+    totals: {cycles: 60},
+    ladder_splits_after_rung: [3],
+    ab: {
+      off: {prop: 'fix_gate', value: false, rungs: [0, 1, 2, 3]},
+      on: {prop: 'fix_gate', value: true, rungs: [4, 5, 6, 7]},
+    },
+  }),
+);
+
+const textOf = res => res.content.map(c => c.text).join('\n');
+
+test('one round: top_classes adds the OFF arm growers with each arm rate', async () => {
+  const res = await abCompare({run_dir: dir, totals: true, top_classes: 5});
+  const text = textOf(res);
+  assert.ok(!res.isError, text);
+  assert.match(text, /### Top \d+ growing classes of the OFF arm/);
+  assert.match(text, /\| Class\s*\| OFF Δcount\/cycle\s*\| ON Δcount\/cycle/);
+  const row =
+    text.split('\n').find(l => l.startsWith('| `OneRoundLeakFixture`')) ?? '';
+  assert.match(row, /\+5\.000/, text);
+  assert.match(row, /FIX EFFECTIVE/, text);
+});
+
+test('one round: no class rows unless asked', async () => {
+  const text = textOf(await abCompare({run_dir: dir, totals: true}));
+  assert.doesNotMatch(text, /growing classes of the/);
+});
+
+test("the battery's A/B step asks for the top growing classes", () => {
+  const plan = perArmPlan(
+    [{tool: 'memlab_round_audit', args: {run_dir: dir}}],
+    {
+      off: {segment: 0, first: rungs[0].path, last: rungs[3].path},
+      on: {segment: 1, first: rungs[4].path, last: rungs[7].path},
+    },
+    dir,
+    null,
+  );
+  const step = plan.find(s => s.tool === 'memlab_ab_compare');
+  assert.equal(step?.args.top_classes, 10);
+});

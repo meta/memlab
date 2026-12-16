@@ -349,7 +349,9 @@ async function classDeltaSection(
   on: Arm,
   skips: [number, number],
   top: number,
+  names: {off: string; on: string} = {off: 'Control', on: 'Fix'},
 ): Promise<{lines: string[]; verdicts: string[]}> {
+  const scope = names.off === 'Control' ? 'control run' : `${names.off} arm`;
   const [c, f] = [
     await computeSequenceTrends(off.paths, {
       minGrowthCount: 1,
@@ -372,7 +374,7 @@ async function classDeltaSection(
   if (growers.length === 0) {
     return {
       lines: [
-        'No class grew per cycle in the control run, so no class is compared.',
+        `No class grew per cycle in the ${scope}, so no class is compared.`,
         '',
       ],
       verdicts: [],
@@ -406,15 +408,15 @@ async function classDeltaSection(
   });
   return {
     lines: [
-      `### Top ${growers.length} growing classes of the control run`,
+      `### Top ${growers.length} growing classes of the ${scope}`,
       '',
       markdownTable(
         [
           'Class',
-          'Control Δcount/cycle',
-          'Fix Δcount/cycle',
-          'Control Δ self size',
-          'Fix Δ self size',
+          `${names.off} Δcount/cycle`,
+          `${names.on} Δcount/cycle`,
+          `${names.off} Δ self size`,
+          `${names.on} Δ self size`,
           'Verdict',
         ],
         rows,
@@ -709,7 +711,7 @@ const AB_COMPARE_SCHEMA = {
     .min(0)
     .optional()
     .describe(
-      "With `control_run_dir`/`fix_run_dir`: how many of the control round's top growing classes to compare per cycle and by self-size change (default 10, `0` none).",
+      "How many of the control round's (or, with `run_dir`, the OFF arm's) top growing classes to compare per cycle and by self-size change. Default 10 with `control_run_dir`/`fix_run_dir`; none with `run_dir` unless given (the analysis battery passes 10). `0` is none.",
     ),
   metrics: z
     .record(
@@ -1178,13 +1180,15 @@ export async function abCompare({
       ];
     });
 
+    const classTop = top_classes ?? (setup != null ? 10 : 0);
     const classes =
-      setup != null && (top_classes ?? 10) > 0
+      classTop > 0
         ? await classDeltaSection(
             off,
             on,
             [skipOf('off'), skipOf('on')],
-            top_classes ?? 10,
+            classTop,
+            setup != null ? undefined : {off: 'OFF', on: 'ON'},
           )
         : null;
     const runName = (dir: string) =>

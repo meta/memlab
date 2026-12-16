@@ -824,6 +824,9 @@ export function perArmPlan(
       // the per-arm rate came from reading two `.off`/`.on` reports side by
       // side.
       census: [...AB_CENSUS],
+      // A fix often moves one class's count while the heap totals barely
+      // move; the per-class rows show it.
+      top_classes: 10,
       ...(probeSet != null ? {probes: probeSet} : {}),
     },
   };
@@ -1035,7 +1038,7 @@ const DIGEST_PATTERNS: ReadonlyArray<{tool: RegExp; re: RegExp; max: number}> =
     {tool: /positive_controls/, re: /PASS|FAIL|UNRESOLVED|n\/a/, max: 4},
     {
       tool: /ab_compare/,
-      re: /^## A\/B|^_Probe set|^\| (?!Metric)/,
+      re: /^## A\/B|^_Probe set|^\| (?!Metric|Class )/,
       max: 14,
     },
     {
