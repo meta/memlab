@@ -121,12 +121,9 @@ export function buildToolSidecar(
   if (structured != null) {
     const json = JSON.stringify(structured);
     // Typed rows (whole class names, fingerprints) are kept when the rest
-    // is too large.
+    // is too large: as many from the top as fit, with a count of the rest.
     const rows = (structured as {rows?: unknown}).rows;
-    const keptRows =
-      Array.isArray(rows) && JSON.stringify(rows).length <= STRUCTURED_MAX_BYTES
-        ? {rows}
-        : {};
+    const keptRows = Array.isArray(rows) ? leadingRows(rows) : {};
     out.structured =
       json.length <= STRUCTURED_MAX_BYTES
         ? structured
@@ -145,6 +142,25 @@ export function buildToolSidecar(
   }
   if (JSON.stringify(out).length > SIDECAR_MAX_BYTES) delete out.structured;
   return out;
+}
+
+/**
+ * The leading `rows` whose JSON fits `STRUCTURED_MAX_BYTES`, and how many
+ * did not fit when some did not.
+ */
+function leadingRows(rows: readonly unknown[]): {
+  rows: unknown[];
+  rows_omitted?: number;
+} {
+  let bytes = 2;
+  let n = 0;
+  for (; n < rows.length; n++) {
+    bytes += (JSON.stringify(rows[n]) ?? 'null').length + (n > 0 ? 1 : 0);
+    if (bytes > STRUCTURED_MAX_BYTES) break;
+  }
+  return n < rows.length
+    ? {rows: rows.slice(0, n), rows_omitted: rows.length - n}
+    : {rows: [...rows]};
 }
 
 /** Delete `<outDir>/<stem>.json` if there is one; never throws. */

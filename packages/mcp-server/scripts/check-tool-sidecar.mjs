@@ -128,6 +128,22 @@ test('a sidecar is bounded in rows, cells and bytes', () => {
   assert.deepEqual(s.structured.keys, ['big']);
 });
 
+test('typed rows over the cap keep the leading ones and a count of the rest', () => {
+  const rows = Array.from({length: 500}, (_, i) => ({
+    class: `Class${i}`,
+    fingerprint: `Class${i}:object`,
+  }));
+  const s = buildToolSidecar('t', 't', '| A |\n|---|\n| a |', {
+    structuredContent: {rows, other: 'z'.repeat(1000)},
+  });
+  const kept = s.structured.rows;
+  assert.ok(kept.length > 10, String(kept.length));
+  assert.deepEqual(kept[0], rows[0]);
+  assert.equal(s.structured.rows_omitted, rows.length - kept.length);
+  assert.ok(JSON.stringify(kept).length <= 8 * 1024);
+  assert.ok(JSON.stringify(s).length <= SIDECAR_MAX_BYTES);
+});
+
 test('an error output and a table-less one still get a headline', () => {
   const e = buildToolSidecar('t', 't', 'ERROR: no rungs');
   assert.equal(e.status, 'error');
