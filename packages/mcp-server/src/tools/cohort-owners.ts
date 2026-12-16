@@ -36,6 +36,12 @@ import {
   toolResult,
 } from '../utils.js';
 import {resolveClassName, resolvedNote} from '../class-name-resolve.js';
+import {
+  growthShape,
+  shapeCell,
+  SHAPE_RULE,
+  type GrowthShapeResult,
+} from '../ladder-shape.js';
 import {cachedDevReach} from './dev-artifacts.js';
 import {normalizeClassName} from './sequence-analysis.js';
 
@@ -67,6 +73,55 @@ export function canonicalClassLabel(label: string): string {
     s = typed[2] === '' ? `(unnamed ${typed[1]})` : typed[2];
   }
   return s.replace(/ @(\d+|…)$/, '');
+}
+
+/** Instances per class an owner-shape rung tallies before it samples. */
+const SHAPE_SAMPLE = 20000;
+
+/** A class's traceable instances in a snapshot, by class label. */
+function instancesByClass(
+  snap: IHeapSnapshot,
+  names: Iterable<string>,
+): Map<string, IHeapNode[]> {
+  const byClass = new Map<string, IHeapNode[]>();
+  for (const name of names) byClass.set(name, []);
+  snap.nodes.forEach((node: IHeapNode) => {
+    if (node.id <= 3 || STRING_TYPES.has(node.type)) return;
+    const list = byClass.get(cohortClassLabel(node));
+    if (list != null && node.hasPathEdge) list.push(node);
+  });
+  return byClass;
+}
+
+/**
+ * Per class, the instances under each owner label in one rung: every
+ * instance, or a spread sample scaled up to the class's population.
+ */
+function ownerCountsAt(
+  snap: IHeapSnapshot,
+  names: Iterable<string>,
+): Map<string, Map<string, number>> {
+  const out = new Map<string, Map<string, number>>();
+  for (const [name, nodes] of instancesByClass(snap, names)) {
+    const tally = cohortOwners(snap, spreadSample(nodes, SHAPE_SAMPLE));
+    const scale = tally.sampled > 0 ? nodes.length / tally.sampled : 0;
+    out.set(
+      name,
+      new Map(
+        tally.rows.map(row => [row.label, Math.round(row.count * scale)]),
+      ),
+    );
+  }
+  return out;
+}
+
+/** `step→flat (600 → 600 → 600)`: the shape and the count at each rung. */
+export function ownerShapeCell(
+  r: GrowthShapeResult,
+  counts: readonly number[],
+  hasSettle: boolean,
+): string {
+  return `${shapeCell(r, hasSettle)} (${counts.map(formatNumber).join(' → ')})`;
 }
 
 /** Instance counts by class label, for picking the growers. */
@@ -197,6 +252,13 @@ export function registerCohortOwners(server: McpServer): void {
         .describe(
           'Growers to explain when `classes` is not given (default 6).',
         ),
+      shape: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe(
+          'With `run_dir`: count each owner row\'s instances on every rung and add its growth Shape (`linear`, `step→flat`, `late-step`, … as `memlab_eval_across` compare "growth"). A table built once, lazily, owns the newest instances as surely as a leak does; only a `linear` owner grows every cycle. Costs one parse per rung.',
+        ),
     },
     async ({
       run_dir,
@@ -208,14 +270,27 @@ export function registerCohortOwners(server: McpServer): void {
       order,
       top,
       max_classes,
+      shape,
     }) => {
       try {
         let targetPath: string | null = snapshot ?? null;
         let basePath: string | null = baseline ?? null;
-        if (run_dir != null && run_dir !== '') {
-          const m = loadRunManifest(resolveRoundDir(run_dir));
-          targetPath ??= m.settleRungPath ?? m.paths[m.paths.length - 1];
-          basePath ??= m.paths[0] ?? null;
+        const manifest =
+          run_dir != null && run_dir !== ''
+            ? loadRunManifest(resolveRoundDir(run_dir))
+            : null;
+        if (manifest != null) {
+          targetPath ??=
+            manifest.settleRungPath ??
+            manifest.paths[manifest.paths.length - 1];
+          basePath ??= manifest.paths[0] ?? null;
+        }
+        if (shape && manifest == null) {
+          return errorResult(
+            new Error(
+              '`shape: true` reads every rung of a round: pass `run_dir`.',
+            ),
+          );
         }
         const named: Array<{name: string; delta: number | null}> | null =
           classes != null && classes.length > 0
@@ -252,13 +327,7 @@ export function registerCohortOwners(server: McpServer): void {
             resolvedNamed ??
             topGrowers(baseCounts ?? new Map(), classCounts(snap), max_classes);
           wanted = new Map(growers.map(g => [g.name, g]));
-          const byClass = new Map<string, IHeapNode[]>();
-          for (const name of wanted.keys()) byClass.set(name, []);
-          snap.nodes.forEach((node: IHeapNode) => {
-            if (node.id <= 3 || STRING_TYPES.has(node.type)) return;
-            const list = byClass.get(cohortClassLabel(node));
-            if (list != null && node.hasPathEdge) list.push(node);
-          });
+          const byClass = instancesByClass(snap, wanted.keys());
           const {reached} = cachedDevReach(snap);
           const pick =
             select === 'largest'
@@ -285,10 +354,45 @@ export function registerCohortOwners(server: McpServer): void {
           targetPath != null
             ? await withSnapshotAt(targetPath, run)
             : run(getSnapshot());
+        // Owner counts per rung: the driven rungs, then the settle rung.
+        let shapeCounts: Array<Map<string, Map<string, number>>> | null = null;
+        if (shape && manifest != null) {
+          const rungPaths = [
+            ...manifest.paths,
+            ...(manifest.settleRungPath != null
+              ? [manifest.settleRungPath]
+              : []),
+          ];
+          shapeCounts = [];
+          for (const p of rungPaths) {
+            shapeCounts.push(
+              await withSnapshotAt(p, snap =>
+                ownerCountsAt(snap, wanted.keys()),
+              ),
+            );
+          }
+        }
+        const hasSettle = manifest?.settleRungPath != null;
+        const ownerShapeText = (name: string, label: string): string => {
+          if (shapeCounts == null || manifest == null) return '—';
+          const counts = shapeCounts.map(m => m.get(name)?.get(label) ?? 0);
+          const result = growthShape(counts.slice(0, manifest.paths.length), {
+            cycles: manifest.cyclesPerRung,
+            settle: hasSettle ? counts[counts.length - 1] : null,
+          });
+          return ownerShapeCell(result, counts, hasSettle);
+        };
         const where = targetPath ?? getFilePath() ?? 'the active snapshot';
         const lines: string[] = [
           `## Cohort owners — ${where.split('/').pop()}`,
           '',
+          ...(shapeCounts != null
+            ? [
+                '',
+                `_Shape: each owner row's instances of the class counted on every rung (${hasSettle ? 'driven rungs, then settle' : 'no settle rung'}); above ${formatNumber(SHAPE_SAMPLE)} instances a rung's count is scaled from an even sample. A \`step→flat\` owner was built once (a lazily filled table), not grown per cycle._`,
+                SHAPE_RULE,
+              ]
+            : []),
           `_Per class: ${selectionPhrase(select, n)}, each mapped to its owner and tallied by the owner's shortest-path label${order === 'bytes' ? ', rows ranked by instance bytes' : ''}. "Held via" is the \`Class.edge\` most of the row's instances${order === 'bytes' ? ' by bytes' : ''} hang off (the nearest named hop on their shortest path). "Instance retained" sums the instances' own retained sizes (one inside another counts in both); "Share" is that over the tallied instances. "Owner retained" sums the distinct owners' retained sizes. ⚙ harness = the measurement harness's own wrappers or state; dev-only = a devtools module, or every owner under the label held only by dev roots._`,
         ];
         for (const r of results) {
@@ -323,6 +427,7 @@ export function registerCohortOwners(server: McpServer): void {
             markdownTable(
               [
                 'Owner (path label)',
+                ...(shapeCounts != null ? ['Shape (instances per rung)'] : []),
                 'Held via',
                 'Instances',
                 'Instance retained',
@@ -334,6 +439,9 @@ export function registerCohortOwners(server: McpServer): void {
               ],
               r.result.rows.map(row => [
                 `\`${row.label}\``,
+                ...(shapeCounts != null
+                  ? [ownerShapeText(r.name, row.label)]
+                  : []),
                 `\`${row.heldVia}\`` +
                   (row.moreHolders > 0 ? ` +${row.moreHolders} more` : ''),
                 `${formatNumber(row.count)} (${((row.count / r.result.sampled) * 100).toFixed(0)}%)`,
@@ -346,7 +454,7 @@ export function registerCohortOwners(server: McpServer): void {
                 `${row.example.name.slice(0, 40)} @${row.example.id}`,
                 ownerKindCell(row.kind, row.devOwners, row.owners),
               ]),
-              new Set([2, 3, 4, 5, 6]),
+              new Set(shapeCounts != null ? [3, 4, 5, 6, 7] : [2, 3, 4, 5, 6]),
             ),
           );
         }
