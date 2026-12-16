@@ -9,7 +9,7 @@
  */
 
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
-import type {IHeapNode} from '@memlab/core';
+import type {IHeapEdge, IHeapNode, IHeapSnapshot} from '@memlab/core';
 import {realmTag} from '../realm-tags.js';
 import {z} from 'zod';
 import {nodeRef, structuredResult} from '../structured.js';
@@ -37,11 +37,147 @@ import {
 } from '../utils.js';
 import {noteRecord, recordLabel} from '../session-record.js';
 import {rowsFormatParam} from '../terse-output.js';
+import {pathLabelWithSource} from '../path-source-label.js';
+
+/** Objects read for an owner roll-up, largest first. */
+const ROLL_UP_CANDIDATES = 2000;
+
+/**
+ * An edge or node on the shortest path that belongs to an async-local store
+ * (`AsyncLocalStorage`): a resource's store slot, or an async context frame.
+ * What hangs under one is request-scoped, whatever global the path starts at.
+ */
+const ASYNC_STORE = /kResourceStore|resource_symbol|AsyncContextFrame/;
+
+/** The owner family of `node` and the owner label it is rolled up under. */
+export function ownerFamily(
+  snapshot: IHeapSnapshot,
+  node: IHeapNode,
+): {family: string; owner: string} {
+  let cur: IHeapNode | null = node;
+  for (let i = 0; cur != null && i < 10_000; i++) {
+    const e: IHeapEdge | null = cur.pathEdge ?? null;
+    if (e == null) break;
+    if (
+      ASYNC_STORE.test(String(e.name_or_index)) ||
+      ASYNC_STORE.test(cur.name)
+    ) {
+      return {
+        family: 'request store (async-local)',
+        owner: 'async-local store',
+      };
+    }
+    cur = e.fromNode;
+  }
+  const label = pathLabelWithSource(snapshot, node);
+  const family = label.startsWith('module:')
+    ? 'module'
+    : label.startsWith('global:')
+      ? 'shared global'
+      : label.startsWith('script:')
+        ? 'module closure'
+        : label.startsWith('harness:')
+          ? 'harness'
+          : label === 'dom'
+            ? 'DOM'
+            : 'other root';
+  return {family, owner: label};
+}
+
+/**
+ * Retained size of the largest objects, summed per owner family, each byte
+ * once. An object inside another candidate's dominator subtree counts with
+ * it when both are of one family; of another family, it counts in its own
+ * and its bytes leave the family of the candidate holding it, so a request
+ * store under a shared timer list is a request-store row, not a share of the
+ * timer list's.
+ */
+export function ownerRollUp(
+  snapshot: IHeapSnapshot,
+  candidates: readonly IHeapNode[],
+): Array<{
+  family: string;
+  objects: number;
+  retained: number;
+  owners: Array<{owner: string; retained: number}>;
+  largest: number;
+}> {
+  const byId = new Map(candidates.map(n => [n.id, n]));
+  const ownerOf = new Map<number, {family: string; owner: string}>();
+  const famOf = (n: IHeapNode) => {
+    let f = ownerOf.get(n.id);
+    if (f == null) {
+      f = ownerFamily(snapshot, n);
+      ownerOf.set(n.id, f);
+    }
+    return f;
+  };
+  const families = new Map<
+    string,
+    {
+      objects: number;
+      retained: number;
+      owners: Map<string, number>;
+      largest: IHeapNode;
+    }
+  >();
+  const familyRow = (family: string, node: IHeapNode) => {
+    let f = families.get(family);
+    if (f == null) {
+      f = {objects: 0, retained: 0, owners: new Map(), largest: node};
+      families.set(family, f);
+    }
+    return f;
+  };
+  for (const node of candidates) {
+    let holder: IHeapNode | null = null;
+    let up: IHeapNode | null = node.dominatorNode ?? null;
+    for (let i = 0; up != null && i < 500; i++) {
+      const hit = byId.get(up.id);
+      if (hit != null) {
+        holder = hit;
+        break;
+      }
+      const next: IHeapNode | null = up.dominatorNode ?? null;
+      if (next == null || next.id === up.id) break;
+      up = next;
+    }
+    const own = famOf(node);
+    if (holder != null && famOf(holder).family === own.family) continue;
+    if (holder != null) {
+      const h = famOf(holder);
+      const hf = familyRow(h.family, holder);
+      hf.retained -= node.retainedSize;
+      const prior = hf.owners.get(h.owner);
+      if (prior != null) {
+        hf.owners.set(h.owner, Math.max(0, prior - node.retainedSize));
+      }
+    }
+    const f = familyRow(own.family, node);
+    f.objects++;
+    f.retained += node.retainedSize;
+    f.owners.set(own.owner, (f.owners.get(own.owner) ?? 0) + node.retainedSize);
+    if (node.retainedSize > f.largest.retainedSize) f.largest = node;
+  }
+  return [...families.entries()]
+    .filter(([, f]) => f.objects > 0)
+    .map(([family, f]) => ({
+      family,
+      objects: f.objects,
+      retained: Math.max(0, f.retained),
+      owners: [...f.owners.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([owner, retained]) => ({owner, retained})),
+      largest: f.largest.id,
+    }))
+    .sort((a, b) => b.retained - a.retained);
+}
 
 export function registerLargestObjects(server: McpServer): void {
   server.tool(
     'memlab_largest_objects',
-    'Find the top N objects by retained size in the loaded heap snapshot. Filters out internal/meta objects. Use node_type to filter to a specific type (e.g., "object", "closure") or exclude_types to remove noisy types (e.g., "string"). Shows what holds each node (`Held by`: the edge from its dominator, e.g. `Object.modulesTimeMap`) and a content preview. By default it collapses multiple views of the SAME dominator subtree (e.g. Client → Request → … → Map all at one retained size on a single in-flight request) into one representative row so the list is not dominated by ~20 duplicate rows; pass collapse_subtrees:false to see every node. A row that sits inside an earlier row\'s dominator subtree is marked `inside #k (NN%)` (`contained_in: {rank, id, pct}` in the structured result): its bytes are already part of row k, so do not add the two up; `dedupe_nested: true` drops such rows and lists them in a footer. `format: "json"` returns the rows as typed JSON instead of the table.',
+    'Find the top N objects by retained size in the loaded heap snapshot. Filters out internal/meta objects. Use node_type to filter to a specific type (e.g., "object", "closure") or exclude_types to remove noisy types (e.g., "string"). Shows what holds each node (`Held by`: the edge from its dominator, e.g. `Object.modulesTimeMap`) and a content preview. By default it collapses multiple views of the SAME dominator subtree (e.g. Client → Request → … → Map all at one retained size on a single in-flight request) into one representative row so the list is not dominated by ~20 duplicate rows; pass collapse_subtrees:false to see every node. A row that sits inside an earlier row\'s dominator subtree is marked `inside #k (NN%)` (`contained_in: {rank, id, pct}` in the structured result): its bytes are already part of row k, so do not add the two up; `dedupe_nested: true` drops such rows and lists them in a footer. `format: "json"` returns the rows as typed JSON instead of the table. `roll_up: "owner"` returns retained size per owner family (module, shared global, module closure, request async-local store, DOM) instead of rows.',
     {
       limit: z
         .number()
@@ -77,6 +213,12 @@ export function registerLargestObjects(server: McpServer): void {
         .describe(
           "Drop rows that sit inside an earlier row's dominator subtree (the ones marked `inside #k (NN%)`) and list them in a footer instead, so every row left is a separate share of the heap (default false).",
         ),
+      roll_up: z
+        .enum(['owner'])
+        .optional()
+        .describe(
+          `\`"owner"\`: instead of rows, sum the retained size of the largest ${ROLL_UP_CANDIDATES} objects by owner family, each counted once (an object inside another one's dominator subtree goes with it): \`module\`, \`shared global\`, \`module closure\` (a closure's script position), \`request store (async-local)\` (anything whose shortest path crosses an async-local store, so request-scoped retention spread over many sockets is one row), \`DOM\`, \`harness\`, \`other root\`. Each row lists its top owner labels. A fragmented heap, where no single object is large, shows where its bytes are owned.`,
+        ),
     },
     async ({
       limit,
@@ -86,6 +228,7 @@ export function registerLargestObjects(server: McpServer): void {
       exclude_types,
       collapse_subtrees,
       dedupe_nested,
+      roll_up,
     }) => {
       let offset: number;
       try {
@@ -139,6 +282,37 @@ export function registerLargestObjects(server: McpServer): void {
             },
             n,
           );
+        if (roll_up === 'owner') {
+          const rolled = ownerRollUp(snapshot, fetch(ROLL_UP_CANDIDATES));
+          const total = rolled.reduce((sum, r) => sum + r.retained, 0);
+          return structuredResult(
+            `Retained size by owner family, over the largest ${formatNumber(ROLL_UP_CANDIDATES)} objects${node_type != null ? ` (type=${node_type})` : ''}${exclude_types ? ` (excluding ${exclude_types})` : ''} (each counted once)\n\n` +
+              markdownTable(
+                [
+                  'Family',
+                  'Objects',
+                  'Retained',
+                  'Share',
+                  'Top owners',
+                  'Largest',
+                ],
+                rolled.map(r => [
+                  r.family,
+                  formatNumber(r.objects),
+                  formatBytes(r.retained),
+                  total > 0
+                    ? `${((100 * r.retained) / total).toFixed(1)}%`
+                    : '—',
+                  r.owners
+                    .map(o => `\`${o.owner}\` ${formatBytes(o.retained)}`)
+                    .join(', '),
+                  `@${r.largest}`,
+                ]),
+                new Set([1, 2, 3]),
+              ),
+            {roll_up: rolled},
+          );
+        }
         const candidates = fetch(fetchLimit);
         let all: Array<{node: IHeapNode; mergedCount: number}>;
         let read = candidates.length;

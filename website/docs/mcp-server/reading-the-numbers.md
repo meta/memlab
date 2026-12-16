@@ -27,6 +27,10 @@ row's dominator subtree as `inside #k (NN%)` (NN is its share of row k), and
 its structured row carries `contained_in: {rank, id, pct}`. Count such a row
 once, as part of row k. `dedupe_nested: true` drops the nested rows and lists
 them in a footer, so the rows left are separate parts of the heap.
+`roll_up: "owner"` instead sums the largest objects by owner family (a
+module, a shared global, a module closure, a request's async-local store,
+the DOM), each byte once, so request-scoped data spread over many small
+holders shows up as one row.
 
 ## How Growth Is Classified
 
