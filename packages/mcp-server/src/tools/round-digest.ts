@@ -243,17 +243,36 @@ function analysisDirs(dir: string): string[] {
 }
 
 /**
+ * How long `battery.partial.json` may go unchanged before its battery is taken
+ * for dead. The battery rewrites it after every step, and a whole battery
+ * takes 7-10 minutes; this matches the hour after which a running battery's
+ * claim on its output directory lapses.
+ */
+export const BATTERY_STALE_MS = 60 * 60 * 1000;
+
+/**
  * Where the round's analysis battery stands, from the markers it writes into
  * its output directory: `battery.partial.json` from its start, and
- * `battery.done.json` last.
+ * `battery.done.json` last. A partial marker not rewritten for
+ * `BATTERY_STALE_MS` is `stale`: the battery died (a server restart runs no
+ * cleanup) and nothing will write `battery.done.json`.
  */
-export function batteryStateOf(dir: string): 'not-run' | 'started' | 'done' {
-  let started = false;
+export function batteryStateOf(
+  dir: string,
+  now = Date.now(),
+): 'not-run' | 'started' | 'stale' | 'done' {
+  let newest: number | null = null;
   for (const d of analysisDirs(dir)) {
     if (fs.existsSync(path.join(d, 'battery.done.json'))) return 'done';
-    if (fs.existsSync(path.join(d, 'battery.partial.json'))) started = true;
+    try {
+      const m = fs.statSync(path.join(d, 'battery.partial.json')).mtimeMs;
+      newest = Math.max(newest ?? m, m);
+    } catch {
+      // absent
+    }
   }
-  return started ? 'started' : 'not-run';
+  if (newest == null) return 'not-run';
+  return now - newest > BATTERY_STALE_MS ? 'stale' : 'started';
 }
 
 /** The dev-only share line for a round with no battery leak report. */
@@ -261,6 +280,8 @@ function devShareMissingLine(dir: string): string {
   switch (batteryStateOf(dir)) {
     case 'started':
       return '_Dev-only share of growth: not measured yet — the analysis battery has started and has not written its leak report; call again once `battery.done.json` is written._';
+    case 'stale':
+      return `_Dev-only share of growth: not measured — the analysis battery started but has not updated \`battery.partial.json\` for over ${BATTERY_STALE_MS / 60_000} min, so it most likely died; run it again or call \`memlab_leak_report\`._`;
     case 'done':
       return '_Dev-only share of growth: not measured — the analysis battery finished without a leak report (that step was skipped or failed)._';
     default:
@@ -815,8 +836,9 @@ function steeringItems(dir: string, m: RunManifest): SteeringItem[] {
     candidateRoutes(dir, m, leakCandidates(dir)),
   );
   const runDir = JSON.stringify(dir);
-  // A battery that has started writes its own leak report when it reaches
-  // that step; a parallel call would only repeat the work.
+  // A battery that is running writes its own leak report when it reaches
+  // that step; a parallel call would only repeat the work. A stale one will
+  // not.
   if (
     readToolOutput(dir, 'memlab_leak_report') == null &&
     !split &&

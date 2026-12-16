@@ -98,3 +98,18 @@ test('battery done without a leak report: says so', async () => {
   assert.match(text, /finished without a leak report/);
   assert.match(steer(text), /memlab_leak_report\(/);
 });
+
+test('battery started long ago and never finished: stale, steers to leak_report', async () => {
+  const dir = makeRound('stale', ['battery.partial.json']);
+  const partial = path.join(dir, 'analysis', 'battery.partial.json');
+  const old = new Date(Date.now() - mod.BATTERY_STALE_MS - 60_000);
+  fs.utimesSync(partial, old, old);
+  assert.equal(mod.batteryStateOf(dir), 'stale');
+  const text = await digest({run_dir: dir, compact: false});
+  assert.match(
+    text,
+    /has not updated `battery\.partial\.json` .* most likely died/,
+  );
+  assert.doesNotMatch(text, /call again once/);
+  assert.match(steer(text), /memlab_leak_report\(/);
+});
