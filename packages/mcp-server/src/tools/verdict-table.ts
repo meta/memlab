@@ -40,6 +40,7 @@ import {
   lastDeltaCell,
   shapeCell,
 } from '../ladder-shape.js';
+import {currentProgress} from '../progress.js';
 import {missingRungsNote, resolveLadderInputs} from '../run-manifest.js';
 import {
   armScanBudgetFor,
@@ -1121,6 +1122,14 @@ export function ladderOf(input: VerdictTableInput): {
  * The verdict rows of a ladder. With `select`, only the populations that key
  * names (exactly, else as a case-blind substring), whatever their growth.
  */
+/** `12 row(s): class 8, collection 4`, for the progress line. */
+export function candidateKinds(cands: ReadonlyArray<{kind: string}>): string {
+  const by = new Map<string, number>();
+  for (const c of cands) by.set(c.kind, (by.get(c.kind) ?? 0) + 1);
+  const parts = [...by].map(([k, n]) => `${k} ${formatNumber(n)}`);
+  return `${formatNumber(cands.length)} row(s)${parts.length > 0 ? `: ${parts.join(', ')}` : ''}`;
+}
+
 export async function computeVerdictTable(
   input: VerdictTableInput,
   select: VerdictSelect | null = null,
@@ -1148,18 +1157,24 @@ export async function computeVerdictTable(
     Math.max(censusCacheMax, rungs.length),
     CENSUS_CACHE_LIMIT,
   );
+  // One phase per rung census, then one for the owner and gate pass, so a
+  // long table on large rungs says where it is.
+  const progress = currentProgress();
+  const phases = rungs.length + 1;
+  const censusOf = async (r: (typeof rungs)[number], step: number) => {
+    progress.phase(
+      step,
+      phases,
+      `census of ${path.basename(r.label)} (rung ${step} of ${rungs.length})`,
+    );
+    return rungCensus(r.localPath, r.sizeMB, input.timeout_ms);
+  };
   const censuses: RungCensus[] = [];
   for (const r of drivenRungs) {
-    censuses.push(await rungCensus(r.localPath, r.sizeMB, input.timeout_ms));
+    censuses.push(await censusOf(r, censuses.length + 1));
   }
   const settleCensus =
-    settleRung != null
-      ? await rungCensus(
-          settleRung.localPath,
-          settleRung.sizeMB,
-          input.timeout_ms,
-        )
-      : null;
+    settleRung != null ? await censusOf(settleRung, rungs.length) : null;
   reconcileModuleKeys(
     [...censuses, ...(settleCensus != null ? [settleCensus] : [])].map(
       c => c.collections,
@@ -1221,6 +1236,11 @@ export async function computeVerdictTable(
     }
   }
   const last = drivenRungs[drivenRungs.length - 1];
+  progress.phase(
+    phases,
+    phases,
+    `censuses done, ${candidateKinds(cands)}; reading owners, families and the leak gate on ${path.basename(last.label)}`,
+  );
   armScanBudgetFor(scaledTimeoutMs(last.sizeMB, input.timeout_ms));
   const annotator = await annotatorFor({
     file: input.families,
