@@ -131,7 +131,10 @@ export function elementTypeName(node: IHeapNode, depth = 0): string | null {
  * happens to come first — and falls back to any referrer so a slightly
  * different shape still resolves.
  */
+// In priority order: an update record's queue holds it by `pending`, and that
+// edge leads out of the circular `next` list toward the hook and its fiber.
 const OWNER_EDGE_PREFERENCE = [
+  'pending',
   'memoizedState',
   'queue',
   'baseQueue',
@@ -139,28 +142,41 @@ const OWNER_EDGE_PREFERENCE = [
   'return',
 ];
 
+/** Steps along a circular `next` list that do not count as hops. */
+const RING_STEPS_MAX = 20_000;
+
 export function nearestFiber(
   node: IHeapNode,
   maxHops: number,
 ): IHeapNode | null {
   let current: IHeapNode = node;
   const seen = new Set<number>([node.id]);
-  for (let hop = 0; hop < maxHops; hop++) {
+  let ringSteps = 0;
+  for (let hop = 0; hop < maxHops;) {
     if (isFiberNode(current)) return current;
     let chosen: IHeapNode | null = null;
+    let chosenRank = Infinity;
+    let chosenEdge = '';
     let fallback: IHeapNode | null = null;
     for (const edge of current.referrers) {
       const from = edge.fromNode;
       if (from.id <= 3 || seen.has(from.id)) continue;
-      if (OWNER_EDGE_PREFERENCE.includes(String(edge.name_or_index))) {
+      const name = String(edge.name_or_index);
+      const rank = OWNER_EDGE_PREFERENCE.indexOf(name);
+      if (rank >= 0 && rank < chosenRank) {
         chosen = from;
-        break;
+        chosenRank = rank;
+        chosenEdge = name;
       }
       if (fallback == null) fallback = from;
     }
     const next = chosen ?? fallback;
     if (next == null) return null;
     seen.add(next.id);
+    // A record deep in a pending chain is hundreds of `next` hops from the
+    // queue; walking the ring is not distance from the owner.
+    if (chosenEdge === 'next' && ringSteps < RING_STEPS_MAX) ringSteps++;
+    else hop++;
     current = next;
   }
   return null;

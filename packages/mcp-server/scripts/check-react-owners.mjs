@@ -234,3 +234,43 @@ test('node mode: a baseQueue update record and a DOM node kept in state name the
     /`ProfileCardFixture` › hook #3 \(useState #3\)/,
   );
 });
+
+test('a record deep in a pending ring still reaches its fiber', async () => {
+  const {nearestFiber} = await import(
+    pathToFileURL(path.join(here, '..', 'dist', 'react-shapes.js')).href
+  );
+  let id = 1;
+  const mk = props => {
+    const n = {
+      id: id++ + 10,
+      name: 'Object',
+      type: 'object',
+      references: [],
+      referrers: [],
+    };
+    for (const p of props) {
+      n.references.push({type: 'property', name_or_index: p, fromNode: n});
+    }
+    return n;
+  };
+  const link = (from, name, to) => {
+    const e = {
+      type: 'property',
+      name_or_index: name,
+      fromNode: from,
+      toNode: to,
+    };
+    from.references.push(e);
+    to.referrers.push(e);
+  };
+  const fiber = mk(['elementType', 'memoizedProps', 'return', 'child']);
+  const hook = mk(['baseState']);
+  const queue = mk(['lanes']);
+  link(fiber, 'memoizedState', hook);
+  link(hook, 'queue', queue);
+  const ring = Array.from({length: 300}, () => mk(['action', 'lane']));
+  ring.forEach((r, i) => link(r, 'next', ring[(i + 1) % ring.length]));
+  link(queue, 'pending', ring[0]);
+  assert.equal(nearestFiber(ring[150], 12)?.id, fiber.id);
+  assert.equal(nearestFiber(ring[1], 12)?.id, fiber.id);
+});

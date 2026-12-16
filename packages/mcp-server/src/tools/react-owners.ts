@@ -397,16 +397,18 @@ export function registerReactOwners(server: McpServer): void {
         lines.push(
           '### Structural or accumulating?',
           '',
-          accumulating.length === 0
-            ? 'Every component above holds about ONE record per owning fiber. That is a structural baseline — the population scales with how many components are mounted, not with how long the session ran. A growing total with a flat ratio means more mounts, not a leak.'
-            : `${accumulating.length} component(s) hold two or more records per owning fiber: ${accumulating
-                .map(
-                  b =>
-                    `**${b.component}** (${(b.records / b.fibers.size).toFixed(1)})`,
-                )
-                .join(
-                  ', ',
-                )}. That is accumulation — the owner is collecting records rather than replacing them. Confirm across a ladder before filing: the number that separates a leak from "more hooks mounted" is whether the FIBER count stays flat while the record count grows.`,
+          accumulating.length === 0 && unattributed * 2 > nodes.length
+            ? `**Cannot tell:** ${Math.round((unattributed / nodes.length) * 100)}% of the population reached no fiber, so the components above are not the population; no structural verdict is given. Raise \`max_hops\`, or read the queues with \`memlab_react_update_queues\`.`
+            : accumulating.length === 0
+              ? 'Every component above holds about ONE record per owning fiber. That is a structural baseline — the population scales with how many components are mounted, not with how long the session ran. A growing total with a flat ratio means more mounts, not a leak.'
+              : `${accumulating.length} component(s) hold two or more records per owning fiber: ${accumulating
+                  .map(
+                    b =>
+                      `**${b.component}** (${(b.records / b.fibers.size).toFixed(1)})`,
+                  )
+                  .join(
+                    ', ',
+                  )}. That is accumulation — the owner is collecting records rather than replacing them. Confirm across a ladder before filing: the number that separates a leak from "more hooks mounted" is whether the FIBER count stays flat while the record count grows.`,
           '',
         );
 
