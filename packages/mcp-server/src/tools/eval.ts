@@ -75,6 +75,7 @@ import {
   pendingChain,
 } from '../react-shapes.js';
 import {shapeKeyOf, shapeText} from './shape-clusters.js';
+import {arrayElements} from './framework-buffers.js';
 import {fiberSubtreeText} from './rendered-text-audit.js';
 import {edgeNameIndex, isIndexedEdgeName} from '../edge-name-index.js';
 import {
@@ -2409,6 +2410,7 @@ const HELPER_NAMES = [
   'fiberHooks',
   'fibersOf',
   'hookQueueChain',
+  'parallelArrays',
   'fiberOf',
   'filterLargestObjects',
   'findWithin',
@@ -3053,6 +3055,7 @@ export function registerEval(server: McpServer): void {
             'rootPathAvoidingDev(nodeOrId)->[{id,name,type,edge}]|null (shortest path on the dev-cut graph: no React DEV/Fast Refresh/devtools edge, starting at a GC root or a module top-level scope; null = dev-only, the same verdict as isArtifact), ' +
             'prodReachable(nodeOrId, {path?})->boolean (true = the node survives the dev cut, i.e. it exists in a production build; `{path: true}` -> {reachable, route, devHop, path}), ' +
             "fiberHooks(componentName, {limit?, onlyPending?, aggregate?})->[{fiber, hooks:[{index, statefulOrdinal, kind, memoizedState, pending, lastRenderedState, bailout}]}] (a component's hook list in order; statefulOrdinal counts only useState/useReducer, so it maps to the Nth such call in source; `pending` is null when nothing is queued, else [{value, count}]; `onlyPending` keeps only hooks (and fibers) with something queued; `aggregate` instead returns [{hookIndex, statefulOrdinal, kind, value, count, fibers}] summed over every fiber), " +
+            'parallelArrays({minLength=100, limit=10})->[{length, shape, arrays: [{id, holder, retained}], sharedElements, retained}] (arrays holding the same number of records of one shape, grouped, largest first: sharedElements 0 = independent parses of the same records kept at once, each array its own copy), ' +
             "fibersOf(componentName, {limit=1000})->ids[] (fibers rendering the component, found by fiber shape, not class name: a development build's fibers can be plain `Object`), hookQueueChain(fiberOrId, hookIndex, {maxChain?})->{fiber, hookIndex, statefulOrdinal, kind, queue, length, bytes, terminated}|null (one hook's pending update chain: record count, self bytes of the records, and whether the walk ended on the cycle, the end or the cap; hookIndex is the hook list position, `Hook #` in memlab_react_update_queues), " +
             "fiberOf(nodeOrId)->fiberId|null (a DOM node's `__reactFiber$…` fiber, or the node itself if it is a fiber), componentName(nodeOrId)->string|null, hooks(nodeOrId)->[same rows as fiberHooks]|null (one fiber's hooks), memoCacheSlots(nodeOrId, {limit?})->[{block, slot, id, value}]|null (React Compiler cache: `updateQueue.memoCache.data[block][slot]`, the slots that keep a compiled component's stale closures and elements alive; [] when the fiber has no cache; small integers emit no edge and are not listed), " +
             'stringValue(nodeOrId, {maxLen?, slices?: "parent"|"marker"})->string (text of a flat, `(concatenated string)` or `(sliced string)` node; a slice is returned as its whole parent because the snapshot records no offset, or as `‹slice›` with slices:"marker"; a flat string longer than 1,024 chars comes back cut at 1,024, so compare self_size too), ' +
@@ -4803,6 +4806,73 @@ export async function runEval({
         queue: hook.queue?.id ?? null,
         ...chain,
       };
+    };
+
+    // Arrays holding the same number of records of one shape, grouped: N
+    // parses of one response kept at once read as N such arrays that share
+    // no element, each retaining its own copy. No single dominator is large
+    // there, so the largest-object list does not show it.
+    const parallelArrays = (
+      opts: {minLength?: number; limit?: number} = {},
+    ): Array<{
+      length: number;
+      shape: string;
+      arrays: Array<{id: number; holder: string; retained: number}>;
+      sharedElements: number;
+      retained: number;
+    }> => {
+      const minLength = opts.minLength ?? 100;
+      const groups = new Map<
+        string,
+        {length: number; shape: string; nodes: IHeapNode[]}
+      >();
+      snapshot.nodes.forEach(node => {
+        if (node.type !== 'object' || node.name !== 'Array') return;
+        const elems = arrayElements(node);
+        if (elems.length < minLength) return;
+        const first = shapeKeyOf(elems[0]);
+        if (first == null) return;
+        const key = `${elems.length}\u0000${first.key}`;
+        let g = groups.get(key);
+        if (g == null) {
+          g = {
+            length: elems.length,
+            shape: shapeText(elems[0].name, first.props, 80),
+            nodes: [],
+          };
+          groups.set(key, g);
+        }
+        g.nodes.push(node);
+      });
+      const rows = [];
+      for (const g of groups.values()) {
+        if (g.nodes.length < 2) continue;
+        const seen = new Set<number>();
+        const shared = new Set<number>();
+        for (const n of g.nodes) {
+          for (const el of new Set(arrayElements(n).map(e => e.id))) {
+            if (seen.has(el)) shared.add(el);
+            else seen.add(el);
+          }
+        }
+        const arrays = g.nodes
+          .map(n => ({
+            id: n.id,
+            holder: pathLabelWithSource(snapshot, n),
+            retained: n.retainedSize,
+          }))
+          .sort((a, b) => b.retained - a.retained);
+        rows.push({
+          length: g.length,
+          shape: g.shape,
+          arrays,
+          sharedElements: shared.size,
+          retained: arrays.reduce((sum, a) => sum + a.retained, 0),
+        });
+      }
+      return rows
+        .sort((a, b) => b.retained - a.retained)
+        .slice(0, opts.limit ?? 10);
     };
 
     // The text of a flat, concatenated or sliced string; '' for a non-string.
@@ -7837,6 +7907,7 @@ export async function runEval({
       fiberHooks,
       fibersOf,
       hookQueueChain,
+      parallelArrays,
       fiberOf,
       componentName: componentNameHelper,
       hooks: hooksHelper,
@@ -9201,6 +9272,7 @@ export const HELPER_RETURNS: Readonly<Record<string, string>> = {
   memoCacheSlots: 'rows[]',
   fiberHooks: 'rows[]',
   fibersOf: 'ids[]',
+  parallelArrays: 'rows[] ({length, shape, arrays, sharedElements, retained})',
   hookQueueChain: 'object {length, bytes, terminated, …} | null',
   sample: 'the same items, as an array',
   hooks: 'rows[] | null',
@@ -9365,6 +9437,7 @@ function describeEnvLines(): string[] {
     '- `helpers.countShapes({name: [props]}) -> {name: count}` — plain objects having every listed property, per name, through the property index.',
     '- `helpers.countStrings(regex, {prefix?, maxLen?}) -> number` — string nodes whose value matches, read from the type index (strings only) and memoized per regex; `prefix` limits the scan to strings starting with it, `maxLen` skips longer ones.',
     "- `helpers.moduleState(moduleName, {limit=50}) -> [{kind: 'scope'|'export', name, id, type, class, self_size, retained_size}] | null` — a module's scope variables and export properties with their sizes, largest retained first: the `helpers.module(...).scope.find(...)` + `getProp` walk in one call.",
+    "- `helpers.parallelArrays({minLength=100, limit=10}) -> [{length, shape, arrays: [{id, holder, retained}], sharedElements, retained}]` — arrays with the same element count whose first element has the same shape, grouped (two or more per group), by total retained size: structurally parallel parses of the same records. `sharedElements` counts elements held by more than one array of the group; 0 means each array is an independent copy, the repeated-parse retention no single dominator shows. `holder` is each array's `pathLabel`.",
     "- `helpers.fibersOf(componentName, {limit=1000}) -> ids[]` — the fibers rendering a component, matched by fiber shape (`elementType`, `memoizedProps`, `return`, …) and `elementType` name, never by class name: a development build's fibers can be plain `Object`, where filtering on `FiberNode` returns an empty list.",
     "- `helpers.hookQueueChain(fiberOrId, hookIndex, {maxChain=100000}) -> {fiber, hookIndex, statefulOrdinal, kind, queue, length, bytes, terminated} | null` — one hook's pending update chain (`queue.pending`, circular): its record count, the self bytes of those records, and `terminated` (`cycle` = the whole chain, `cap` = a floor). `hookIndex` is the position in the hook list, the `Hook #` of `memlab_react_update_queues`. Null when the fiber or the hook does not exist.",
     '- `helpers.fiberText(componentName, {limit=20, maxLen=300}) -> [{fiber, text}]` — what each mounted instance of a component renders (text fibers and single string children of its subtree, joined like `textContent`), a fiber and its alternate once. Reads rows below the fold that no screenshot shows.',

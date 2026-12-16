@@ -166,6 +166,11 @@ it.
   `Object`), and `helpers.hookQueueChain(fiber, hookIndex)` returns one hook's
   pending update chain: its length, the self bytes of its records, and whether
   the walk saw the whole chain.
+- `helpers.parallelArrays()` groups arrays that hold the same number of
+  records of one shape and says how many elements they share: several
+  independent parses of the same records kept at once share none, and each
+  array's holder and retained size show where the repeated copies live even
+  when no single object is large.
 - `helpers.groupByShape(ids)`, `helpers.topRetainers(ids)` (who outside a set
   holds it), `helpers.referrerChains(id)` and `helpers.edgeWalk(id, names)`
   replace the walks people otherwise write by hand.
