@@ -991,10 +991,12 @@ async function serve(serverPath, socketPath) {
               reply = {text: refusal, is_error: true};
             } else {
               const verbose = terse && spec.verbose === true;
-              await switchTo(terse && !verbose);
-              progressConn = spec.progress === true ? conn : null;
+              // Busy from the mode switch before the call to the one after
+              // it, so a call arriving in either switch is told too.
               running = {tool: String(spec.tool), since: Date.now()};
               try {
+                await switchTo(terse && !verbose);
+                progressConn = spec.progress === true ? conn : null;
                 const res = await client.callTool(spec.tool, spec.args ?? {});
                 reply = {
                   text: res.text,
@@ -1002,10 +1004,13 @@ async function serve(serverPath, socketPath) {
                   ...structuredField(res.structured),
                 };
               } finally {
-                running = null;
                 progressConn = null;
-                if (verbose) {
-                  await switchTo(true);
+                try {
+                  if (verbose) {
+                    await switchTo(true);
+                  }
+                } finally {
+                  running = null;
                 }
               }
             }

@@ -29,7 +29,8 @@ const cli = path.join(here, '..', 'bin', 'memlab-cli.js');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-serve-busy-'));
 after(() => fs.rmSync(tmp, {recursive: true, force: true}));
 
-// `slow` answers after 1.5 s, everything else at once.
+// `slow`, and the switch to verbose notes before a verbose call, answer
+// after 1.5 s; everything else at once.
 const fake = path.join(tmp, 'fake-server.mjs');
 fs.writeFileSync(
   fake,
@@ -42,7 +43,8 @@ fs.writeFileSync(
     '  if (method === "initialize") return send({id, result: {protocolVersion: "2024-11-05", capabilities: {}, serverInfo: {name: "fake", version: "1"}}});',
     '  if (method === "tools/list") return send({id, result: {tools: [{name: "slow", inputSchema: {}}, {name: "quick", inputSchema: {}}]}});',
     '  const name = params?.name;',
-    '  setTimeout(() => send({id, result: {content: [{type: "text", text: `${name} done`}]}}), name === "slow" ? 1500 : 0);',
+    '  const slow = name === "slow" || (name === "memlab_snapshots" && params?.arguments?.terse === false);',
+    '  setTimeout(() => send({id, result: {content: [{type: "text", text: `${name} done`}]}}), slow ? 1500 : 0);',
     '});',
   ].join('\n'),
 );
@@ -64,23 +66,32 @@ function runCli(args, extra = {}) {
   });
 }
 
-test('a call queued behind a running one says what is running', async () => {
-  const sock = path.join(tmp, 's.sock');
+function startServe(sock) {
   const serve = spawn(process.execPath, [cli, 'serve', '--socket', sock], {
     env: env({}),
     stdio: ['ignore', 'ignore', 'pipe'],
   });
-  try {
-    await new Promise((resolve, reject) => {
-      let err = '';
-      serve.stderr.on('data', d => {
-        err += String(d);
-        if (err.includes('serving')) resolve();
-      });
-      serve.on('exit', code =>
-        reject(new Error(`serve exited ${code}: ${err}`)),
-      );
+  const ready = new Promise((resolve, reject) => {
+    let err = '';
+    serve.stderr.on('data', d => {
+      err += String(d);
+      if (err.includes('serving')) resolve();
     });
+    serve.on('exit', code => reject(new Error(`serve exited ${code}: ${err}`)));
+  });
+  return {serve, ready};
+}
+
+function stopServe(serve, sock) {
+  spawnSync(process.execPath, [cli, 'stop', '--socket', sock], {env: env({})});
+  serve.kill();
+}
+
+test('a call queued behind a running one says what is running', async () => {
+  const sock = path.join(tmp, 's.sock');
+  const {serve, ready} = startServe(sock);
+  try {
+    await ready;
     const first = runCli(['call', '--socket', sock, 'slow', '{}']);
     await new Promise(r => setTimeout(r, 400));
     const [second, quiet] = await Promise.all([
@@ -106,9 +117,29 @@ test('a call queued behind a running one says what is running', async () => {
     assert.equal(idle.status, 0, idle.stderr);
     assert.doesNotMatch(idle.stderr, /busy/);
   } finally {
-    spawnSync(process.execPath, [cli, 'stop', '--socket', sock], {
-      env: env({}),
+    stopServe(serve, sock);
+  }
+});
+
+test('a call arriving while a verbose call switches modes is told too', async () => {
+  const sock = path.join(tmp, 'v.sock');
+  const {serve, ready} = startServe(sock);
+  try {
+    await ready;
+    const first = runCli(['call', '--socket', sock, 'quick', '{}'], {
+      MEMLAB_CLI_VERBOSE: '1',
     });
-    serve.kill();
+    await new Promise(r => setTimeout(r, 400));
+    const second = await runCli(['call', '--socket', sock, 'quick', '{}']);
+    const verbose = await first;
+    assert.equal(verbose.status, 0, verbose.stderr);
+    assert.equal(second.status, 0, second.stderr);
+    assert.match(second.stdout, /quick done/);
+    assert.match(
+      second.stderr,
+      /^memlab-cli serve: busy, running quick since .*; quick is queued/m,
+    );
+  } finally {
+    stopServe(serve, sock);
   }
 });
