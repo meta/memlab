@@ -60,6 +60,8 @@ export interface Arm {
   postGcMb?: Array<number | null>;
   /** Rungs the runner saw a new isolate at (a reload it detected). */
   restarted?: boolean[];
+  /** Each rung's in-page `--rung-metric` values (run.json `rungs[].metrics`). */
+  rungMetrics?: Array<Record<string, unknown>>;
 }
 
 type RunRung = {
@@ -68,7 +70,34 @@ type RunRung = {
   cycles: number;
   post_gc_heap_mb?: unknown;
   isolate_restarted?: unknown;
+  metrics?: unknown;
 };
+
+const metricsOf = (r: RunRung): Record<string, unknown> =>
+  r.metrics != null && typeof r.metrics === 'object'
+    ? (r.metrics as Record<string, unknown>)
+    : {};
+
+/** Prefix of a row read from the runner's in-page rung metrics. */
+const RUNG_METRIC = 'rung metric: ';
+
+/**
+ * The names of the numeric rung metrics every arm recorded at least once:
+ * the in-page counts a round was built to measure (`--rung-metric`).
+ */
+export function rungMetricNames(arms: readonly Arm[]): string[] {
+  const out = new Set<string>();
+  for (const arm of arms) {
+    for (const m of arm.rungMetrics ?? []) {
+      for (const [k, v] of Object.entries(m)) {
+        if (typeof v === 'number' && Number.isFinite(v)) out.add(k);
+      }
+    }
+  }
+  return [...out].filter(k =>
+    arms.every(a => (a.rungMetrics ?? []).some(m => typeof m[k] === 'number')),
+  );
+}
 
 export function readArms(runDir: string): Arm[] {
   const raw = JSON.parse(
@@ -104,6 +133,7 @@ export function readArms(runDir: string): Arm[] {
         typeof r.post_gc_heap_mb === 'number' ? r.post_gc_heap_mb : null,
       ),
       restarted: rungs.map(r => r.isolate_restarted === true),
+      rungMetrics: rungs.map(metricsOf),
     };
   });
 }
@@ -156,6 +186,7 @@ export function readRunArm(runDir: string, name: 'off' | 'on'): Arm {
       typeof r.post_gc_heap_mb === 'number' ? r.post_gc_heap_mb : null,
     ),
     restarted: rungs.map(r => r.isolate_restarted === true),
+    rungMetrics: rungs.map(metricsOf),
   };
 }
 
@@ -1020,6 +1051,22 @@ export async function abCompare({
       }
       return null;
     };
+    // The round's own in-page measurements, recorded per rung by the runner:
+    // the heap totals alone read NO EFFECT for a fix the targeted count
+    // showed working.
+    for (const key of rungMetricNames(arms)) {
+      const name = `${RUNG_METRIC}${key}`;
+      if (names.includes(name)) continue;
+      names.push(name);
+      for (const arm of arms) {
+        values.get(arm.name)?.set(
+          name,
+          (arm.rungMetrics ?? []).map(m =>
+            typeof m[key] === 'number' ? (m[key] as number) : null,
+          ),
+        );
+      }
+    }
     // No dev roots on either arm: the production row would repeat the raw
     // one as "did not measure".
     const shown = names.filter(

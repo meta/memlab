@@ -34,9 +34,14 @@ if (!fs.existsSync(path.join(dist, 'tools', 'ab-compare.js'))) {
   );
   process.exit(1);
 }
-const {readArms, abaNote, resolveSkip, firstIntervalBreak} = await import(
-  pathToFileURL(path.join(dist, 'tools', 'ab-compare.js')).href
-);
+const {
+  readArms,
+  abaNote,
+  resolveSkip,
+  firstIntervalBreak,
+  rungMetricNames,
+  abVerdict,
+} = await import(pathToFileURL(path.join(dist, 'tools', 'ab-compare.js')).href);
 const {loadRunManifest, ladderSegments, settleRungForSegment} = await import(
   pathToFileURL(path.join(dist, 'run-manifest.js')).href
 );
@@ -272,4 +277,29 @@ test('readArms carries post-GC MB and isolate restarts from run.json', () => {
   const [off, on] = readArms(dir);
   assert.deepEqual(off.postGcMb, [240, 241, 242]);
   assert.deepEqual(on.restarted, [true, false]);
+});
+
+test('the in-page rung metrics of every arm become A/B rows', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-metrics-'));
+  const series = [29, 1563, 2094, 53, 53, 53];
+  const rungs = series.map((v, i) => ({
+    index: i,
+    path: path.join(dir, `rung_0${i}.heapsnapshot`),
+    cycles: (i % 3) * 40,
+    metrics: {beforeunload: v, label: 'x', ...(i < 3 ? {offOnly: 1} : {})},
+  }));
+  fs.writeFileSync(
+    path.join(dir, 'run.json'),
+    JSON.stringify({
+      rungs,
+      ab: {off: {rungs: [0, 1, 2]}, on: {rungs: [3, 4, 5]}},
+    }),
+  );
+  const arms = readArms(dir);
+  assert.deepEqual(rungMetricNames(arms), ['beforeunload']);
+  assert.deepEqual(
+    arms[0].rungMetrics.map(m => m.beforeunload),
+    [29, 1563, 2094],
+  );
+  assert.match(abVerdict(25.8, 0, null), /FIX EFFECTIVE/);
 });
