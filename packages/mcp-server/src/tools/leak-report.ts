@@ -490,6 +490,35 @@ export function compactReportLines(src: readonly string[]): string[] {
   return out;
 }
 
+/** `rows` with the ones `kinds` calls a leak candidate first, stably. */
+export function candidatesFirst<T extends {key: string}>(
+  rows: T[],
+  kinds: ReadonlyMap<string, string>,
+): T[] {
+  return rows.sort(
+    (a, b) =>
+      Number(kinds.get(b.key) === 'leak_candidate') -
+      Number(kinds.get(a.key) === 'leak_candidate'),
+  );
+}
+
+/**
+ * A row's class name as a tool argument: the raw name, quoted; for a name too
+ * long to inline, or none at all (an unnamed array), a placeholder that says
+ * where to read it, since `""` matches nothing.
+ */
+export function classNameArg(
+  row: {name: string; type: string},
+  exampleId: number,
+): string {
+  const raw = row.name;
+  if (raw !== '' && raw.length <= PASTEABLE_NAME_MAX)
+    return JSON.stringify(raw);
+  return raw === ''
+    ? `"<${proseName(row)} has no class name to pass; name the population from memlab_get_node({node_id: ${exampleId}})>"`
+    : `"<the ${formatNumber(raw.length)}-char class name — too long to inline; read it with memlab_get_node({node_id: ${exampleId}})>"`;
+}
+
 function proseName(row: {name: string; type: string}): string {
   const flat = displayName(row).replace(/\s+/g, ' ').trim();
   return flat.length > PROSE_NAME_MAX
@@ -2709,11 +2738,17 @@ export function registerLeakReport(server: McpServer): void {
           const devShare = e.total > 0 ? e.devOnly / e.total : 0;
           return !(showDevOnly && devShare >= DEV_ONLY_SHARE);
         });
+        // Rows the table calls a LEAK candidate first: the Next step pointed
+        // at a larger row the same table had just said was not one.
+        candidatesFirst(traceable, rowKinds);
         const strongest = traceable.at(0);
         // For a program that traces them, e.g. the analysis battery's
         // `trace_top` steps. The ids are only valid in `snapshot`.
         traceTargets = traceable.slice(0, TRACE_TARGETS_MAX).map(r => ({
-          class: clampLabel(r.name, PASTEABLE_NAME_MAX),
+          class:
+            r.name === ''
+              ? proseName(r)
+              : clampLabel(r.name, PASTEABLE_NAME_MAX),
           type: r.type,
           node_id: (evidence.get(r.key)?.example as IHeapNode).id,
           snapshot: steps[n - 1].localPath,
@@ -2732,11 +2767,7 @@ export function registerLeakReport(server: McpServer): void {
           // added 8 MB to the report. Past the cap the literal is dropped
           // entirely rather than silently clipped: a clipped class name reads
           // as pasteable and matches nothing, which is the worse failure.
-          const rawName = strongest.name;
-          const pasteable = rawName.length <= PASTEABLE_NAME_MAX;
-          const nameArg = pasteable
-            ? JSON.stringify(rawName)
-            : `"<the ${formatNumber(rawName.length)}-char class name — too long to inline; read it with memlab_get_node({node_id: ${example.id}})>"`;
+          const nameArg = classNameArg(strongest, example.id);
           lines.push(
             '',
             `**Next:** confirm the top candidate before reporting it — \`memlab_retainer_trace({node_id: ${example.id}})\` on the largest traceable \`${proseName(strongest)}\` instance in the final rung, then \`memlab_dominator_chain\` on whatever owns it. Counts alone cannot distinguish a leak from a cache that grew and will be evicted.`,

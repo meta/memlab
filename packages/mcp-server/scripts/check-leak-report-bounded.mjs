@@ -165,6 +165,27 @@ test('the settle line says which rows it counted', async () => {
   );
 });
 
+test('the Next step names a leak candidate first, and an unnamed class by node', async () => {
+  const {candidatesFirst, classNameArg} = await import(
+    pathToFileURL(path.join(dist, 'tools/leak-report.js')).href
+  );
+  const rows = [{key: 'arr'}, {key: 'pet'}, {key: 'enum'}];
+  const kinds = new Map([
+    ['arr', 'not_candidate'],
+    ['pet', 'leak_candidate'],
+    ['enum', 'leak_candidate'],
+  ]);
+  assert.deepEqual(
+    candidatesFirst(rows, kinds).map(r => r.key),
+    ['pet', 'enum', 'arr'],
+  );
+  assert.equal(classNameArg({name: 'Foo', type: 'object'}, 7), '"Foo"');
+  assert.match(
+    classNameArg({name: '', type: 'array'}, 7),
+    /^"<\(unnamed array\) has no class name to pass; .*node_id: 7/,
+  );
+});
+
 const {documentSlotChain, documentSlotNote} = await import(
   pathToFileURL(path.join(dist, 'tools/leak-report.js')).href
 );
