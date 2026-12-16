@@ -1039,7 +1039,9 @@ const DIGEST_PATTERNS: ReadonlyArray<{tool: RegExp; re: RegExp; max: number}> =
     {
       tool: /ab_compare/,
       re: /^## A\/B|^_Probe set|^\| (?!Metric|Class )/,
-      max: 14,
+      // 14 lines for the metric table, plus the separator and up to 10 rows
+      // of the per-class table (`top_classes: 10`).
+      max: 25,
     },
     {
       tool: /ladder_probe/,

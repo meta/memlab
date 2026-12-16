@@ -31,7 +31,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(here, '..', 'dist');
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
 const {abCompare} = await load('tools/ab-compare.js');
-const {perArmPlan} = await load('tools/analysis-battery.js');
+const {perArmPlan, digestFor} = await load('tools/analysis-battery.js');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-one-round-'));
 after(() => fs.rmSync(dir, {recursive: true, force: true}));
@@ -106,4 +106,33 @@ test("the battery's A/B step asks for the top growing classes", () => {
   );
   const step = plan.find(s => s.tool === 'memlab_ab_compare');
   assert.equal(step?.args.top_classes, 10);
+});
+
+test('the battery digest keeps all ten class rows next to a full metric table', () => {
+  const metric = Array.from(
+    {length: 12},
+    (_, i) => `| m${i} | 1 | 0 | -100% |`,
+  );
+  const classes = Array.from(
+    {length: 10},
+    (_, i) => `| C${i} | 5 | 0 | -100% |`,
+  );
+  const text = [
+    '## A/B comparison',
+    '| Metric | OFF | ON | Change |',
+    '|---|---|---|---|',
+    ...metric,
+    '| Class | OFF | ON | Change |',
+    '|---|---|---|---|',
+    ...classes,
+  ].join('\n');
+  const lines = digestFor('memlab_ab_compare', text);
+  assert.ok(
+    lines.some(l => l.startsWith('| C9 ')),
+    lines.join('\n'),
+  );
+  assert.ok(
+    lines.some(l => l.startsWith('| m11 ')),
+    lines.join('\n'),
+  );
 });
