@@ -34,7 +34,9 @@ if (!fs.existsSync(path.join(dist, 'tools/react-update-queues.js'))) {
   process.exit(1);
 }
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
-const {registerReactUpdateQueues} = await load('tools/react-update-queues.js');
+const {registerReactUpdateQueues, clipFiberPath} = await load(
+  'tools/react-update-queues.js',
+);
 const {withSnapshotAt} = await load('snapshot-borrow.js');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'update-queue-bytes-'));
@@ -158,4 +160,14 @@ test('ladder: last-rung pending bytes and the growing fiber retainer path', asyn
     /### Owning fiber retainer path \(longest queue, last rung\)\n\n- \*\*UqBytesFixtureRow\*\* fiber @(\d+): `root → [^`]*__uqBytesFixture[^`]*@\1`/,
     text,
   );
+});
+
+test('a long fiber path keeps its holder and fiber end', () => {
+  const hops = Array.from({length: 40}, (_, i) => `Owner${i}.child`);
+  const line = `root → ${hops.join(' → ')} → Holder.queue → FiberNode @42`;
+  const clipped = clipFiberPath(line);
+  assert.ok(clipped.length <= 240, String(clipped.length));
+  assert.ok(clipped.startsWith('root → … → '), clipped);
+  assert.ok(clipped.endsWith(' → Holder.queue → FiberNode @42'), clipped);
+  assert.equal(clipFiberPath('root → a → b @1'), 'root → a → b @1');
 });

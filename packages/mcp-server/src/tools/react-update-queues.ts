@@ -123,10 +123,23 @@ function fiberRetainerPath(fiber: IHeapNode | null): string | null {
   if (fiber == null) return null;
   const steps = pathEdgeSteps(fiber);
   if (steps.length < 2) return null;
-  const line = `root → ${formatCompactHops(compactRetainerHops(steps))}`;
-  return line.length > FIBER_PATH_MAX
-    ? `${line.slice(0, FIBER_PATH_MAX - 1)}…`
-    : line;
+  return clipFiberPath(
+    `root → ${formatCompactHops(compactRetainerHops(steps))}`,
+  );
+}
+
+/**
+ * `line` cut to `max` characters by dropping hops from its middle: the
+ * holder → fiber end is what the section shows, so the tail is kept whole
+ * and the cut falls on a hop boundary when there is one.
+ */
+export function clipFiberPath(line: string, max = FIBER_PATH_MAX): string {
+  if (line.length <= max) return line;
+  const head = 'root → …';
+  let tail = line.slice(line.length - (max - head.length));
+  const hop = tail.indexOf(' → ');
+  if (hop >= 0) tail = tail.slice(hop);
+  return `${head}${tail}`;
 }
 
 /** `32.2 KB (40 B/record)`: a component's pending bytes and the unit cost. */
