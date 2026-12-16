@@ -41,6 +41,7 @@ import {
   shapeCell,
 } from '../ladder-shape.js';
 import {currentProgress} from '../progress.js';
+import {savePopulationAcross} from '../result-handles.js';
 import {missingRungsNote, resolveLadderInputs} from '../run-manifest.js';
 import {
   armScanBudgetFor,
@@ -492,6 +493,53 @@ function findExamples(snapshot: IHeapSnapshot, cands: Candidate[]): void {
       if (cb != null) best(`l\0${cb}`, node);
     }
   });
+}
+
+/** The saved-population name of a verdict row's instances. */
+export function rowPopulationName(kind: string, label: string): string {
+  return `vt:${kind}:${label}`;
+}
+
+/**
+ * The node ids of each class, detached-element and listener row in
+ * `snapshot`, keyed by candidate (`kind\0key`), from one pass over its
+ * nodes. Other kinds are not node sets of one class.
+ */
+export function rowNodeIds(
+  snapshot: IHeapSnapshot,
+  cands: readonly Candidate[],
+): Map<Candidate, number[]> {
+  const want = new Map<string, number[]>();
+  const out = new Map<Candidate, number[]>();
+  for (const c of cands) {
+    const prefix =
+      c.kind === 'class'
+        ? 'c'
+        : c.kind === 'detached'
+          ? 'd'
+          : c.kind === 'listener'
+            ? 'l'
+            : null;
+    if (prefix == null) continue;
+    const ids: number[] = [];
+    want.set(`${prefix}\0${c.key}`, ids);
+    out.set(c, ids);
+  }
+  if (want.size === 0) return out;
+  snapshot.nodes.forEach((node: IHeapNode) => {
+    if (node.id <= 3) return;
+    want
+      .get(`c\0${node.type}::${normalizeClassName(node.name)}`)
+      ?.push(node.id);
+    if (isDetachedDOMNode(node) && isPinned(node)) {
+      want.get(`d\0${extractElementTag(node.name)}`)?.push(node.id);
+    }
+    if (node.type === 'object') {
+      const cb = listenerCallbackName(node);
+      if (cb != null) want.get(`l\0${cb}`)?.push(node.id);
+    }
+  });
+  return out;
 }
 
 const OWNER_HOPS = 3;
@@ -1036,6 +1084,11 @@ export interface VerdictTableResult {
   settleSkipped?: string[];
   /** The last driven rung (owners and examples are read there). */
   lastPath: string;
+  /**
+   * Table mode: the saved-population name of each row whose instances were
+   * saved on the last driven rung (class, detached and listener rows).
+   */
+  populations?: Map<VerdictRow, string>;
   /** Driven and settle rung files. */
   rungPaths: string[];
   settlePath: string | null;
@@ -1247,6 +1300,7 @@ export async function computeVerdictTable(
     runDir: input.run_dir,
     paths: drivenRungs.map(r => r.localPath),
   });
+  const populations = new Map<VerdictRow, string>();
   const rows =
     cands.length === 0
       ? []
@@ -1256,6 +1310,21 @@ export async function computeVerdictTable(
           // A named population is read in full; a table only for its
           // candidates (a scan for timers per snapshot, cached).
           applyBounds(snap, out, select != null ? 'all' : 'pass');
+          // Each row's instances, saved by name, so a retainer tool can
+          // read that population on this rung (`population` / `from_result`).
+          if (select == null) {
+            const rungLabel = path.basename(last.label);
+            const idsOf = rowNodeIds(snap, cands);
+            cands.forEach((c, i) => {
+              const ids = idsOf.get(c);
+              if (ids == null || ids.length === 0) return;
+              const name = rowPopulationName(c.kind, c.label);
+              savePopulationAcross(name, [
+                {label: rungLabel, handle: null, file: last.localPath, ids},
+              ]);
+              populations.set(out[i], name);
+            });
+          }
           return out;
         });
   return {
@@ -1268,6 +1337,7 @@ export async function computeVerdictTable(
     settleNote,
     settleSkipped,
     lastPath: last.localPath,
+    ...(select == null ? {populations} : {}),
     rungPaths: rungs.map(r => r.localPath),
     settlePath: settleRung?.localPath ?? null,
     cycles,
@@ -1589,6 +1659,18 @@ export function settleSkippedNote(t: VerdictTableResult): string | null {
 }
 
 /** One row as JSON, for `structuredContent.rows`. */
+/** The line naming the populations a table saved, with a call to read one. */
+export function savedPopulationsNote(
+  populations: ReadonlyMap<VerdictRow, string>,
+  lastPath: string,
+): string {
+  const first = [...populations.values()][0];
+  return (
+    `_Saved ${formatNumber(populations.size)} row population(s) on \`${path.basename(lastPath)}\` as \`vt:<kind>:<key>\` (\`structuredContent.rows[].population\`), for this session: ` +
+    `pass one as \`population\` (e.g. \`${first}\`) to memlab_retainer_summary or memlab_trace_all, with \`snapshot\` set to that rung._`
+  );
+}
+
 export function verdictRowJson(r: VerdictRow): Record<string, unknown> {
   return {
     kind: r.kind,
@@ -1709,6 +1791,9 @@ export function registerVerdictTable(server: McpServer): void {
           '',
           verdictTable(rows),
           ...(cutNote(t.cut) != null ? ['', cutNote(t.cut) as string] : []),
+          ...(t.populations != null && t.populations.size > 0
+            ? ['', savedPopulationsNote(t.populations, t.lastPath)]
+            : []),
           '',
           `_${((Date.now() - started) / 1000).toFixed(0)} s._`,
         ].join('\n');
@@ -1716,7 +1801,10 @@ export function registerVerdictTable(server: McpServer): void {
           rule: VERDICT_RULE,
           rungs: labels,
           settle: t.settleLabel,
-          rows: rows.map(verdictRowJson),
+          rows: rows.map(r => ({
+            ...verdictRowJson(r),
+            population: t.populations?.get(r) ?? null,
+          })),
           cut: t.cut ?? {},
         });
       } catch (error) {
