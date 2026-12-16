@@ -44,6 +44,36 @@ find_tsc() {
   echo ""
 }
 
+# A module the build resolves from the package, found in any node_modules
+# above it, as tsc and node look for it.
+resolvable() {
+  local d="$PKG_DIR"
+  while [ "$d" != "/" ]; do
+    [ -e "$d/node_modules/$1" ] && return 0
+    d="$(dirname "$d")"
+  done
+  return 1
+}
+
+# The plugin install dir has these installed; a checkout without its own can
+# link them from there.
+INSTALL_DIR="${MEMLAB_MCP_INSTALL_DIR:-$HOME/.memlab-mcp}"
+BUILD_DEPS=(@types/node zod @modelcontextprotocol/sdk acorn)
+if [ -z "${MEMLAB_TSC:-}" ]; then BUILD_DEPS+=(typescript); fi
+missing=()
+for dep in "${BUILD_DEPS[@]}"; do
+  resolvable "$dep" || missing+=("$dep")
+done
+if [ ${#missing[@]} -gt 0 ]; then
+  echo "Not resolvable from $PKG_DIR: ${missing[*]}" >&2
+  echo "Install the dev dependencies (npm install)." >&2
+  if [ -d "$INSTALL_DIR/node_modules" ]; then
+    echo "Or link them from $INSTALL_DIR, which has them:" >&2
+    echo "  mkdir -p '$PKG_DIR/node_modules' && for d in ${missing[*]%%/*}; do ln -sfn \"$INSTALL_DIR/node_modules/\$d\" \"$PKG_DIR/node_modules/\$d\"; done" >&2
+  fi
+  exit 1
+fi
+
 TSC="$(find_tsc)"
 if [ -z "$TSC" ]; then
   echo "No typescript found in any node_modules above $PKG_DIR." >&2
