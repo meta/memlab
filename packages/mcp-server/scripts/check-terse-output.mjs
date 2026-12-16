@@ -158,6 +158,24 @@ test('a long verdict tail with no sentence end keeps its start', () => {
   assert.match(out, /\*\*Settle:\*\* held 1,234 of 5,678 objects .*…$/m);
 });
 
+test('a retainer chain survives whole, in its own block or after a bold label', () => {
+  const hops = Array.from(
+    {length: 8},
+    (_, i) => `SomeOwnerClass${i} (object) --someLongPropertyName${i}-->`,
+  ).join(' ');
+  const full = `${hops} guarded (closure)`;
+  const arrows = Array.from(
+    {length: 8},
+    (_, i) => `SomeOwnerClass${i}.someLongPropertyName${i}`,
+  ).join(' → ');
+  const compact = `**#1** ×1,819 (100.0%, 614.7 KB): ${arrows} → guarded() · e.g. @757941`;
+  const out = terseText(
+    `## Retainer paths\n\n### Path 1 — 1,819 object(s)\n\n${full}\n\nExamples: @1\n\n${compact}`,
+  );
+  assert.ok(out.includes(full), out);
+  assert.ok(out.includes(compact), out);
+});
+
 test('a CSV block closed by a longer fence ends there', () => {
   const j = markdownToJson(
     't',

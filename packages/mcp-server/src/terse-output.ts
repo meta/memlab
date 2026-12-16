@@ -78,13 +78,26 @@ function blocks(text: string): Block[] {
  */
 const PATH_LINE = /^(@\d+\s|[└├│]|↓)/;
 
+/**
+ * A one-line retainer chain, `A (object) --x--> B (closure) --y--> C` or
+ * `A.x → B.y → C`: two hops or more. It is the answer of a path tool, never
+ * prose to drop or a verdict tail to cut.
+ */
+function isChain(line: string): boolean {
+  return (
+    (line.match(/--> /g)?.length ?? 0) >= 2 ||
+    (line.match(/ → /g)?.length ?? 0) >= 2
+  );
+}
+
 function isStructural(line: string): boolean {
   const t = line.trim();
   return (
     /^(#|\||[-*+] |\d+\. |⚠|> ⚠|> Snapshot)/.test(t) ||
     t.includes('**') ||
     /^\[\d+\]/.test(t) ||
-    PATH_LINE.test(t)
+    PATH_LINE.test(t) ||
+    isChain(t)
   );
 }
 
@@ -104,7 +117,9 @@ const CALL = /\w\(.*\)/;
  */
 function cutVerdictTail(line: string): string {
   const m = /^(\s*(?:[-*] |⚠️?\s*|> ⚠\s*)?\*\*[^*]+\*\*)(.*)$/.exec(line);
-  if (m == null || m[2].length <= VERDICT_TAIL_MAX) return line;
+  if (m == null || m[2].length <= VERDICT_TAIL_MAX || isChain(m[2])) {
+    return line;
+  }
   const rest = m[2];
   const lastCall = [...line.matchAll(CODE_SPAN)]
     .filter(s => s.index >= m[1].length && CALL.test(s[0]))
