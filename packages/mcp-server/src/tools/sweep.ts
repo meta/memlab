@@ -39,8 +39,11 @@ import {
   formatBytes,
   formatNumber,
   heldByLabel,
+  insideMark,
   isNodeWorthInspecting,
   markdownTable,
+  nestedRowContainment,
+  nestedRowsNote,
   pathsHeader,
   sanitizeForTable,
   SubtreeCollapser,
@@ -180,7 +183,9 @@ function topRetained(s: IHeapSnapshot, caps: Caps, leads: Lead[]): string[] {
   const scopes = cachedModuleScopes(s);
   const registries = moduleRegistryIds(s);
   const total = s.nodes.get(0)?.retainedSize ?? 0;
-  const rows = collapser.rows.slice(0, caps.top).map(({node}, i) => {
+  const top = collapser.rows.slice(0, caps.top);
+  const inside = nestedRowContainment(top.map(r => r.node));
+  const rows = top.map(({node}, i) => {
     const holder = holderOf(node);
     const mark = directHolderMark(node.dominatorNode ?? null, id =>
       scopes.get(id),
@@ -203,11 +208,12 @@ function topRetained(s: IHeapSnapshot, caps: Caps, leads: Lead[]): string[] {
       `@${node.id}`,
       sanitizeForTable(truncateNodeName(node.name, node.type, 0, 40)),
       formatBytes(node.retainedSize),
-      sanitizeForTable(holder),
+      sanitizeForTable(insideMark(inside[i]) + holder),
       mark,
     ];
   });
   if (rows.length === 0) return [];
+  const nested = nestedRowsNote(inside.filter(c => c != null).length);
   return [
     `## 1. Top retained with holder (${rows.length}; strings and code excluded) → \`memlab_retainer_trace\` / \`memlab_dominator_subtree\``,
     '',
@@ -216,6 +222,7 @@ function topRetained(s: IHeapSnapshot, caps: Caps, leads: Lead[]): string[] {
       rows,
       new Set([3]),
     ),
+    ...(nested != null ? ['', nested] : []),
     '',
   ];
 }

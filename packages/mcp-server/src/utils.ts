@@ -811,6 +811,22 @@ export function nestedRowContainment(
   });
 }
 
+/** `inside #k (NN%) · ` for a nested row, '' otherwise. */
+export function insideMark(
+  inside: {nearest: RowContainment} | null | undefined,
+): string {
+  return inside != null
+    ? `inside #${inside.nearest.rank} (${inside.nearest.pct}%) · `
+    : '';
+}
+
+/** The note under a list with `n` rows marked `inside #k (NN%)`, or null. */
+export function nestedRowsNote(n: number): string | null {
+  return n > 0
+    ? `_${n} row(s) marked \`inside #k (NN%)\` sit in row k's dominator subtree and are NN% of its retained size: count them once, as part of row k._`
+    : null;
+}
+
 export type OutputMode = 'full' | 'count' | 'ids';
 
 export interface QueryNodesResult {

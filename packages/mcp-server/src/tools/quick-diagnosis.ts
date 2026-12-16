@@ -41,6 +41,9 @@ import {
   getContentPreview,
   sanitizeForTable,
   heldByLabel,
+  insideMark,
+  nestedRowContainment,
+  nestedRowsNote,
   suggestionsSuppressed,
 } from '../utils.js';
 import {splitClassKey} from './sequence-analysis.js';
@@ -153,18 +156,21 @@ export function registerQuickDiagnosis(server: McpServer): void {
           'Preview',
         ];
         const objRightCols = new Set([3]);
-        const objRows = largest.map(n => [
+        const inside = nestedRowContainment(largest);
+        const objRows = largest.map((n, i) => [
           `@${n.id}`,
           truncateNodeName(n.name, n.type, n.self_size, 50),
           n.type,
           formatBytes(n.retainedSize),
           heldByLabel(n, 40),
-          getContentPreview(n, 40, 3),
+          insideMark(inside[i]) + getContentPreview(n, 40, 3),
         ]);
+        const nested = nestedRowsNote(inside.filter(c => c != null).length);
         lines.push(
           `## Top ${objRows.length} Objects by Retained Size`,
           '',
           markdownTable(objHeaders, objRows, objRightCols),
+          ...(nested != null ? ['', nested] : []),
           '',
         );
 
@@ -373,11 +379,11 @@ export function registerQuickDiagnosis(server: McpServer): void {
         if (detail === 'rows') {
           const annotator = await annotatorFor({snapshot});
           const compact: CompactRow[] = [
-            ...largest.map(n => ({
+            ...largest.map((n, i) => ({
               kind: 'object',
               key: `@${n.id} ${truncateNodeName(n.name, n.type, n.self_size, 50)}`,
               bytes: formatBytes(n.retainedSize),
-              owner: heldByLabel(n, 60),
+              owner: insideMark(inside[i]) + heldByLabel(n, 60),
               family: annotator?.note(n.name) ?? null,
             })),
             ...classSorted.map(v => ({
