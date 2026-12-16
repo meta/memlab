@@ -256,6 +256,22 @@ const DATA_SHAPED = /\d{4}|[0-9a-f]{16}/i;
  */
 const RECORD_INDEX_MAX = 65_536;
 
+/** Characters a row fingerprint may take before its tail becomes a hash. */
+export const ROW_FINGERPRINT_MAX = 256;
+
+/**
+ * A leak-report row's fingerprint, `<class>:<type>` with the class as
+ * `recordLabel` writes it (the key a record consumer files the row under
+ * when no finding names it). Past `ROW_FINGERPRINT_MAX` characters the end
+ * is replaced by `#` and a hash of the whole key.
+ */
+export function rowFingerprint(recordClass: string, type: string): string {
+  const key = `${recordClass}:${type}`;
+  if (key.length <= ROW_FINGERPRINT_MAX) return key;
+  const hash = createHash('sha256').update(key).digest('hex').slice(0, 16);
+  return `${key.slice(0, ROW_FINGERPRINT_MAX - hash.length - 1)}#${hash}`;
+}
+
 /**
  * An edge name fit for a record. A small index or a code identifier
  * (`_listeners`, `next`) stays, since it is what a reader fixes. Anything

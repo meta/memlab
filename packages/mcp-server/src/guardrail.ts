@@ -475,8 +475,16 @@ function jsonOutput(name: string, params: unknown, result: unknown): unknown {
     .filter(c => c.type === 'text' && typeof c.text === 'string')
     .map(c => c.text)
     .join('\n\n');
+  // A report's typed rows, when it returns them: whole names, raw numbers.
+  const rows = (r.structuredContent as {rows?: unknown} | null)?.rows;
   r.content = [
-    {type: 'text', text: JSON.stringify(markdownToJson(name, markdown))},
+    {
+      type: 'text',
+      text: JSON.stringify({
+        ...markdownToJson(name, markdown),
+        ...(Array.isArray(rows) ? {rows} : {}),
+      }),
+    },
   ];
   return result;
 }

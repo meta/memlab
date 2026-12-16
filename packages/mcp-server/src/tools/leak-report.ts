@@ -116,6 +116,7 @@ import {
   noteRecord,
   recordLabel,
   recordOwnerLabel,
+  rowFingerprint,
   recordPath,
   shortestPathItems,
 } from '../session-record.js';
@@ -1419,6 +1420,7 @@ export function registerLeakReport(server: McpServer): void {
               trace_targets: [],
               probe_findings: probeFound,
               dev_growth: {...devShareOf([]), measured: false},
+              rows: [],
             },
             {snapshot: null, header: pathsHeader(steps.map(s => s.label))},
           );
@@ -2834,6 +2836,18 @@ export function registerLeakReport(server: McpServer): void {
             trace_targets: traceTargets,
             probe_findings: probeFound,
             dev_growth: devGrowth,
+            // The table clips long class names; these are whole.
+            rows: recordRows.map(r => ({
+              class: r.class,
+              type: r.type,
+              fingerprint: rowFingerprint(String(r.class), String(r.type)),
+              verdict: r.verdict,
+              net_count: r.net_count,
+              per_cycle: r.per_cycle,
+              net_size: r.net_size,
+              shape: r.shape,
+              settled: r.settled,
+            })),
           },
           {snapshot: null, header: pathsHeader(steps.map(s => s.label))},
         );

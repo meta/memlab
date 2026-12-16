@@ -120,10 +120,21 @@ export function buildToolSidecar(
     ?.structuredContent;
   if (structured != null) {
     const json = JSON.stringify(structured);
+    // Typed rows (whole class names, fingerprints) are kept when the rest
+    // is too large.
+    const rows = (structured as {rows?: unknown}).rows;
+    const keptRows =
+      Array.isArray(rows) && JSON.stringify(rows).length <= STRUCTURED_MAX_BYTES
+        ? {rows}
+        : {};
     out.structured =
       json.length <= STRUCTURED_MAX_BYTES
         ? structured
-        : {omitted: `${json.length} bytes`, keys: Object.keys(structured)};
+        : {
+            omitted: `${json.length} bytes`,
+            keys: Object.keys(structured),
+            ...keptRows,
+          };
   }
   // Bounded whatever the table holds: wide rows lose rows from the end.
   while (
