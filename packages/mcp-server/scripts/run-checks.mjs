@@ -259,7 +259,9 @@ function runOne(job, timeoutMs, cwd) {
       return;
     }
     if (child.stdout == null || child.stderr == null) {
-      // Out of file descriptors (EMFILE) can leave the pipes unset.
+      // Out of file descriptors (EMFILE) can leave the pipes unset. Node also
+      // emits 'error' on the next tick, which must have a listener.
+      child.on('error', () => {});
       child.kill('SIGKILL');
       resolve(failed(new Error('the check started without its output pipes')));
       return;
