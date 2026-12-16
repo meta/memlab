@@ -354,7 +354,7 @@ test('memlab_census reads one segment of a split run, with its own settle rung',
   assert.match(textOf(refused), /ladder is split/);
   const first = textOf(await call({segment: 0}));
   assert.match(first, /3 rung\(s\), /, first);
-  assert.match(first, /\| c0 \| c10 \| c20 \| Δ\/cycle/, first);
+  assert.match(first, /\|\s*c0\s*\|\s*c10\s*\|\s*c20\s*\|\s*Δ\/cycle/, first);
   assert.match(first, /has no settle rung of its own/, first);
   assert.doesNotMatch(first, /No settle rung in this round|Re-drive/, first);
   const second = textOf(await call({segment: 1}));
