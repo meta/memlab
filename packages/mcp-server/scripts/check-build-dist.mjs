@@ -82,3 +82,27 @@ test('missing build dependencies are named, with a link command that works', () 
   assert.match(third.stderr, /Not resolvable from .*: @types\/node$/m);
   fs.rmSync(root, {recursive: true, force: true});
 });
+
+test('--out builds the same files elsewhere and leaves dist/ alone', () => {
+  const script = path.join(here, 'build-dist.sh');
+  const dist = path.join(here, '..', 'dist');
+  for (const args of [['--out'], ['--out', dist], ['--outt', '/tmp/x']]) {
+    const run = spawnSync('bash', [script, ...args], {encoding: 'utf8'});
+    assert.equal(run.status, 1, `${args.join(' ')}: ${run.stdout}`);
+  }
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'memlab-build-out-'));
+  const entry = path.join(dist, 'index.js');
+  const before = fs.statSync(entry).mtimeMs;
+  const run = spawnSync('bash', [script, '--out', out], {encoding: 'utf8'});
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.match(run.stdout, /dist\/ is untouched/);
+  assert.equal(fs.statSync(entry).mtimeMs, before);
+  const lines = fs.readFileSync(path.join(out, 'index.js'), 'utf8').split('\n');
+  assert.match(lines[0], /^#!/);
+  assert.equal(lines[1], '/* @generated */');
+  assert.equal(
+    fs.readdirSync(out, {recursive: true}).some(f => f.endsWith('.map')),
+    false,
+  );
+  fs.rmSync(out, {recursive: true, force: true});
+});

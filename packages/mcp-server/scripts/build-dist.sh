@@ -19,10 +19,33 @@
 #   1. compile with the package tsconfig
 #   2. drop *.map (not committed)
 #   3. prepend @generated/@nolint, AFTER any shebang rather than above it
+#
+#   build-dist.sh [--out <dir>]
+#
+# --out builds the same files into <dir> and leaves the tracked dist/ alone:
+# a scratch build, to see that the package compiles or to diff the output.
+# It skips the entry-point smoke test, which runs the installed dist/.
 
 set -euo pipefail
 
+OUT_DIR=""
+if [ "${1:-}" = "--out" ]; then
+  if [ $# -ne 2 ] || [ -z "$2" ]; then
+    echo "usage: $(basename "$0") [--out <dir>]" >&2
+    exit 1
+  fi
+  mkdir -p "$2"
+  OUT_DIR="$(cd "$2" && pwd)"
+elif [ $# -gt 0 ]; then
+  echo "usage: $(basename "$0") [--out <dir>]" >&2
+  exit 1
+fi
+
 PKG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [ -n "$OUT_DIR" ] && [ "$OUT_DIR" = "$PKG_DIR/dist" ]; then
+  echo "--out is for a directory other than dist/; run without it to rebuild dist/." >&2
+  exit 1
+fi
 BUILD_DIR="$(mktemp -d)"
 trap 'rm -rf "$BUILD_DIR"' EXIT
 
@@ -108,6 +131,14 @@ while IFS= read -r -d '' f; do
   fi
   mv "$f.tmp" "$f"
 done < <(find "$BUILD_DIR" \( -name '*.js' -o -name '*.d.ts' \) -print0)
+
+if [ -n "$OUT_DIR" ]; then
+  echo "Installing into $OUT_DIR ..."
+  rsync -a --include='*/' --include='*.js' --include='*.d.ts' --exclude='*' \
+    "$BUILD_DIR/" "$OUT_DIR/"
+  echo "Built into $OUT_DIR; dist/ is untouched."
+  exit 0
+fi
 
 echo "Installing into dist/ ..."
 rsync -a --include='*/' --include='*.js' --include='*.d.ts' --exclude='*' \
