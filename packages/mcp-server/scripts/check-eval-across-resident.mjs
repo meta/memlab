@@ -27,6 +27,7 @@ import path from 'path';
 import zlib from 'zlib';
 import {after, test} from 'node:test';
 import {fileURLToPath, pathToFileURL} from 'url';
+import {writeTinySnapshot} from './fixtures/tiny-snapshot.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(here, '..', 'dist');
@@ -52,102 +53,31 @@ after(() => fs.rmSync(tmp, {recursive: true, force: true}));
  * object named for `url`, which hold `counts[name]` objects of each class.
  */
 function writeSnapshot(file, url, counts) {
-  const strings = [''];
-  const str = s => {
-    const i = strings.indexOf(s);
-    return i >= 0 ? i : strings.push(s) - 1;
-  };
-  // [type, name, selfSize, children]
-  const nodes = [
-    [9, '', 0, [1, 2]],
-    [8, `Window / ${url}`, 32, [2]],
-    [3, `Window [JSGlobalObject] / ${url}`, 64, []],
+  const spec = [
+    {
+      name: '',
+      type: 'synthetic',
+      self: 0,
+      edges: [
+        ['p0', 1],
+        ['p1', 2],
+      ],
+    },
+    {name: `Window / ${url}`, type: 'native', self: 32, edges: [['p0', 2]]},
+    {
+      name: `Window [JSGlobalObject] / ${url}`,
+      type: 'object',
+      self: 64,
+      edges: [],
+    },
   ];
   for (const [name, n] of Object.entries(counts)) {
     for (let i = 0; i < n; i++) {
-      nodes[2][3].push(nodes.length);
-      nodes.push([3, name, 16, []]);
+      spec[2].edges.push([`p${spec[2].edges.length}`, spec.length]);
+      spec.push({name, type: 'object', self: 16, edges: []});
     }
   }
-  const flatNodes = [];
-  const flatEdges = [];
-  nodes.forEach(([type, name, size, kids], i) => {
-    flatNodes.push(type, str(name), i * 2 + 1, size, kids.length, 0, 0);
-    kids.forEach((k, j) => flatEdges.push(2, str(`p${j}`), k * 7));
-  });
-  const meta = {
-    node_fields: [
-      'type',
-      'name',
-      'id',
-      'self_size',
-      'edge_count',
-      'trace_node_id',
-      'detachedness',
-    ],
-    node_types: [
-      [
-        'hidden',
-        'array',
-        'string',
-        'object',
-        'code',
-        'closure',
-        'regexp',
-        'number',
-        'native',
-        'synthetic',
-        'concatenated string',
-        'sliced string',
-        'symbol',
-        'bigint',
-        'object shape',
-      ],
-      'string',
-      'number',
-      'number',
-      'number',
-      'number',
-      'number',
-    ],
-    edge_fields: ['type', 'name_or_index', 'to_node'],
-    edge_types: [
-      [
-        'context',
-        'element',
-        'property',
-        'internal',
-        'hidden',
-        'shortcut',
-        'weak',
-      ],
-      'string_or_number',
-      'node',
-    ],
-    trace_function_info_fields: [],
-    trace_node_fields: [],
-    sample_fields: [],
-    location_fields: [],
-  };
-  fs.writeFileSync(
-    file,
-    JSON.stringify({
-      snapshot: {
-        meta,
-        node_count: nodes.length,
-        edge_count: flatEdges.length / 3,
-        trace_function_count: 0,
-      },
-      nodes: flatNodes,
-      edges: flatEdges,
-      trace_function_infos: [],
-      trace_tree: [],
-      samples: [],
-      locations: [],
-      strings,
-    }),
-  );
-  return file;
+  return writeTinySnapshot(file, spec);
 }
 
 function handlerOf(register) {
