@@ -324,6 +324,27 @@ test('a round that verified no gating has nothing to hash, not a missing hash', 
   assert.doesNotMatch(text, /not recorded|cannot tell/);
 });
 
+test('a bare write after a scoped call says the scoped rounds will not see it', async () => {
+  await call({action: 'list', workstream: 'ws-warn'});
+  const rec = await call({
+    action: 'record',
+    retainer_path: 'Window -> warnCache -> Item',
+    growing_classes: ['WarnItem'],
+    title: 'warn',
+  });
+  assert.match(
+    rec.text,
+    /\(unscoped\)\. ⚠ The previous call used workstream `ws-warn`/,
+  );
+  const again = await call({
+    action: 'record',
+    retainer_path: 'Window -> warnCache2 -> Item',
+    growing_classes: ['WarnItem2'],
+    title: 'warn2',
+  });
+  assert.doesNotMatch(again.text, /⚠ The previous call used workstream/);
+});
+
 test("an empty index offers the asked workstream's seed, not another app's", async () => {
   const bare = await call({action: 'search', query: 'cache'});
   assert.match(bare.text, /findings\.<workstream>\.json/);

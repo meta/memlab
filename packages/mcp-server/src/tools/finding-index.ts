@@ -2001,6 +2001,7 @@ export function registerFindingIndex(server: McpServer): void {
         const effectiveWorkstream = isWrite
           ? workstream
           : stickyWorkstream(workstream);
+        const priorWorkstream = lastWorkstream;
         // Remembered from ANY call that names one, including `check`. Updating
         // it only on writes meant a bare check after an explicit check reverted
         // to an older scope.
@@ -2021,7 +2022,9 @@ export function registerFindingIndex(server: McpServer): void {
         const indexPathLine = `_Index: \`${indexPath}\`${
           effectiveWorkstream != null && effectiveWorkstream !== ''
             ? ` (workstream \`${effectiveWorkstream}\`${inferred != null ? ", from the round's run.json" : workstream == null || workstream === '' ? ', remembered from an earlier call in this session' : ''})`
-            : ' (unscoped)'
+            : isWrite && priorWorkstream != null && priorWorkstream !== ''
+              ? ` (unscoped). ⚠ The previous call used workstream \`${priorWorkstream}\`, and its rounds read \`findings.${priorWorkstream}.json\`, so they will NOT see this write; pass \`run_dir\` or \`workstream: "${priorWorkstream}"\` to file it there`
+              : ' (unscoped)'
         }._`;
 
         // Appended to EVERY action, not just `check`. The path is the one
