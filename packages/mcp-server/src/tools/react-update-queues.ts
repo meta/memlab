@@ -26,6 +26,11 @@ import type {ProbeFinding} from '../probe-findings.js';
 import {structuredResult} from '../structured.js';
 import {fitSlope} from '../slope-stats.js';
 import {sourceOfNode} from './module-attribution.js';
+import {
+  compactRetainerHops,
+  formatCompactHops,
+  pathEdgeSteps,
+} from './retainer-trace.js';
 import {findModuleSpans} from './module-source.js';
 import fs from 'fs';
 import {z} from 'zod';
@@ -49,6 +54,7 @@ import {
   errorResult,
   escapeRegExp,
   toolResult,
+  formatBytes,
   formatNumber,
   markdownTable,
   suggestionsSuppressed,
@@ -105,6 +111,30 @@ export function setterLabel(
   return `(no fiber) ${setter.variable}${module != null ? ` @ ${module}` : ''}`;
 }
 
+/** Longest compact retainer path printed for an owning fiber. */
+const FIBER_PATH_MAX = 240;
+
+/**
+ * The owning fiber's shortest retainer path, compact (`root → … → holder →
+ * fiber`), so a finding has the holder beside its figure without a second
+ * `memlab_retainer_trace` call.
+ */
+function fiberRetainerPath(fiber: IHeapNode | null): string | null {
+  if (fiber == null) return null;
+  const steps = pathEdgeSteps(fiber);
+  if (steps.length < 2) return null;
+  const line = `root → ${formatCompactHops(compactRetainerHops(steps))}`;
+  return line.length > FIBER_PATH_MAX
+    ? `${line.slice(0, FIBER_PATH_MAX - 1)}…`
+    : line;
+}
+
+/** `32.2 KB (40 B/record)`: a component's pending bytes and the unit cost. */
+function pendingBytesCell(bytes: number, records: number): string {
+  if (records <= 0) return '—';
+  return `${formatBytes(bytes)} (${formatBytes(Math.round(bytes / records))}/record)`;
+}
+
 /** The queue's fiber: exact from its setter's bound arguments, else searched. */
 function queueFiber(queue: IHeapNode, maxHops: number): IHeapNode | null {
   return boundFiber(queue) ?? nearestFiber(queue, maxHops);
@@ -117,6 +147,9 @@ interface SiteDetail {
   module: string | null;
   bailout: boolean | null;
   statefulOrdinal: number | null;
+  /** The owning fiber's compact retainer path, null without a fiber. */
+  fiberPath: string | null;
+  fiberId: number | null;
 }
 
 /**
@@ -137,7 +170,8 @@ function siteDetails(
   for (const b of ranked.slice(0, cap)) {
     const queue = snapshot.getNodeById(b.example);
     if (queue == null) continue;
-    const d = describeQueue(queue, queueFiber(queue, maxHops));
+    const fiber = queueFiber(queue, maxHops);
+    const d = describeQueue(queue, fiber);
     const setter = dispatchSetter(queue);
     const module =
       setter?.context != null
@@ -149,6 +183,8 @@ function siteDetails(
       module,
       bailout: d.bailout,
       statefulOrdinal: d.hook?.statefulOrdinal ?? null,
+      fiberPath: fiberRetainerPath(fiber),
+      fiberId: fiber?.id ?? null,
     });
   }
   return out;
@@ -561,6 +597,7 @@ async function ladderReport(args: {
         'Δ/cycle/queue',
         'Shape',
         'Longest chain',
+        'Pending bytes (last rung)',
         'Setter (last rung)',
       ],
       rows
@@ -575,12 +612,28 @@ async function ladderReport(args: {
           perQueuePerCycle(r.r0, r.r1, r.q1),
           seriesShape(r.series),
           formatNumber(r.longest),
+          pendingBytesCell(r.bytes, r.r1),
           siteCell(sites.get(r.name)),
         ]),
-      new Set([3, 4, 5, 6, 8]),
+      new Set([3, 4, 5, 6, 8, 9]),
     ),
     '',
   );
+  const growingPaths = rows
+    .slice(0, args.limit)
+    .filter(r => r.r1 > r.r0 && sites.get(r.name)?.fiberPath != null)
+    .slice(0, 10);
+  if (growingPaths.length > 0) {
+    lines.push(
+      '### Owning fiber retainer path (longest queue, last rung)',
+      '',
+      ...growingPaths.map(r => {
+        const site = sites.get(r.name);
+        return `- **${r.name}** fiber @${site?.fiberId}: \`${site?.fiberPath}\``;
+      }),
+      '',
+    );
+  }
   // The rows to fix first: they grow linearly and every pending record is
   // the value already rendered, so a guard at the named call removes them.
   const noOps = rows
@@ -814,15 +867,23 @@ function singleSnapshotReport(
       `${formatNumber(totalRecords)} update record(s) exist in the heap in total.`,
     '',
     markdownTable(
-      ['Component', 'Queues', 'Pending records', 'Longest chain', 'Example'],
+      [
+        'Component',
+        'Queues',
+        'Pending records',
+        'Pending bytes',
+        'Longest chain',
+        'Example',
+      ],
       shown.map(b => [
         b.component + (b.capped > 0 ? ' ⚠' : ''),
         formatNumber(b.queues),
         formatNumber(b.records),
+        pendingBytesCell(b.bytes, b.records),
         formatNumber(b.longest),
         `@${b.example}`,
       ]),
-      new Set([1, 2, 3]),
+      new Set([1, 2, 3, 4]),
     ),
     '',
   ];
@@ -839,7 +900,8 @@ function singleSnapshotReport(
   const details = shown.slice(0, 10).flatMap(b => {
     const queue = snapshot.getNodeById(b.example);
     if (queue == null) return [];
-    return [{b, d: describeQueue(queue, queueFiber(queue, max_hops))}];
+    const fiber = queueFiber(queue, max_hops);
+    return [{b, d: describeQueue(queue, fiber), fiber}];
   });
   const bailouts = details.filter(({d}) => d.bailout === true);
   if (bailouts.length > 0) {
@@ -952,6 +1014,20 @@ function singleSnapshotReport(
     if (sourceLines.length > 0) {
       lines.push('### Hook → source (served code)', '', ...sourceLines, '');
     }
+    const pathLines = details.flatMap(({b, fiber}) => {
+      const p = fiberRetainerPath(fiber);
+      return p != null && fiber != null
+        ? [`- **${b.component}** fiber @${fiber.id}: \`${p}\``]
+        : [];
+    });
+    if (pathLines.length > 0) {
+      lines.push(
+        '### Owning fiber retainer path (longest queue per component)',
+        '',
+        ...pathLines,
+        '',
+      );
+    }
   }
   if (anyCapped) {
     lines.push(
@@ -989,7 +1065,7 @@ function singleSnapshotReport(
 export function registerReactUpdateQueues(server: McpServer): void {
   server.tool(
     'memlab_react_update_queues',
-    'The React eager-bailout leak family as one report. A `useState` update whose eager comparison bails out still leaves its record on `queue.pending`, which then never drains — four separate findings in this workstream have been that same shape, and each round re-derived the same three things by hand. This returns: how many queues hold a pending chain (BREADTH), how long each chain is (LENGTH), and which component owns it. The breadth-vs-length split is the part that decides the finding — a flat queue count with growing records is accumulation in existing queues, which is the leak; a rising queue count with one record each is just more hooks mounted, which is not. Getting that backwards is the difference between a filing and a retraction. Pass `run_dir` (or `paths`) to read a WHOLE LADDER in one call: breadth and length per rung, the per-cycle rate for each component, and the breadth-vs-length verdict — otherwise that comparison has to be assembled by hand from N single-snapshot calls. The ladder table also reports `Δ/cycle/queue`, the PER-INSTANCE rate: that is the number that transfers between surfaces and predicts production cost, since `Δ/cycle` alone scales with however many instances this round happened to mount. A quotient landing on a whole number is the mechanism ("one record per instance per event") and is flagged inline. Ladder mode ranks components by the least-squares slope of their records per rung (a `LSQ slope` column with r²), so a one-rung spike does not outrank steady growth, and names, per component, the setter of its longest queue on the last rung and whether every pending update is a no-op (its action is the value already rendered, or its precomputed eager state is the hook\'s current state), and lists the linearly growing no-op `setState` sites to guard, and lists each component growing linearly as a probe finding with the fingerprint `memlab_finding_index` computes for it (`structuredContent.probe_findings`), which the leak report on the same rungs repeats. A ladder call repeating an earlier one on unchanged rungs (as after `memlab_analysis_battery`) returns that report instead of rescanning. Single-snapshot mode maps each hook to its served source when the snapshot keeps script source: the `useState` declaration (also in transpiled `_useState[1]` form) and the setter\'s call sites, with a guard hint when every pending action equals the rendered state.',
+    "The React eager-bailout leak family as one report. A `useState` update whose eager comparison bails out still leaves its record on `queue.pending`, which then never drains — four separate findings in this workstream have been that same shape, and each round re-derived the same three things by hand. This returns: how many queues hold a pending chain (BREADTH), how long each chain is (LENGTH), and which component owns it, with the self bytes of each component's pending records (and per record) and the compact retainer path of the fiber owning its longest queue. The breadth-vs-length split is the part that decides the finding — a flat queue count with growing records is accumulation in existing queues, which is the leak; a rising queue count with one record each is just more hooks mounted, which is not. Getting that backwards is the difference between a filing and a retraction. Pass `run_dir` (or `paths`) to read a WHOLE LADDER in one call: breadth and length per rung, the per-cycle rate for each component, and the breadth-vs-length verdict — otherwise that comparison has to be assembled by hand from N single-snapshot calls. The ladder table also reports `Δ/cycle/queue`, the PER-INSTANCE rate: that is the number that transfers between surfaces and predicts production cost, since `Δ/cycle` alone scales with however many instances this round happened to mount. A quotient landing on a whole number is the mechanism (\"one record per instance per event\") and is flagged inline. Ladder mode ranks components by the least-squares slope of their records per rung (a `LSQ slope` column with r²), so a one-rung spike does not outrank steady growth, and names, per component, the setter of its longest queue on the last rung and whether every pending update is a no-op (its action is the value already rendered, or its precomputed eager state is the hook's current state), and lists the linearly growing no-op `setState` sites to guard, and lists each component growing linearly as a probe finding with the fingerprint `memlab_finding_index` computes for it (`structuredContent.probe_findings`), which the leak report on the same rungs repeats. A ladder call repeating an earlier one on unchanged rungs (as after `memlab_analysis_battery`) returns that report instead of rescanning. Single-snapshot mode maps each hook to its served source when the snapshot keeps script source: the `useState` declaration (also in transpiled `_useState[1]` form) and the setter's call sites, with a guard hint when every pending action equals the rendered state.",
     {
       max_chain: z
         .number()

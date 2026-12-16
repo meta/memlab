@@ -373,7 +373,7 @@ export function productionPathItems(
 }
 
 /** memlab's shortest path to `node` (the `pathEdge` chain), root first. */
-function pathEdgeSteps(node: IHeapNode): PathStep[] {
+export function pathEdgeSteps(node: IHeapNode): PathStep[] {
   const visited = new Set<number>([node.id]);
   const steps: PathStep[] = [{node}];
   let cur: IHeapNode = node;
