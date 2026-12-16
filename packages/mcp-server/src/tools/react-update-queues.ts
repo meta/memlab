@@ -636,14 +636,13 @@ async function ladderReport(args: {
   }
   // The rows to fix first: they grow linearly and every pending record is
   // the value already rendered, so a guard at the named call removes them.
-  const noOps = rows
-    .filter(
-      r =>
-        r.r1 > r.r0 &&
-        seriesShape(r.series) === 'linear' &&
-        sites.get(r.name)?.bailout === true,
-    )
-    .slice(0, args.limit);
+  const allNoOps = rows.filter(
+    r =>
+      r.r1 > r.r0 &&
+      seriesShape(r.series) === 'linear' &&
+      sites.get(r.name)?.bailout === true,
+  );
+  const noOps = allNoOps.slice(0, args.limit);
   if (noOps.length > 0) {
     lines.push(
       `### No-op \`setState\` sites that grow linearly (${noOps.length})`,
@@ -654,6 +653,24 @@ async function ladderReport(args: {
       }),
       '',
       fixPatternPointer('noop-setstate'),
+      '',
+    );
+  }
+  const shared = sharedTriggerGroups(
+    allNoOps.map(r => ({name: r.name, rate: rate(r.r0, r.r1)})),
+  );
+  if (shared.length > 0) {
+    lines.push(
+      `### Probably one trigger (${shared.length} group(s))`,
+      '',
+      ...shared.map(
+        g =>
+          `- **${g.names.length} components at exactly ${g.rate} records/cycle, every update a no-op:** ${g.names
+            .map(n => `**${n}** (\`${sites.get(n)?.call ?? 'setState'}\`)`)
+            .join(', ')}.`,
+      ),
+      '',
+      '_Equal per-cycle rates where every pending update is a no-op usually mean one event (a document-level class or attribute change, a shared store or listener) calls each of these setters once per cycle. Find that event: guarding it once may clear every row of the group._',
       '',
     );
   }
@@ -706,6 +723,28 @@ async function ladderReport(args: {
     {probe_findings: findings},
     {snapshot: null},
   );
+}
+
+/**
+ * Components whose no-op chains grow at the very same per-cycle rate, in
+ * groups of two or more: rows that one trigger probably feeds. Rates are
+ * compared as printed (three decimals); rows without a cycle axis (`—`) or
+ * with a zero rate are never grouped.
+ */
+export function sharedTriggerGroups(
+  rows: ReadonlyArray<{name: string; rate: string}>,
+): Array<{rate: string; names: string[]}> {
+  const byRate = new Map<string, string[]>();
+  for (const r of rows) {
+    if (r.rate === '—' || Number(r.rate) <= 0) continue;
+    const names = byRate.get(r.rate) ?? [];
+    names.push(r.name);
+    byRate.set(r.rate, names);
+  }
+  return [...byRate.entries()]
+    .filter(([, names]) => names.length >= 2)
+    .map(([rate, names]) => ({rate, names}))
+    .sort((a, b) => Number(b.rate) - Number(a.rate));
 }
 
 function ladderTrailer(): string[] {
@@ -1065,7 +1104,7 @@ function singleSnapshotReport(
 export function registerReactUpdateQueues(server: McpServer): void {
   server.tool(
     'memlab_react_update_queues',
-    "The React eager-bailout leak family as one report. A `useState` update whose eager comparison bails out still leaves its record on `queue.pending`, which then never drains — four separate findings in this workstream have been that same shape, and each round re-derived the same three things by hand. This returns: how many queues hold a pending chain (BREADTH), how long each chain is (LENGTH), and which component owns it, with the self bytes of each component's pending records (and per record) and the compact retainer path of the fiber owning its longest queue. The breadth-vs-length split is the part that decides the finding — a flat queue count with growing records is accumulation in existing queues, which is the leak; a rising queue count with one record each is just more hooks mounted, which is not. Getting that backwards is the difference between a filing and a retraction. Pass `run_dir` (or `paths`) to read a WHOLE LADDER in one call: breadth and length per rung, the per-cycle rate for each component, and the breadth-vs-length verdict — otherwise that comparison has to be assembled by hand from N single-snapshot calls. The ladder table also reports `Δ/cycle/queue`, the PER-INSTANCE rate: that is the number that transfers between surfaces and predicts production cost, since `Δ/cycle` alone scales with however many instances this round happened to mount. A quotient landing on a whole number is the mechanism (\"one record per instance per event\") and is flagged inline. Ladder mode ranks components by the least-squares slope of their records per rung (a `LSQ slope` column with r²), so a one-rung spike does not outrank steady growth, and names, per component, the setter of its longest queue on the last rung and whether every pending update is a no-op (its action is the value already rendered, or its precomputed eager state is the hook's current state), and lists the linearly growing no-op `setState` sites to guard, and lists each component growing linearly as a probe finding with the fingerprint `memlab_finding_index` computes for it (`structuredContent.probe_findings`), which the leak report on the same rungs repeats. A ladder call repeating an earlier one on unchanged rungs (as after `memlab_analysis_battery`) returns that report instead of rescanning. Single-snapshot mode maps each hook to its served source when the snapshot keeps script source: the `useState` declaration (also in transpiled `_useState[1]` form) and the setter's call sites, with a guard hint when every pending action equals the rendered state.",
+    "The React eager-bailout leak family as one report. A `useState` update whose eager comparison bails out still leaves its record on `queue.pending`, which then never drains — four separate findings in this workstream have been that same shape, and each round re-derived the same three things by hand. This returns: how many queues hold a pending chain (BREADTH), how long each chain is (LENGTH), and which component owns it, with the self bytes of each component's pending records (and per record) and the compact retainer path of the fiber owning its longest queue. The breadth-vs-length split is the part that decides the finding — a flat queue count with growing records is accumulation in existing queues, which is the leak; a rising queue count with one record each is just more hooks mounted, which is not. Getting that backwards is the difference between a filing and a retraction. Pass `run_dir` (or `paths`) to read a WHOLE LADDER in one call: breadth and length per rung, the per-cycle rate for each component, and the breadth-vs-length verdict — otherwise that comparison has to be assembled by hand from N single-snapshot calls. The ladder table also reports `Δ/cycle/queue`, the PER-INSTANCE rate: that is the number that transfers between surfaces and predicts production cost, since `Δ/cycle` alone scales with however many instances this round happened to mount. A quotient landing on a whole number is the mechanism (\"one record per instance per event\") and is flagged inline. Ladder mode ranks components by the least-squares slope of their records per rung (a `LSQ slope` column with r²), so a one-rung spike does not outrank steady growth, and names, per component, the setter of its longest queue on the last rung and whether every pending update is a no-op (its action is the value already rendered, or its precomputed eager state is the hook's current state), and lists the linearly growing no-op `setState` sites to guard (grouping those at exactly the same per-cycle rate as probably one trigger), and lists each component growing linearly as a probe finding with the fingerprint `memlab_finding_index` computes for it (`structuredContent.probe_findings`), which the leak report on the same rungs repeats. A ladder call repeating an earlier one on unchanged rungs (as after `memlab_analysis_battery`) returns that report instead of rescanning. Single-snapshot mode maps each hook to its served source when the snapshot keeps script source: the `useState` declaration (also in transpiled `_useState[1]` form) and the setter's call sites, with a guard hint when every pending action equals the rendered state.",
     {
       max_chain: z
         .number()
