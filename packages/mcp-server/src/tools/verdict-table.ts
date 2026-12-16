@@ -621,7 +621,10 @@ export function verdictRows(
         ? ownerOf(snapshot, c.exampleId)
         : {owner: '—', kind: 'unknown' as const};
     const artifact = artifactOf(c);
-    const family = annotator?.match(...familyKeys(c)) ?? null;
+    // The owner path too: a minified class (`rc`) names nothing a family can
+    // key on, but the buffer that holds it does (`history`).
+    const keys = [...familyKeys(c), ...(owner !== '—' ? [owner] : [])];
+    const family = annotator?.match(...keys) ?? null;
     const {type, name} = splitClassKey(c.key);
     const gate = leakGate({
       kind: c.kind,
@@ -644,8 +647,7 @@ export function verdictRows(
       ownerKind,
       artifact,
       family,
-      knownFamily:
-        family != null ? (annotator?.note(...familyKeys(c)) ?? null) : null,
+      knownFamily: family != null ? (annotator?.note(...keys) ?? null) : null,
       gate,
       bound: null,
       classKey: c.kind === 'class' ? c.key : null,
