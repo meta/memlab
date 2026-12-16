@@ -32,9 +32,8 @@ import {z} from 'zod';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(here, '..', 'dist');
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
-const {registerVerdictTable, rowPopulationName} = await load(
-  'tools/verdict-table.js',
-);
+const {registerVerdictTable, rowPopulationName, uniqueRowPopulationName} =
+  await load('tools/verdict-table.js');
 const {registerRetainerSummary} = await load('tools/retainer-summary.js');
 const {getPopulation} = await load('result-handles.js');
 const {installAnalysisGuardrail} = await load('guardrail.js');
@@ -113,4 +112,13 @@ test('retainer_summary reads the saved population on that rung', async () => {
   });
   assert.ok(!res.isError, text(res));
   assert.match(text(res), /__savedRowFixture|SavedRowFixture/);
+});
+
+test('two rows with one label get two population names', () => {
+  const used = new Set();
+  const a = uniqueRowPopulationName('class', 'Foo', 'object::Foo', used);
+  const b = uniqueRowPopulationName('class', 'Foo', 'closure::Foo', used);
+  assert.equal(a, 'vt:class:Foo');
+  assert.equal(b, 'vt:class:Foo [closure::Foo]');
+  assert.notEqual(a, b);
 });

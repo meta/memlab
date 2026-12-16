@@ -501,6 +501,24 @@ export function rowPopulationName(kind: string, label: string): string {
 }
 
 /**
+ * `rowPopulationName`, made unique within one table: two rows can share a
+ * label (an object and a closure both named `Foo`), and the second save would
+ * otherwise replace the first row's population. A repeat label gets the
+ * row's key, which tells them apart.
+ */
+export function uniqueRowPopulationName(
+  kind: string,
+  label: string,
+  key: string,
+  used: Set<string>,
+): string {
+  let name = rowPopulationName(kind, label);
+  if (used.has(name)) name = rowPopulationName(kind, `${label} [${key}]`);
+  used.add(name);
+  return name;
+}
+
+/**
  * The node ids of each class, detached-element and listener row in
  * `snapshot`, keyed by candidate (`kind\0key`), from one pass over its
  * nodes. Other kinds are not node sets of one class.
@@ -1317,10 +1335,16 @@ export async function computeVerdictTable(
           if (select == null) {
             const rungLabel = path.basename(last.label);
             const idsOf = rowNodeIds(snap, cands);
+            const used = new Set<string>();
             cands.forEach((c, i) => {
               const ids = idsOf.get(c);
               if (ids == null || ids.length === 0) return;
-              const name = rowPopulationName(c.kind, c.label);
+              const name = uniqueRowPopulationName(
+                c.kind,
+                c.label,
+                c.key,
+                used,
+              );
               savePopulationAcross(name, [
                 {label: rungLabel, handle: null, file: last.localPath, ids},
               ]);
