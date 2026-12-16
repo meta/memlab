@@ -112,6 +112,51 @@ test('every failure is reported, and a hung check times out', async () => {
   fs.rmSync(dir, {recursive: true, force: true});
 });
 
+test('a check that cannot start is a failure, not a crash', async () => {
+  const lines = [];
+  const missing = path.join(
+    os.tmpdir(),
+    `memlab-run-checks-gone-${process.pid}`,
+  );
+  const [r] = await runAll([{name: 'gone.mjs', args: ['gone.mjs']}], {
+    jobs: 1,
+    timeout: 5,
+    cwd: missing,
+    log: l => lines.push(l),
+  });
+  assert.equal(r.ok, false);
+  assert.match(r.output, /ENOENT/);
+  assert.equal(lines.length, 1);
+});
+
+test('the timeout holds when a check leaves a process holding its output', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'memlab-run-checks-'));
+  const pidFile = path.join(dir, 'grandchild.pid');
+  fs.writeFileSync(
+    path.join(dir, 'spawner.mjs'),
+    `import {spawn} from 'child_process';
+import fs from 'fs';
+const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+  stdio: 'inherit',
+});
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(c.pid));
+setInterval(() => {}, 1000);`,
+  );
+  const started = Date.now();
+  const [r] = await runAll([{name: 'spawner.mjs', args: ['spawner.mjs']}], {
+    jobs: 1,
+    timeout: 2,
+    cwd: dir,
+    log: () => {},
+  });
+  try {
+    process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL');
+  } catch {}
+  assert.equal(r.timedOut, true);
+  assert.ok(Date.now() - started < 10_000);
+  fs.rmSync(dir, {recursive: true, force: true});
+});
+
 test('a setup no check can run in stops the run with one message', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memlab-preflight-'));
   const pkg = path.join(root, 'pkg');

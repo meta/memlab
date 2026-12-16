@@ -199,22 +199,32 @@ function runOne(job, timeoutMs, cwd) {
     child.stdout.on('data', d => (output += d));
     child.stderr.on('data', d => (output += d));
     let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGKILL');
-    }, timeoutMs);
-    child.on('close', (code, signal) => {
+    let settled = false;
+    const finish = (code, signal, error) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      if (error != null) output += `\nrun-checks: ${error.message}`;
       resolve({
         ...job,
-        ok: code === 0 && !timedOut,
+        ok: code === 0 && !timedOut && error == null,
         code,
         signal,
         timedOut,
         seconds: (Date.now() - started) / 1000,
         output,
       });
-    });
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+      // A process the check started can hold the pipes open past the
+      // check's own exit, and 'close' waits for them.
+      child.stdout.destroy();
+      child.stderr.destroy();
+    }, timeoutMs);
+    child.on('error', e => finish(null, null, e));
+    child.on('close', (code, signal) => finish(code, signal, null));
   });
 }
 
@@ -237,7 +247,7 @@ export async function runAll(
           ? `TIMEOUT after ${timeout}s`
           : r.ok
             ? 'ok'
-            : `FAIL (exit ${r.code ?? r.signal})`;
+            : `FAIL (exit ${r.code ?? r.signal ?? 'none'})`;
         log(
           `${how.padEnd(12)} ${r.seconds.toFixed(1).padStart(6)}s  ${r.name}`,
         );
