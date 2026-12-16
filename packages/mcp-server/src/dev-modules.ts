@@ -353,13 +353,16 @@ export function devShareOf(rows: readonly DevShareRow[]): {
 export function devShareLine(
   rows: readonly DevShareRow[],
   measured: boolean,
+  limit?: number,
 ): string {
   const {devBytes: dev, growthBytes: growth, rows: counted} = devShareOf(rows);
   if (counted === 0) {
     return '**Dev-only share of growth: 0 B** — no listed class grew in bytes.';
   }
   const share = dev / growth;
-  const of = `of +${formatBytes(growth)} across ${formatNumber(counted)} growing class(es)`;
+  // Over the classes listed: another `limit` gives another share.
+  const listed = limit != null ? ` listed (\`limit: ${limit}\`)` : '';
+  const of = `of +${formatBytes(growth)} across ${formatNumber(counted)} growing class(es)${listed}`;
   if (!measured) {
     return `**Dev-only share of growth: 0 B (0%)** ${of} — no dev or automation root in the final snapshot.`;
   }

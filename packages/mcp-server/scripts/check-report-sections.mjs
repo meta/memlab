@@ -37,6 +37,7 @@ const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
 const {splitSections, reportDigest, selectSections} =
   await load('report-sections.js');
 const {pageInfo} = await load('structured.js');
+const {terseText} = await load('terse-output.js');
 const {paginate, decodePageToken} = await load('pagination.js');
 const {registerLeakReport} = await load('tools/leak-report.js');
 const {registerHuntReport} = await load('tools/hunt-report.js');
@@ -183,11 +184,15 @@ test('leak_report: the default is the whole report; a digest is shorter', async 
     await run({run_dir: dir, auto_baseline: false, sections: ['digest']}),
   );
   assert.match(full, /\| SectionsFixture/);
-  assert.doesNotMatch(full, /_Sections: /);
+  assert.doesNotMatch(full, /^- Sections: /m);
   assert.ok(digest.length < full.length, `${digest.length} vs ${full.length}`);
   assert.match(digest, /## Leak report \(4 snapshots\)/);
   assert.match(digest, /\*\*Dev-only share of growth/);
-  assert.match(digest, /_Sections: `summary`/);
+  assert.match(digest, /^- Sections: `summary`/m);
+  // The terse output memlab-cli applies keeps the list of sections.
+  assert.match(terseText(digest), /^- Sections: `summary`/m);
+  // Headline counts say which rows they were counted over.
+  assert.match(digest, /growing class\(es\) listed \(`limit: 10`\)/);
 });
 
 test('hunt_report: the digest takes its table from the rung ladder', async () => {

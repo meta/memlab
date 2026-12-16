@@ -90,8 +90,13 @@ function firstTable(lines: readonly string[], rows: number): string[] {
     : kept;
 }
 
+/**
+ * The list of sections, as a list item: an italic note this long was dropped
+ * by the terse output (memlab-cli scripts, `serve`), and the digest lost the
+ * names it promises.
+ */
 function footer(sections: readonly ReportSection[]): string {
-  return `_Sections: ${sections.map(s => `\`${s.name}\``).join(', ')}. Pass \`sections: ["<name>", …]\` for those in full, or \`sections: ["all"]\` for the whole report._`;
+  return `- Sections: ${sections.map(s => `\`${s.name}\``).join(', ')}. Pass \`sections: ["<name>", …]\` for those in full, or \`sections: ["all"]\` for the whole report.`;
 }
 
 /**

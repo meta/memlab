@@ -139,6 +139,32 @@ test('a settle rung on a new document is not comparable, in the table and the se
   }
 });
 
+test('the settle line says which rows it counted', async () => {
+  let schema;
+  let handler;
+  registerLeakReport({
+    tool: (_name, _description, shape, cb) => {
+      schema = z.object(shape);
+      handler = cb;
+    },
+  });
+  const result = await handler(
+    schema.parse({
+      run_dir: dir,
+      auto_baseline: false,
+      compact: false,
+      limit: 100,
+    }),
+    {},
+  );
+  const text = result.content.map(c => c.text ?? '').join('\n');
+  assert.match(
+    text,
+    /^\*\*Settle: \d+ class\(es\) HELD \/ \d+ DRAINED\*\* of the \d+ grower\(s\) listed \(`limit: 100`\), against `/m,
+    text,
+  );
+});
+
 const {documentSlotChain, documentSlotNote} = await import(
   pathToFileURL(path.join(dist, 'tools/leak-report.js')).href
 );

@@ -1777,7 +1777,7 @@ export function registerLeakReport(server: McpServer): void {
           DEV_SHARE_AT,
           0,
           '',
-          devShareLine(devShareRows, showDevOnly),
+          devShareLine(devShareRows, showDevOnly, limit),
         );
         // Only when something was actually flagged: an all-`—` column on every
         // report is the cost of a check that usually finds nothing.
@@ -2428,7 +2428,10 @@ export function registerLeakReport(server: McpServer): void {
           lines.push(
             '',
             `**Settle: ${formatNumber(heldClasses)} class(es) HELD / ${formatNumber(drainedClasses)} DRAINED** ` +
-              `(against \`${(settlePath as string).replace(/^.*\//, '')}\`). ` +
+              // Counted over the rows listed, so a call with another
+              // `limit` (the battery passes 14) gives other numbers.
+              `of the ${formatNumber(candidates.length)} grower(s) listed (\`limit: ${limit}\`), ` +
+              `against \`${(settlePath as string).replace(/^.*\//, '')}\`. ` +
               // One-directional, and with the candidate count beside it.
               // "Only the HELD rows are candidates" reads as "every HELD row
               // is a candidate", which is a different and false claim: HELD
