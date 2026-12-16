@@ -681,7 +681,7 @@ export function registerRetainerTrace(server: McpServer): void {
         .optional()
         .default(false)
         .describe(
-          'Expand the elided middle: show every node on the path instead of collapsing consecutive V8/internal runs, repeating async-continuation ladders (Promise → Context → Generator), repeating multi-hop patterns (a scope chain `closure → context → closure → context`, printed once with its repeat count) and, past 41 steps, everything but the first and last 20. Use when the interesting library/application boundary is hidden inside a "… N internal node(s) …" or "… N async continuation frames …" gap.',
+          'Expand the elided middle: show every node on the path instead of collapsing consecutive V8/internal runs, repeating async-continuation ladders (Promise → Context → Generator), repeating multi-hop patterns (a scope chain `closure → context → closure → context`, printed once with its repeat count) and, past 41 steps, everything but the first and last 20. Use when the interesting library/application boundary is hidden inside a "… N internal node(s) …" or "… N async continuation frames …" gap. Implies `compact: false`: with both passed, the full expanded trace is printed.',
         ),
       exclude_dev: z
         .boolean()
@@ -702,7 +702,7 @@ export function registerRetainerTrace(server: McpServer): void {
         .optional()
         .default(false)
         .describe(
-          'Shortest mode: print only the app-meaningful nodes on one line (root → … → holder → object; `system /` internals, `(…)` and synthetic nodes, V8 storage and plain `Array` hops skipped, their edges joined as `.items[3]`), then one "Fix: cut …" sentence naming the holder and the edge to cut, or "No holder on this path" when only roots and V8 internals hold it. Default false (the full trace).',
+          'Shortest mode: print only the app-meaningful nodes on one line (root → … → holder → object; `system /` internals, `(…)` and synthetic nodes, V8 storage and plain `Array` hops skipped, their edges joined as `.items[3]`), then one "Fix: cut …" sentence naming the holder and the edge to cut, or "No holder on this path" when only roots and V8 internals hold it. Default false (the full trace). Ignored when `expand: true` is passed.',
         ),
     },
     async ({
@@ -881,7 +881,7 @@ export function registerRetainerTrace(server: McpServer): void {
           edgeName: item.edgeName != null ? String(item.edgeName) : undefined,
         }));
 
-        if (compact) {
+        if (compact && !expand) {
           const hops = compactRetainerHops(reverseItems);
           const holders = countIndependentHolders(
             hops.length >= 2 ? hops[cutHopIndex(hops)].node : node,

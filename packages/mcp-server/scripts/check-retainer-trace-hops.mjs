@@ -305,6 +305,25 @@ test('the default trace has no compact line or fix sentence', async () => {
   assert.doesNotMatch(text, /compact \(/);
 });
 
+test('expand: true overrides compact: true and prints every hop', async () => {
+  const leaf = findNode(
+    n => n.name === 'NestedLeafFixture' && n.type === 'object',
+  );
+  const expanded = await callTool(registerRetainerTrace, {
+    node_id: leaf.id,
+    expand: true,
+  });
+  const both = await callTool(registerRetainerTrace, {
+    node_id: leaf.id,
+    expand: true,
+    compact: true,
+  });
+  assert.doesNotMatch(both, /compact \(/);
+  assert.doesNotMatch(both, /^root → /m);
+  assert.doesNotMatch(both, /internal folded where marked/);
+  assert.equal(both, expanded);
+});
+
 test('compact: a root or V8 internal is never forced in as the holder to cut', () => {
   const fake = (id, name, type) => ({
     id,
