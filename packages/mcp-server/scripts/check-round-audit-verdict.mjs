@@ -558,10 +558,48 @@ test('server-side gates are verified from gate_state.json, not assumed', () => {
     'caveat',
   );
 
+  // An older runner wrote an in-page `verified: 0` on a server-gated round:
+  // still judged from gate_state.json, never "0/5 ... read back" at ok.
+  const legacy = gating(
+    auditManifest({
+      ...serverSide(),
+      gating_summary: {...serverSide().gating_summary, verified: 0},
+    }),
+  );
+  assert.equal(legacy.status, 'caveat');
+  assert.match(legacy.detail, /^0\/5 declared gate\(s\) verified out of band/);
+
   // A runner that applied its gates in-page keeps its own summary.
   assert.equal(gating(auditManifest(base(), state)).status, 'ok');
   assert.match(
     gating(auditManifest(base(), state)).detail,
     /^1\/1 prop\(s\) verified in-page/,
   );
+});
+
+test('in-page gating: props not read back caveat the row', () => {
+  const gating = summary =>
+    auditManifest({
+      ...base(),
+      gating_mechanism: 'abprop',
+      gating_summary: summary,
+    }).checks.find(c => c.name === 'gating');
+  const zero = gating({declared: 6, verified: 0, absent: 0});
+  assert.equal(zero.status, 'caveat');
+  assert.match(
+    zero.detail,
+    /^0\/6 prop\(s\) verified in-page\. 6 declared prop\(s\) were not read back/,
+  );
+  assert.doesNotMatch(zero.detail, /every declared prop applied/);
+  const all = gating({declared: 6, verified: 6, absent: 0});
+  assert.equal(all.status, 'ok');
+  assert.match(all.detail, /every declared prop applied and read back/);
+  const absent = gating({
+    declared: 6,
+    verified: 5,
+    absent: 1,
+    absent_props: ['p6'],
+  });
+  assert.equal(absent.status, 'caveat');
+  assert.doesNotMatch(absent.detail, /not read back/);
 });

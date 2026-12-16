@@ -536,26 +536,36 @@ export function auditManifest(
   // reported "0/0 prop(s) verified in-page. The round ran with every declared
   // prop applied and read back." at status `ok` — a clean bill for a round that
   // gated nothing. It belongs with the no-summary case below, which says so.
+  // A server-gated round is judged from gate_state.json even when its
+  // summary carries an in-page `verified` count (an older runner wrote 0
+  // there): nothing was applied in-page to count.
   if (
     summary?.declared != null &&
     summary.declared > 0 &&
-    summary.verified == null &&
-    (m.gating_mechanism === 'gk_allowlist' || summary.server_side != null)
+    (m.gating_mechanism === 'gk_allowlist' ||
+      (summary.verified == null && summary.server_side != null))
   ) {
     checks.push(outOfBandGatingCheck(summary, external, abArms(m) != null));
   } else if (summary?.declared != null && summary.declared > 0) {
     const verified = summary.verified ?? 0;
     const absent = summary.absent ?? 0;
+    // Declared props neither read back nor absent from the build: unverified.
+    const unverified = Math.max(0, summary.declared - verified - absent);
     checks.push({
       name: 'gating',
-      status: absent > 0 ? 'caveat' : 'ok',
+      status: absent > 0 || unverified > 0 ? 'caveat' : 'ok',
       detail:
         `${verified}/${summary.declared} prop(s) verified in-page` +
         (absent > 0
           ? `, ${absent} absent from this build's registry (${(summary.absent_props ?? []).join(', ')}). ` +
             'Absent is not failed — the prop does not exist in this build — but a round compared against ' +
             'one where it did exist is not comparing the same configuration.'
-          : '. The round ran with every declared prop applied and read back.'),
+          : '') +
+        (unverified > 0
+          ? `${absent > 0 ? ' ' : '. '}${unverified} declared prop(s) were not read back, so the round cannot show they were applied.`
+          : absent > 0
+            ? ''
+            : '. The round ran with every declared prop applied and read back.'),
     });
   } else if (externalCount > 0) {
     // Verified out of band and recorded in gate_state.json.
