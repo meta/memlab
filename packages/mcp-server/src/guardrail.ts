@@ -72,7 +72,7 @@ import {
   ScanTimeoutError,
 } from './analysis-budget.js';
 import {errorResult, toolResult} from './utils.js';
-import {markdownToJson, terseText} from './terse-output.js';
+import {markdownToJson, rowsFormatParam, terseText} from './terse-output.js';
 import {getRegisteredTool, recordToolHandler} from './tool-registry.js';
 import {translateAliases} from './param-aliases.js';
 import {noteRunJsonRead} from './run-manifest.js';
@@ -439,6 +439,11 @@ export const ROW_JSON_TOOLS = new Set([
   'memlab_largest_objects',
   'memlab_class_histogram',
   'memlab_diff_snapshots',
+  'memlab_query_objects',
+  'memlab_find_nodes_by_class',
+  'memlab_retainer_trace',
+  'memlab_shape_histogram',
+  'memlab_duplicated_strings',
 ]);
 
 function wantsJson(name: string, params: unknown): boolean {
@@ -466,9 +471,21 @@ function jsonOutput(name: string, params: unknown, result: unknown): unknown {
   }
   if (ROW_JSON_TOOLS.has(name)) {
     const rows = r.structuredContent;
-    if (rows != null && typeof rows === 'object') {
-      r.content = [{type: 'text', text: JSON.stringify({tool: name, ...rows})}];
-    }
+    // A reply with no rows (a node with no path, say) is still JSON.
+    const message = r.content
+      .filter(c => c.type === 'text' && typeof c.text === 'string')
+      .map(c => c.text)
+      .join('\n\n');
+    r.content = [
+      {
+        type: 'text',
+        text: JSON.stringify(
+          rows != null && typeof rows === 'object'
+            ? {tool: name, ...rows}
+            : {tool: name, message},
+        ),
+      },
+    ];
     return result;
   }
   const markdown = r.content
@@ -653,6 +670,11 @@ export function installAnalysisGuardrail(server: McpServer): void {
       // `timeout_ms` the shape does not name never reaches the budget below.
       if (shape != null && !('timeout_ms' in shape)) {
         shape.timeout_ms = timeoutParam();
+      }
+      // Declared here for every typed-rows tool, so the list below and the
+      // tools' schemas cannot drift apart.
+      if (shape != null && ROW_JSON_TOOLS.has(name) && !('format' in shape)) {
+        shape.format = rowsFormatParam;
       }
       if (
         shape != null &&
