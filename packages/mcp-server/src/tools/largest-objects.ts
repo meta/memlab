@@ -90,11 +90,14 @@ export function ownerFamily(
  * it when both are of one family; of another family, it counts in its own
  * and its bytes leave the family of the candidate holding it, so a request
  * store under a shared timer list is a request-store row, not a share of the
- * timer list's.
+ * timer list's. The moved bytes leave the owner of the candidate whose row
+ * counts them, whatever order equal-sized candidates come in.
  */
 export function ownerRollUp(
   snapshot: IHeapSnapshot,
   candidates: readonly IHeapNode[],
+  familyOf: (node: IHeapNode) => {family: string; owner: string} = node =>
+    ownerFamily(snapshot, node),
 ): Array<{
   family: string;
   objects: number;
@@ -107,7 +110,7 @@ export function ownerRollUp(
   const famOf = (n: IHeapNode) => {
     let f = ownerOf.get(n.id);
     if (f == null) {
-      f = ownerFamily(snapshot, n);
+      f = familyOf(n);
       ownerOf.set(n.id, f);
     }
     return f;
@@ -129,35 +132,51 @@ export function ownerRollUp(
     }
     return f;
   };
+  // The nearest candidate each candidate sits inside, if any.
+  const holderOf = new Map<number, IHeapNode>();
   for (const node of candidates) {
-    let holder: IHeapNode | null = null;
     let up: IHeapNode | null = node.dominatorNode ?? null;
     for (let i = 0; up != null && i < 500; i++) {
       const hit = byId.get(up.id);
       if (hit != null) {
-        holder = hit;
+        holderOf.set(node.id, hit);
         break;
       }
       const next: IHeapNode | null = up.dominatorNode ?? null;
       if (next == null || next.id === up.id) break;
       up = next;
     }
+  }
+  // The candidate whose row counts `node`'s bytes: the topmost of the chain
+  // of same-family candidates it sits inside.
+  const countedAt = (node: IHeapNode): IHeapNode => {
+    let cur = node;
+    for (let i = 0; i < 500; i++) {
+      const h = holderOf.get(cur.id);
+      if (h == null || famOf(h).family !== famOf(cur).family) break;
+      cur = h;
+    }
+    return cur;
+  };
+  const moved: Array<{from: IHeapNode; bytes: number}> = [];
+  for (const node of candidates) {
+    const holder = holderOf.get(node.id);
     const own = famOf(node);
     if (holder != null && famOf(holder).family === own.family) continue;
     if (holder != null) {
-      const h = famOf(holder);
-      const hf = familyRow(h.family, holder);
-      hf.retained -= node.retainedSize;
-      const prior = hf.owners.get(h.owner);
-      if (prior != null) {
-        hf.owners.set(h.owner, Math.max(0, prior - node.retainedSize));
-      }
+      moved.push({from: countedAt(holder), bytes: node.retainedSize});
     }
     const f = familyRow(own.family, node);
     f.objects++;
     f.retained += node.retainedSize;
     f.owners.set(own.owner, (f.owners.get(own.owner) ?? 0) + node.retainedSize);
     if (node.retainedSize > f.largest.retainedSize) f.largest = node;
+  }
+  for (const {from, bytes} of moved) {
+    const h = famOf(from);
+    const hf = familyRow(h.family, from);
+    hf.retained -= bytes;
+    hf.owners.set(h.owner, (hf.owners.get(h.owner) ?? 0) - bytes);
   }
   return [...families.entries()]
     .filter(([, f]) => f.objects > 0)
@@ -168,7 +187,7 @@ export function ownerRollUp(
       owners: [...f.owners.entries()]
         .sort((a, b) => b[1] - a[1])
         .slice(0, 3)
-        .map(([owner, retained]) => ({owner, retained})),
+        .map(([owner, retained]) => ({owner, retained: Math.max(0, retained)})),
       largest: f.largest.id,
     }))
     .sort((a, b) => b.retained - a.retained);

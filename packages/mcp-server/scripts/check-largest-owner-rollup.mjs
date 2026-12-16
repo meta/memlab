@@ -36,7 +36,9 @@ if (!fs.existsSync(path.join(dist, 'tools', 'largest-objects.js'))) {
   process.exit(1);
 }
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
-const {registerLargestObjects} = await load('tools/largest-objects.js');
+const {registerLargestObjects, ownerRollUp} = await load(
+  'tools/largest-objects.js',
+);
 const {withSnapshotAt} = await load('snapshot-borrow.js');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'largest-rollup-'));
@@ -100,4 +102,38 @@ test('request stores roll up into one row; a shared global is its own', async ()
   assert.ok(storeBytes > 3 * 4000 * 60, String(storeBytes));
   assert.ok(storeBytes < 3 * 4000 * 400, String(storeBytes));
   assert.match(text, /\| request store \(async-local\) \|/);
+});
+
+test('bytes moved to another family leave the owner whose row counts them', () => {
+  const node = (id, retainedSize, dominatorNode, family, owner) => ({
+    id,
+    retainedSize,
+    dominatorNode,
+    fam: {family, owner},
+  });
+  const roll = candidates =>
+    Object.fromEntries(
+      ownerRollUp(null, candidates, n => n.fam).map(r => [
+        r.family,
+        {
+          retained: r.retained,
+          owners: Object.fromEntries(r.owners.map(o => [o.owner, o.retained])),
+        },
+      ]),
+    );
+  // The holder of the moved object is itself counted with its ancestor.
+  const a = node(1, 1000, null, 'module', 'module:a');
+  const h = node(2, 600, a, 'module', 'module:h');
+  const c = node(3, 400, h, 'request store', 'store');
+  assert.deepEqual(roll([a, h, c]), {
+    module: {retained: 600, owners: {'module:a': 600}},
+    'request store': {retained: 400, owners: {store: 400}},
+  });
+  // Equal retained sizes: the nested object may come first.
+  const top = node(4, 500, null, 'module', 'module:t');
+  const inner = node(5, 500, top, 'request store', 'store');
+  assert.deepEqual(roll([inner, top]), {
+    'request store': {retained: 500, owners: {store: 500}},
+    module: {retained: 0, owners: {'module:t': 0}},
+  });
 });
