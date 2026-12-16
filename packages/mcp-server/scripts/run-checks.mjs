@@ -52,6 +52,8 @@ export const SLOW = {
   'check-leak-report-bounded.mjs': 'about 4 minutes: real heap snapshots',
   'check-settle-ladders.mjs':
     'about 4 minutes: split and settled ladders of real heap snapshots',
+  'check-verdict-table.mjs':
+    'about 4 minutes: verdict and validate calls over a 5-rung ladder of real heap snapshots',
 };
 
 export function discoverChecks(scriptsDir = here) {

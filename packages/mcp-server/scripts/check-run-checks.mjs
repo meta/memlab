@@ -57,6 +57,11 @@ test('the opt-in and test-pkg checks stay out of test-units', () => {
     assert.ok(!found.includes(f), f);
 });
 
+test('the checks that take minutes are marked slow', () => {
+  for (const f of ['check-settle-ladders.mjs', 'check-verdict-table.mjs'])
+    assert.ok(f in SLOW, f);
+});
+
 test('--only, --fast and --slow select, and slow checks start first', () => {
   const slow = Object.keys(SLOW)[0];
   const checks = ['check-a.mjs', slow, 'check-b.mjs'];
