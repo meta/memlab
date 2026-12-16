@@ -20,7 +20,9 @@
  * read from its own copies when another group holds the same value;
  * over-cap duplication is split by copies per value, with a fix per group;
  * `daily_sweep` screens several files, one row each, and a row's verdict
- * is its first sentence, shortened at a word boundary.
+ * is its first sentence, shortened at a word boundary. Copies under two
+ * fields of one record (a raw and a parsed form) are told apart from sibling
+ * records and get a keep-one-copy fix.
  *
  *   npm run build-pkg && node scripts/check-intern-opportunities.mjs
  *
@@ -232,6 +234,16 @@ const inFlightSharedValue = snapshotWith('inflight-shared', () => {
   })();
   return {kept, release};
 });
+
+// Each record keeps every value twice, under its own `raw` and `parsed`
+// fields.
+const rawAndParsed = snapshotWith('fields', () =>
+  Array.from({length: 1500}, (_, i) => ({
+    id: i,
+    raw: {msg: mk('msg', i), n: i},
+    parsed: {msg: mk('msg', i), n: i},
+  })),
+);
 
 // Rows as arrays (a query result in rowsAsArray form): each index is a column.
 const columnar = snapshotWith('columnar', () =>
@@ -484,4 +496,15 @@ test('cross-load groups in other buckets do not take every layout slot', async (
     /^Verdict: mostly \*\*cross-load\*\* .* NOT a double buffer — the copies of a sample value sit in sibling records \(`\["run-\d+"\]` and `\["run-\d+"\]`\)/m,
     text,
   );
+});
+
+test('copies under two fields of one record: keep one copy, not a pool', async () => {
+  const text = await run(rawAndParsed, {min_savings: 10000});
+  assert.match(
+    text,
+    /^- `\.msg` on `[^`]*` \(2\.0×\): the copies of a sample value sit in two fields \(`\.(raw|parsed)` and `\.(raw|parsed)`\) of one record, global:__internFixture_fields[^:]*: the record keeps the value twice, typically as a raw and a parsed form\. Keep one copy/m,
+    text,
+  );
+  assert.doesNotMatch(text, /retention\/concurrency bug/, text);
+  assert.doesNotMatch(text, /sibling records/, text);
 });

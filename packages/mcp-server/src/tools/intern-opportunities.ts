@@ -417,12 +417,14 @@ const IN_FLIGHT_SAMPLES = 3;
  * Where the copies of one duplicated value sit, read from two of them:
  * `datasets` when their dominator chains meet above two holders that each
  * retain a large share of the group (two generations of one dataset, a
- * double buffer); `records` when they meet above two small holders (the same
- * value copied into sibling records of one collection, a structural
- * duplication that a retention fix does not touch).
+ * double buffer); `fields` when they meet at one record that holds them under
+ * two of its own named fields (a raw and a parsed form of one record);
+ * `records` when they meet above two other small holders (the same value
+ * copied into sibling records of one collection, a structural duplication
+ * that a retention fix does not touch).
  */
 export interface CopyLayout {
-  kind: 'datasets' | 'records';
+  kind: 'datasets' | 'fields' | 'records';
   /** The owning root: where the two copies' dominator chains meet. */
   root: string;
   /** How each side hangs off it (`.stale`, `["run-5"]`), when named. */
@@ -431,6 +433,33 @@ export interface CopyLayout {
 
 /** A side retaining this share of the group's bytes is a whole dataset. */
 const DATASET_SHARE = 0.25;
+
+/**
+ * A record has a few named fields; an object with more is read as a
+ * dictionary of records keyed by name, whose entries are sibling records.
+ */
+const RECORD_FIELDS_MAX = 32;
+
+const COLLECTION_NAME = /^(Array|Map|Set|WeakMap|WeakSet|system \/ .*)$/;
+
+/** The field of `meet` that holds `side` directly, or null. */
+function ownField(meet: IHeapNode, side: IHeapNode): string | null {
+  const e = side.pathEdge ?? null;
+  if (e == null || e.type !== 'property' || e.fromNode.id !== meet.id) {
+    return null;
+  }
+  return String(e.name_or_index);
+}
+
+/** Whether `meet` reads as one record rather than a collection of them. */
+function isRecord(meet: IHeapNode): boolean {
+  if (meet.type !== 'object' || COLLECTION_NAME.test(meet.name)) return false;
+  let fields = 0;
+  for (const e of meet.references) {
+    if (e.type === 'property' && e.name_or_index !== '__proto__') fields++;
+  }
+  return fields <= RECORD_FIELDS_MAX;
+}
 
 export function copyLayout(
   snapshot: IHeapSnapshot,
@@ -448,8 +477,17 @@ export function copyLayout(
   if (met == null) return null;
   const [a, b] = met.sides;
   const floor = groupBytes * DATASET_SHARE;
+  const fieldA = ownField(met.meet, a);
+  const fieldB = ownField(met.meet, b);
   const kind =
-    a.retainedSize >= floor && b.retainedSize >= floor ? 'datasets' : 'records';
+    a.retainedSize >= floor && b.retainedSize >= floor
+      ? 'datasets'
+      : fieldA != null &&
+          fieldB != null &&
+          fieldA !== fieldB &&
+          isRecord(met.meet)
+        ? 'fields'
+        : 'records';
   return {
     kind,
     root: `${pathLabelWithSource(snapshot, met.meet)} (@${met.meet.id} ${met.meet.name || met.meet.type})`,
@@ -464,9 +502,23 @@ function sidesText(l: CopyLayout): string {
 
 /** One clause for a verdict line: where a group's copies sit. */
 export function layoutClause(l: CopyLayout): string {
-  return l.kind === 'datasets'
-    ? `the copies of a sample value sit in two datasets${sidesText(l)} under ${l.root}`
-    : `the copies of a sample value sit in sibling records${sidesText(l)} of one collection, ${l.root}: each record holds its own copy, which is structural duplication, not two generations`;
+  if (l.kind === 'datasets') {
+    return `the copies of a sample value sit in two datasets${sidesText(l)} under ${l.root}`;
+  }
+  if (l.kind === 'fields') {
+    return `the copies of a sample value sit in two fields${sidesText(l)} of one record, ${l.root}: the record keeps the value twice, typically as a raw and a parsed form. Keep one copy (store only the parsed form, or drop the raw field once it is parsed); no intern pool, shared or per request, replaces that`;
+  }
+  return `the copies of a sample value sit in sibling records${sidesText(l)} of one collection, ${l.root}: each record holds its own copy, which is structural duplication, not two generations`;
+}
+
+/**
+ * The fix sentence of a structural (~2×, not double-buffer) verdict, after
+ * its layout clause; a `fields` clause already names its fix.
+ */
+function structuralFix(l: CopyLayout): string {
+  return l.kind === 'fields'
+    ? ''
+    : ' Fix it where the records are built: intern the values at construction, or share one list between the records.';
 }
 
 type ToolReply = ReturnType<typeof toolResult>;
@@ -619,7 +671,7 @@ export function registerInternOpportunities(server: McpServer): void {
   server.tool(
     'memlab_intern_opportunities',
     'Identify string interning opportunities by grouping duplicated strings by the property name and parent object shape that holds them. Shows total savings per (property × shape) combination — the key metric for deciding where to add a string interning pool. Also surfaces ARRAY-ELEMENT / columnar duplication (strings held as elements of a rowsAsArray / string[][] result buffer — a common Nest mysql2/Drizzle shape) as first-class groups keyed by column index and array-owner shape (a list held by a property, such as `Run.job_ids[]`, is one group over all its indexes, shown as `[0..8]`), folded into the within-load headline; these are marked with a filled square and fixed by interning at the array-construction/parse site. The within-load figure is split at the canonical 128-char intern cap into cappable (<=128 chars, what the recommended fix reclaims) vs over-cap (longer strings the cap skips), so the headline matches what a compliant fix actually reclaims. Replaces the manual workflow of: duplicated_strings → retainer_summary → codebase grep. ' +
-      'For each cross-load group it reads where two copies of a value it holds twice (else of its top value) sit, two datasets (a double buffer) or sibling records of one collection (structural duplication), and names the owning root, so the ~2× retention-bug verdict is given only for the former. ' +
+      'For each cross-load group it reads where two copies of a value it holds twice (else of its top value) sit, two datasets (a double buffer), two fields of one record (a raw and a parsed form: keep one copy) or sibling records of one collection (structural duplication), and names the owning root, so the ~2× retention-bug verdict is given only for the former. ' +
       'Retention-aware: flags groups whose duplicated instances are ALSO held by another structure (e.g. a raw array/matrix) as "co-retained" — interning the property there reclaims ~0, so the savings are reported separately and you must dedupe the shared source instead. ' +
       'The headline "within-load capturable" figure also excludes framework/infra-owned strings (HTTP headers, cookies, auth tokens, Next.js URL/cache context), in-flight groups held only through pending async work (a suspended async function or generator, a pending promise: a transient working set), measurement-harness content (the CDP/devtools bridge injected to drive the session — an injected bundle can be the single largest "opportunity" in a driven snapshot while reclaiming nothing in production), and low-ROI groups (high-cardinality + long strings, where the intern pool costs more than it saves), reporting each in its own bucket; and it flags concatenated-string (rope) buildup, which is accumulation rather than duplication and cannot be interned. ' +
       '⚠ Full-heap scan (builds string-duplication groups) — slow and memory-heavy on very large heaps (millions of nodes); raise min_copies / min_savings to bound it.',
@@ -1412,7 +1464,8 @@ export function registerInternOpportunities(server: McpServer): void {
               !g.coRetained &&
               !g.inFlight &&
               isExactlyTwoX(g) &&
-              layouts.get(g)?.kind !== 'records',
+              layouts.get(g)?.kind !== 'records' &&
+              layouts.get(g)?.kind !== 'fields',
           )
           .reduce((sum, g) => sum + g.savingsIfInterned, 0);
         const topCrossLoad = shown.find(g => layouts.has(g));
@@ -1422,7 +1475,8 @@ export function registerInternOpportunities(server: McpServer): void {
           g =>
             bucketOf(g) === 'crossLoad' &&
             isExactlyTwoX(g) &&
-            layouts.get(g)?.kind === 'records',
+            (layouts.get(g)?.kind === 'records' ||
+              layouts.get(g)?.kind === 'fields'),
         );
         const structuralTwoX = structuralGroups.reduce(
           (sum, g) => sum + g.savingsIfInterned,
@@ -1469,7 +1523,7 @@ export function registerInternOpportunities(server: McpServer): void {
           crossLoadSavings >= harnessSavings &&
           crossLoadSavings >= inFlightSavings
         ) {
-          verdict = `Verdict: mostly **cross-load** (${formatBytes(crossLoadSavings)}), ${formatBytes(structuralTwoX)} of it at ~2.0× but NOT a double buffer — ${layoutClause(structuralLayout)}. Fix it where the records are built: intern the values at construction, or share one list between the records.`;
+          verdict = `Verdict: mostly **cross-load** (${formatBytes(crossLoadSavings)}), ${formatBytes(structuralTwoX)} of it at ~2.0× but NOT a double buffer — ${layoutClause(structuralLayout)}.${structuralFix(structuralLayout)}`;
         } else if (
           coRetainedSavings >= withinLoadSavings &&
           coRetainedSavings >= crossLoadSavings &&
