@@ -76,6 +76,11 @@ import {markdownToJson, terseText} from './terse-output.js';
 import {getRegisteredTool, recordToolHandler} from './tool-registry.js';
 import {translateAliases} from './param-aliases.js';
 import {noteRunJsonRead} from './run-manifest.js';
+import {
+  spannedIsolates,
+  spanningRecordFields,
+  withSpanningCaveat,
+} from './spanning-caveat.js';
 import {resolveRoundDir} from './round-index.js';
 import {withSegmentEach} from './segment-each.js';
 import {
@@ -674,6 +679,8 @@ export function installAnalysisGuardrail(server: McpServer): void {
         // otherwise. Read an optional per-call timeout_ms off the params.
         const params = hArgs[0];
         noteRoundRead(params);
+        const spans = spannedIsolates(params);
+        const spanFields = spanningRecordFields(spans);
         const override =
           params && typeof params === 'object' && 'timeout_ms' in params
             ? (params as {timeout_ms?: unknown}).timeout_ms
@@ -713,21 +720,24 @@ export function installAnalysisGuardrail(server: McpServer): void {
             reparsed?: {count: number; ms: number},
             shownNow = true,
           ): unknown =>
-            wantsJson(name, params)
-              ? jsonOutput(name, params, result)
-              : withFeedbackPointer(
-                  name,
-                  withRungLine(
-                    shownNow
-                      ? trimStandingNotes(terseOutput(name, result))
-                      : terseOutput(name, result),
-                    rungs.parsed,
-                    rungs.cached,
-                    evicted,
-                    reparsed,
+            withSpanningCaveat(
+              wantsJson(name, params)
+                ? jsonOutput(name, params, result)
+                : withFeedbackPointer(
+                    name,
+                    withRungLine(
+                      shownNow
+                        ? trimStandingNotes(terseOutput(name, result))
+                        : terseOutput(name, result),
+                      rungs.parsed,
+                      rungs.cached,
+                      evicted,
+                      reparsed,
+                    ),
+                    () => recordFiles().length > 0,
                   ),
-                  () => recordFiles().length > 0,
-                );
+              spans,
+            );
           const est = shouldAutoJob(name, params);
           const key = est != null ? jobKey(name, params) : null;
           const running = key != null ? runningJobFor(key) : null;
@@ -748,12 +758,16 @@ export function installAnalysisGuardrail(server: McpServer): void {
                     await runWithRungStats(() =>
                       withFileSizeLimit(fileLimitOf(params), () =>
                         runWithReadScope(() =>
-                          withToolCallRecord(name, params, async () =>
-                            ref != null
-                              ? withSnapshotRef(ref, () =>
-                                  inner(params, jobExtra),
-                                )
-                              : inner(params, jobExtra),
+                          withToolCallRecord(
+                            name,
+                            params,
+                            async () =>
+                              ref != null
+                                ? withSnapshotRef(ref, () =>
+                                    inner(params, jobExtra),
+                                  )
+                                : inner(params, jobExtra),
+                            spanFields,
                           ),
                         ),
                       ),
@@ -804,10 +818,14 @@ export function installAnalysisGuardrail(server: McpServer): void {
               () =>
                 withFileSizeLimit(fileLimitOf(params), () =>
                   runWithReadScope(() =>
-                    withToolCallRecord(name, params, async () =>
-                      ref != null
-                        ? withSnapshotRef(ref, () => inner(...hArgs))
-                        : inner(...hArgs),
+                    withToolCallRecord(
+                      name,
+                      params,
+                      async () =>
+                        ref != null
+                          ? withSnapshotRef(ref, () => inner(...hArgs))
+                          : inner(...hArgs),
+                      spanFields,
                     ),
                   ),
                 ),

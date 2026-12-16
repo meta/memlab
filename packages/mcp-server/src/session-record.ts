@@ -410,6 +410,7 @@ export async function withToolCallRecord<T>(
   tool: string,
   params: unknown,
   call: () => Promise<T>,
+  extra: Record<string, unknown> = {},
 ): Promise<T> {
   noteAnalysisBackend(tool, params);
   if (recordFiles().length === 0) {
@@ -430,6 +431,7 @@ export async function withToolCallRecord<T>(
       ms: Date.now() - started,
       is_error: isError,
       ...evalCallFields(tool, params),
+      ...extra,
     });
   }
 }
