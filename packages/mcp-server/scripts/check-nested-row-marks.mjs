@@ -60,8 +60,16 @@ test('insideMark and nestedRowsNote', () => {
     insideMark({nearest: {rank: 2, id: 9, pct: 41}}),
     'inside #2 (41%) · ',
   );
+  assert.equal(
+    insideMark({nearest: {rank: 2, id: 9, pct: 41}}, 'id'),
+    'inside @9 (41%) · ',
+  );
   assert.equal(nestedRowsNote(0), null);
   assert.match(nestedRowsNote(3), /^_3 row\(s\) marked `inside #k \(NN%\)`/);
+  assert.match(
+    nestedRowsNote(3, 'id'),
+    /^_3 row\(s\) marked `inside @id \(NN%\)`/,
+  );
 });
 
 function fakeServer() {
@@ -125,11 +133,16 @@ test('sweep marks the inner object inside the outer one', async () => {
   assert.match(t, /row\(s\) marked `inside #k \(NN%\)`/);
 });
 
-test('quick_diagnosis marks it too', async () => {
+test('quick_diagnosis marks it by the ID it shows, having no row numbers', async () => {
   const t = text(await call('memlab_quick_diagnosis', {top_objects: 20}));
   const inner = rowOf(t, 'NestedInnerFixture');
   assert.ok(inner !== '', t.slice(0, 3000));
-  assert.match(inner, /inside #\d+ \(\d+%\)/);
+  const outer = rowOf(t, 'NestedOuterFixture');
+  const outerId = /^\| (@\d+) /.exec(outer)?.[1];
+  assert.ok(outerId != null, t.slice(0, 3000));
+  assert.ok(inner.includes(`inside ${outerId} (`), inner);
+  assert.doesNotMatch(t, /inside #/);
+  assert.match(t, /row\(s\) marked `inside @id \(NN%\)`/);
 });
 
 test('cleanup', () => {
