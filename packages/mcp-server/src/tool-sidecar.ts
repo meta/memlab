@@ -90,7 +90,10 @@ export function buildToolSidecar(
 ): ToolSidecar {
   const status = /^(ERROR|❌|Error:)/.test(text.trimStart()) ? 'error' : 'ok';
   const report = markdownToJson(tool, text);
-  const finding = report.sections.flatMap(s => s.verdicts)[0];
+  // A bold label that heads a legend (`**Kind:**`) says nothing by itself.
+  const finding = report.sections
+    .flatMap(s => s.verdicts)
+    .find(v => !/^[^:]{1,40}:$/.test(v.trim()));
   const prose =
     report.sections.flatMap(s => s.text)[0] ??
     text.split('\n').find(l => l.trim() !== '' && !l.startsWith('#'));

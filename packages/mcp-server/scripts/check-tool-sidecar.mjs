@@ -93,6 +93,27 @@ test('a report becomes verdict, headline and its main table', () => {
   assert.deepEqual(s.structured, {trace_targets: [{class: 'Promise', id: 7}]});
 });
 
+test('a bold legend label is not the headline', () => {
+  const s = buildToolSidecar(
+    't',
+    't',
+    [
+      'Cache analysis: 6 large collection(s), 6.9 MB total held',
+      '',
+      '| ID | Kind |',
+      '|---|---|',
+      '| @1 | collection |',
+      '',
+      '**Kind:**',
+      '- **cache-like** — named like a cache.',
+    ].join('\n'),
+  );
+  assert.equal(
+    s.headline,
+    'Cache analysis: 6 large collection(s), 6.9 MB total held',
+  );
+});
+
 test('a sidecar is bounded in rows, cells and bytes', () => {
   const wide = 'x'.repeat(5000);
   const rows = Array.from({length: 400}, (_, i) => `| r${i} | ${wide} |`);
