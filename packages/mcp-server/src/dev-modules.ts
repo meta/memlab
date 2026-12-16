@@ -318,6 +318,8 @@ export interface DevShareRow {
   netBytes: number;
   /** 0..1, or null when the row's dev share was not measured. */
   devShare: number | null;
+  /** The row is tagged dev-only or flag-gated MODULE (its instances run only behind one). */
+  nonProdModule?: boolean;
 }
 
 /** Past this share of the growth, the headline says the round is mostly a dev-build artifact. */
@@ -331,17 +333,55 @@ export function devShareOf(rows: readonly DevShareRow[]): {
   devBytes: number;
   growthBytes: number;
   rows: number;
+  /** `devBytes` plus the whole growth of the rows tagged dev-only or flag-gated MODULE. */
+  nonProdBytes: number;
+  /** Growing rows tagged dev-only or flag-gated MODULE. */
+  moduleRows: number;
 } {
   let growthBytes = 0;
   let devBytes = 0;
+  let nonProdBytes = 0;
   let counted = 0;
+  let moduleRows = 0;
   for (const r of rows) {
     if (!(r.netBytes > 0)) continue;
     growthBytes += r.netBytes;
     counted++;
-    devBytes += r.netBytes * Math.min(1, Math.max(0, r.devShare ?? 0));
+    const dev = r.netBytes * Math.min(1, Math.max(0, r.devShare ?? 0));
+    devBytes += dev;
+    if (r.nonProdModule === true) moduleRows++;
+    nonProdBytes += r.nonProdModule === true ? r.netBytes : dev;
   }
-  return {devBytes: Math.round(devBytes), growthBytes, rows: counted};
+  return {
+    devBytes: Math.round(devBytes),
+    growthBytes,
+    rows: counted,
+    nonProdBytes: Math.round(nonProdBytes),
+    moduleRows,
+  };
+}
+
+/**
+ * Rows tagged dev-only or flag-gated MODULE are held by ordinary references,
+ * so the dev-ROOT share does not count them, though a production user does
+ * not carry them either. Their share goes inside the bold headline, which a
+ * terse reader keeps whole, and the explanation after it.
+ */
+function nonProdParts(
+  nonProd: number,
+  growth: number,
+  moduleRows: number,
+): {head: string; tail: string} {
+  if (moduleRows === 0) return {head: '', tail: ''};
+  const share = nonProd / growth;
+  return {
+    head: `; ${formatBytes(nonProd)} (${(share * 100).toFixed(0)}%) counting ${formatNumber(moduleRows)} dev-only or flag-gated MODULE row(s)`,
+    tail:
+      ' Those rows are counted whole: their instances run only behind a dev-only module or a flag that is off in production.' +
+      (share >= DEV_SHARE_WARN
+        ? ' Most of this growth is not what a production user runs: set those rows aside (or replicate with the module or flag off) before quoting the total.'
+        : ''),
+  };
 }
 
 /**
@@ -355,7 +395,13 @@ export function devShareLine(
   measured: boolean,
   limit?: number,
 ): string {
-  const {devBytes: dev, growthBytes: growth, rows: counted} = devShareOf(rows);
+  const {
+    devBytes: dev,
+    growthBytes: growth,
+    rows: counted,
+    nonProdBytes,
+    moduleRows,
+  } = devShareOf(rows);
   if (counted === 0) {
     return '**Dev-only share of growth: 0 B** — no listed class grew in bytes.';
   }
@@ -363,14 +409,16 @@ export function devShareLine(
   // Over the classes listed: another `limit` gives another share.
   const listed = limit != null ? ` listed (\`limit: ${limit}\`)` : '';
   const of = `of +${formatBytes(growth)} across ${formatNumber(counted)} growing class(es)${listed}`;
+  const np = nonProdParts(nonProdBytes, growth, moduleRows);
   if (!measured) {
-    return `**Dev-only share of growth: 0 B (0%)** ${of} — no dev or automation root in the final snapshot.`;
+    return `**Dev-only share of growth: 0 B (0%)${np.head}** ${of} — no dev or automation root in the final snapshot.${np.tail}`;
   }
   return (
-    `**Dev-only share of growth: ${formatBytes(dev)} (${(share * 100).toFixed(0)}%)** ${of}, held only through dev tooling (each class's net bytes × its dev-only instance share); a production build does not carry it.` +
+    `**Dev-only share of growth: ${formatBytes(dev)} (${(share * 100).toFixed(0)}%)${np.head}** ${of}, held only through dev tooling (each class's net bytes × its dev-only instance share); a production build does not carry it.` +
     (share >= DEV_SHARE_WARN
       ? ' Most of this growth is a development-build artifact: replicate on a production-like build before filing.'
-      : '')
+      : '') +
+    np.tail
   );
 }
 

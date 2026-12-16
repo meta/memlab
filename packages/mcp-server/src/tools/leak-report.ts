@@ -1788,6 +1788,10 @@ export function registerLeakReport(server: McpServer): void {
 
         const perCycle = cycles != null && cycles > 0;
         const showDevOnly = reached != null;
+        const MIN_PROVENANCE_SAMPLE = 3;
+        const isDevModuleOnly = (e: Evidence): boolean =>
+          e.provSampled >= MIN_PROVENANCE_SAMPLE &&
+          e.devModule + e.gatedModule >= DEV_ONLY_SHARE * e.provSampled;
         const devShareRows = candidates.map(r => {
           const ev = evidence.get(r.key);
           return {
@@ -1796,6 +1800,7 @@ export function registerLeakReport(server: McpServer): void {
               showDevOnly && ev != null && ev.total > 0
                 ? ev.devOnly / ev.total
                 : null,
+            nonProdModule: ev != null && isDevModuleOnly(ev),
           };
         });
         const devGrowth = {
@@ -1810,10 +1815,6 @@ export function registerLeakReport(server: McpServer): void {
         );
         // Only when something was actually flagged: an all-`—` column on every
         // report is the cost of a check that usually finds nothing.
-        const MIN_PROVENANCE_SAMPLE = 3;
-        const isDevModuleOnly = (e: Evidence): boolean =>
-          e.provSampled >= MIN_PROVENANCE_SAMPLE &&
-          e.devModule + e.gatedModule >= DEV_ONLY_SHARE * e.provSampled;
         // The same rule the VERDICT uses, not "any sample hit at all". A
         // lone 1-of-8 hit is below the share and the minimum sample, so it
         // produces no verdict and no banner — but it still forced the

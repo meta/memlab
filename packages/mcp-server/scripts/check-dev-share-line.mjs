@@ -35,8 +35,9 @@ if (!fs.existsSync(path.join(dist, 'dev-modules.js'))) {
   process.exit(1);
 }
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
-const {devShareLine, devShareLineOfRound, DEV_SHARE_LINE_RE} =
+const {devShareLine, devShareLineOfRound, devShareOf, DEV_SHARE_LINE_RE} =
   await load('dev-modules.js');
+const {terseText} = await load('terse-output.js');
 const {registerLeakReport} = await load('tools/leak-report.js');
 const {registerHuntReport} = await load('tools/hunt-report.js');
 const {registerRoundDigest} = await load('tools/round-digest.js');
@@ -80,6 +81,34 @@ test('the share is each row’s net bytes times its dev-only instance share', ()
     /: 0 B \(0%\)\*\* of \+4\.0 MB .*no dev or automation root/,
   );
   assert.match(devShareLine([], true), /: 0 B\*\* — no listed class grew/);
+});
+
+test('rows tagged dev-only or flag-gated MODULE count whole in the bold headline', () => {
+  const rows = [
+    {netBytes: 1 * MB, devShare: 0.5},
+    {netBytes: 6 * MB, devShare: 0, nonProdModule: true},
+    {netBytes: 1 * MB, devShare: 0},
+  ];
+  const line = devShareLine(rows, true);
+  assert.match(
+    line,
+    /^\*\*Dev-only share of growth: 512\.0 KB \(6%\); 6\.5 MB \(81%\) counting 1 dev-only or flag-gated MODULE row\(s\)\*\* of \+8\.0 MB/,
+  );
+  assert.match(line, /not what a production user runs/);
+  assert.match(line, DEV_SHARE_LINE_RE);
+  // The terse filter keeps the bold head, so the number survives it.
+  assert.match(terseText(`# R\n\n${line}\n`), /6\.5 MB \(81%\) counting 1/);
+  const of = devShareOf(rows);
+  assert.equal(of.moduleRows, 1);
+  assert.equal(of.nonProdBytes, Math.round(6.5 * MB));
+  // No dev root: the module rows still count.
+  const unmeasured = rows.map(r => ({...r, devShare: null}));
+  assert.match(
+    devShareLine(unmeasured, false),
+    /0 B \(0%\); 6\.0 MB \(75%\) counting 1/,
+  );
+  // No tagged row: the headline is unchanged.
+  assert.doesNotMatch(devShareLine(rows.slice(0, 1), true), /MODULE/);
 });
 
 class GrowingFixture {
