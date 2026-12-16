@@ -49,13 +49,35 @@ class TrackedSourceFixture {
   }
 }
 const trackedSubscribers = new Set();
-globalThis.__trackedKeep = () => trackedSubscribers.size;
+// A function created per item: its name is carried only by closures.
+const closureHandlers = [];
+const singleStartHandlers = [];
+const delayedInstances = [];
+class DelayedClassFixture {}
+globalThis.__trackedKeep = () =>
+  trackedSubscribers.size +
+  closureHandlers.length +
+  singleStartHandlers.length +
+  delayedInstances.length +
+  DelayedClassFixture.name.length;
 // Written while the module loads, before any test has parsed a snapshot
 // into this heap, so the three rungs stay small enough to walk quickly.
 const classHypFiles = [0, 1, 2].map(i => {
+  while (delayedInstances.length < i * 20) {
+    delayedInstances.push(new DelayedClassFixture());
+  }
+  while (singleStartHandlers.length < 1 + i * 20) {
+    const slot = singleStartHandlers.length;
+    singleStartHandlers.push(function singleStartHandlerFixture() {
+      return slot;
+    });
+  }
   while (trackedSubscribers.size < 20 + i * 20) {
     const src = new TrackedSourceFixture(trackedSubscribers.size);
     trackedSubscribers.add(() => src.i);
+    closureHandlers.push(function closureOnlyHandlerFixture() {
+      return src.i;
+    });
   }
   return v8.writeHeapSnapshot(path.join(tmp, `class_hyp_${i}.heapsnapshot`));
 });
@@ -338,6 +360,59 @@ test('memlab_hypothesis class_name: generated predicates all compile', () => {
     // eslint-disable-next-line no-new-func
     assert.doesNotThrow(() => new Function('node', `return ${s.predicate};`));
   }
+});
+
+async function classHypothesisText(className) {
+  let shape;
+  let handler;
+  registerHypothesis({
+    tool: (...a) => {
+      shape = a[2];
+      handler = a.at(-1);
+    },
+  });
+  const res = await handler(
+    z.object(shape).parse({paths: classHypFiles, class_name: className}),
+  );
+  assert.ok(!res.isError, res.content.map(c => c.text ?? '').join('\n'));
+  return res.content.map(c => c.text ?? '').join('\n');
+}
+
+function classPopulationRow(text, className) {
+  return text.split('\n').find(l => l.startsWith(`| all ${className}`)) ?? '';
+}
+
+test('memlab_hypothesis class_name: a closure-only name counts its closures', async () => {
+  const name = 'closureOnlyHandlerFixture';
+  const text = await classHypothesisText(name);
+  assert.match(
+    classPopulationRow(text, name),
+    /\| \+40 +\| ↑ every step/,
+    text,
+  );
+  assert.match(text, /names only closures in the first rung/);
+});
+
+test('memlab_hypothesis class_name: later instances are counted instead of a constructor', async () => {
+  const name = 'DelayedClassFixture';
+  const text = await classHypothesisText(name);
+  assert.match(
+    classPopulationRow(text, name),
+    /\| +0 +\| +20 +\| +40 +\|/,
+    text,
+  );
+  assert.doesNotMatch(text, /names only closures in the first rung/);
+});
+
+test('memlab_hypothesis class_name: a closure population can start with one', async () => {
+  const name = 'singleStartHandlerFixture';
+  const text = await classHypothesisText(name);
+  assert.match(
+    classPopulationRow(text, name),
+    /\| +1 +\| +21 +\| +41 +\|/,
+    text,
+  );
+  assert.match(text, /names only closures in the first rung/);
 });
 
 test('memlab_hypothesis class_name: two classes never share a label', () => {

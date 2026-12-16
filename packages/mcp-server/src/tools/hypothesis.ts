@@ -322,7 +322,10 @@ const CAPTURERS_FN = `(n) => {
  * mechanism that holds the new instances. The first row counts every
  * instance, for scale.
  */
-export function classHypotheses(className: string): Array<{
+export function classHypotheses(
+  className: string,
+  closures = false,
+): Array<{
   label: string;
   predicate: string;
   expect?: Expectation;
@@ -331,7 +334,11 @@ export function classHypotheses(className: string): Array<{
   // watched hypotheses are keyed by label, and two classes watched in one
   // run must not share one.
   const c = JSON.stringify(className);
-  const is = `node.name === ${c} && !/string|^closure$|^code$/.test(node.type)`;
+  // A class's instances, not the constructor V8 names after it; for a name
+  // only closures carry (`closures`), the closures are the population.
+  const is = closures
+    ? `node.name === ${c} && node.type === 'closure'`
+    : `node.name === ${c} && !/string|^closure$|^code$/.test(node.type)`;
   const holders = `(${HOLDERS_FN})`;
   const capturers = `(${CAPTURERS_FN})`;
   return [
@@ -367,6 +374,26 @@ export function classHypotheses(className: string): Array<{
       expect: 'grows',
     },
   ];
+}
+
+/**
+ * How many nodes named `className` are instances, and how many closures. A
+ * name only closures carry (a function created per use, such as an event
+ * handler) is a closure population, and the instance-only predicates counted
+ * zero of it.
+ */
+export function classKinds(
+  snapshot: {nodes: {forEach(cb: (n: IHeapNode) => void): void}},
+  className: string,
+): {instances: number; closures: number} {
+  let instances = 0;
+  let closures = 0;
+  snapshot.nodes.forEach(node => {
+    if (node.name !== className) return;
+    if (node.type === 'closure') closures++;
+    else if (!/string|^code$/.test(node.type)) instances++;
+  });
+  return {instances, closures};
 }
 
 function resultLabel(pass: boolean | null): string {
@@ -609,7 +636,7 @@ export function registerHypothesis(server: McpServer): void {
             'Pass `predicate` (one hypothesis) or `predicates` (several tested in the same pass).',
           );
         }
-        const specs: Array<{
+        let specs: Array<{
           label: string;
           predicate: string;
           expect?: Expectation;
@@ -617,39 +644,44 @@ export function registerHypothesis(server: McpServer): void {
           ? (predicates ?? [])
           : [{label: predicate as string, predicate: predicate as string}];
 
-        const tests: Array<(node: IHeapNode, artifact: string) => boolean> = [];
-        for (const spec of specs) {
-          try {
-            // Compiled ONCE, in a context with NOTHING in it.
-            //
-            // The artifact family arrives as a second ARGUMENT rather than
-            // as a callable in the context. A host function in the context
-            // hands the predicate `fn.constructor` — a `Function` from the
-            // host realm — and `classifyArtifact.constructor('return
-            // process')()` then returns the real `process`. Passing the
-            // already-computed string keeps `artifact-classes.ts` as the one
-            // definition of those families without adding that reference.
-            //
-            // This bounds MISTAKES, not an attacker: `node` is itself a host
-            // object, so `node.constructor.constructor` reaches the same
-            // realm, and `vm` is not a security boundary in Node in any
-            // case. The predicate comes from whoever is already calling this
-            // server, who has `memlab_eval` — an arbitrary-code tool by
-            // design. The empty context is worth keeping because it makes a
-            // typo'd global fail loudly instead of resolving to something.
-            tests.push(
-              vm.runInNewContext(
-                `(function(node, artifact){ return !!(${spec.predicate}); })`,
-                vm.createContext(Object.create(null)),
-                {timeout: 1000},
-              ) as (node: IHeapNode, artifact: string) => boolean,
-            );
-          } catch (e) {
-            return errorResult(
-              `Could not compile predicate${batch ? ` "${spec.label}"` : ''}: ${e instanceof Error ? e.message : String(e)}. It must be a JavaScript EXPRESSION over \`node\` and \`artifact\` (no statements, no return).`,
-            );
+        type Test = (node: IHeapNode, artifact: string) => boolean;
+        const compile = (list: typeof specs): Test[] | string => {
+          const out: Test[] = [];
+          for (const spec of list) {
+            try {
+              // Compiled ONCE, in a context with NOTHING in it.
+              //
+              // The artifact family arrives as a second ARGUMENT rather than
+              // as a callable in the context. A host function in the context
+              // hands the predicate `fn.constructor` — a `Function` from the
+              // host realm — and `classifyArtifact.constructor('return
+              // process')()` then returns the real `process`. Passing the
+              // already-computed string keeps `artifact-classes.ts` as the one
+              // definition of those families without adding that reference.
+              //
+              // This bounds MISTAKES, not an attacker: `node` is itself a host
+              // object, so `node.constructor.constructor` reaches the same
+              // realm, and `vm` is not a security boundary in Node in any
+              // case. The predicate comes from whoever is already calling this
+              // server, who has `memlab_eval` — an arbitrary-code tool by
+              // design. The empty context is worth keeping because it makes a
+              // typo'd global fail loudly instead of resolving to something.
+              out.push(
+                vm.runInNewContext(
+                  `(function(node, artifact){ return !!(${spec.predicate}); })`,
+                  vm.createContext(Object.create(null)),
+                  {timeout: 1000},
+                ) as Test,
+              );
+            } catch (e) {
+              return `Could not compile predicate${batch ? ` "${spec.label}"` : ''}: ${e instanceof Error ? e.message : String(e)}. It must be a JavaScript EXPRESSION over \`node\` and \`artifact\` (no statements, no return).`;
+            }
           }
-        }
+          return out;
+        };
+        const compiled = compile(specs);
+        if (typeof compiled === 'string') return errorResult(compiled);
+        let tests = compiled;
 
         // Per rung, per predicate. One walk feeds all of them.
         const rungs: Array<{
@@ -663,6 +695,8 @@ export function registerHypothesis(server: McpServer): void {
 
         const {paths: rungPaths} = resolveLadderPaths(paths);
         let stopped: string | null = null;
+        let closureClass = false;
+        let singletonClosureOffset = 0;
         for (const [ri, p] of rungPaths.entries()) {
           const {localPath, fetchedFrom} = resolveSnapshotPath(p);
           if (!fs.existsSync(localPath)) {
@@ -683,6 +717,23 @@ export function registerHypothesis(server: McpServer): void {
           }
           const snapshot = await getFullHeapFromFile(localPath);
           scaleBudgetToHeap(snapshot.nodes.length);
+          if (ri === 0 && class_name != null && class_name !== '') {
+            const kinds = classKinds(snapshot, class_name);
+            if (kinds.instances === 0 && kinds.closures > 0) {
+              const closureSpecs = classHypotheses(class_name, true);
+              if (kinds.closures === 1) {
+                // A lone closure might be a constructor whose instances appear later.
+                singletonClosureOffset = specs.length;
+                specs = [...specs, ...closureSpecs];
+              } else {
+                specs = closureSpecs;
+                closureClass = true;
+              }
+              const again = compile(specs);
+              if (typeof again === 'string') return errorResult(again);
+              tests = again;
+            }
+          }
           const matched = specs.map(() => 0);
           const selfBytes = specs.map(() => 0);
           const examples: Array<number | null> = specs.map(() => null);
@@ -764,6 +815,19 @@ export function registerHypothesis(server: McpServer): void {
             `⚠ Analysis stopped at the ${limitS}s analysis budget ${stopped}; no rung was counted. Pass a larger \`timeout_ms\` (0 disables the budget).`,
           );
         }
+        if (singletonClosureOffset > 0) {
+          // The first predicate counts the entire instance population.
+          closureClass = rungs.every(rung => rung.matched[0] === 0);
+          const start = closureClass ? singletonClosureOffset : 0;
+          const end = start + singletonClosureOffset;
+          specs = specs.slice(start, end);
+          for (const rung of rungs) {
+            rung.matched = rung.matched.slice(start, end);
+            rung.examples = rung.examples.slice(start, end);
+            rung.selfBytes = rung.selfBytes.slice(start, end);
+            rung.shapes = rung.shapes.slice(start, end);
+          }
+        }
         const lines: string[] = [];
         if (stopped != null) {
           lines.push(
@@ -844,6 +908,12 @@ export function registerHypothesis(server: McpServer): void {
             lines.push(
               '',
               `_Each row is one way \`${class_name}\` instances can be held, expected to grow: a PASS names a mechanism holding the new instances, and its example id is the node to \`memlab_retainer_trace\`. The holder checks look one level up (two through V8 storage), so a FAIL rules out only that direct holder._`,
+              ...(closureClass
+                ? [
+                    '',
+                    `_\`${class_name}\` names only closures in the first rung, so the rows count those closures._`,
+                  ]
+                : []),
             );
           }
           if (anyExpect) {
