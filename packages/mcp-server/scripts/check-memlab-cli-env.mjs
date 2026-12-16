@@ -214,3 +214,39 @@ test('doctor reports the plugin version and whether its bundled server runs', ()
   assert.equal(report.plugin_version, null);
   assert.equal(report.version_match, null);
 });
+
+test('doctor text says whether the plugin matches, or that none was found', () => {
+  const plugin = path.join(tmp, 'plugin-text');
+  fs.mkdirSync(path.join(plugin, '.claude-plugin'), {recursive: true});
+  fs.mkdirSync(path.join(plugin, 'server'), {recursive: true});
+  fs.writeFileSync(
+    path.join(plugin, '.claude-plugin', 'plugin.json'),
+    JSON.stringify({name: 'p', version: '3.4.5'}),
+  );
+  fs.writeFileSync(path.join(plugin, 'server', 'memlab-cli.js'), '');
+  fs.writeFileSync(
+    path.join(plugin, 'server', 'package.json'),
+    JSON.stringify({name: 'memlab-mcp', version: '1'}),
+  );
+  const text = pluginDir =>
+    spawnSync(process.execPath, [cli, 'doctor'], {
+      env: {
+        ...process.env,
+        MEMLAB_MCP_SERVER: fake,
+        MEMLAB_PLUGIN_DIR: pluginDir,
+      },
+      encoding: 'utf8',
+    }).stdout;
+  assert.match(
+    text(plugin),
+    /^plugin: 3\.4\.5, bundles server 1 — matches the running server$/m,
+  );
+  assert.match(
+    text(path.join(tmp, 'nowhere')),
+    /^plugin: not found at .*nowhere — set MEMLAB_PLUGIN_DIR/m,
+  );
+  assert.match(
+    text(plugin),
+    /^env defaults: .*\(MEMLAB_FAMILIES_DIR=\/opt\/refs:\/home\/u\/memory, MEMLAB_FRAMEWORK_BUFFERS=\/opt\/buffers\.json\)$/m,
+  );
+});

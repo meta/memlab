@@ -591,8 +591,14 @@ async function doctor(serverPath, json) {
       const match =
         report.version_match === false
           ? ' — MISMATCH with the running server'
-          : '';
+          : report.version_match === true
+            ? ' — matches the running server'
+            : '';
       lines.push(`plugin: ${report.plugin_version}${bundled}${match}`);
+    } else {
+      lines.push(
+        `plugin: not found${process.env.MEMLAB_PLUGIN_DIR ? ` at ${process.env.MEMLAB_PLUGIN_DIR}` : ''} — set MEMLAB_PLUGIN_DIR to the plugin directory to compare its bundled server with this one`,
+      );
     }
     if (report.uploads != null) {
       lines.push(`session-record uploads: ${report.uploads.summary}`);
@@ -602,9 +608,11 @@ async function doctor(serverPath, json) {
         `env defaults: ${report.env_defaults.file} — UNREADABLE (${report.env_defaults.error}); none applied`,
       );
     } else if (report.env_defaults != null) {
-      const keys = Object.keys(report.env_defaults.applied);
+      const applied = Object.entries(report.env_defaults.applied).map(
+        ([key, value]) => `${key}=${value}`,
+      );
       lines.push(
-        `env defaults: ${report.env_defaults.file} (${keys.length > 0 ? keys.join(', ') : 'none applied: the environment sets them'})`,
+        `env defaults: ${report.env_defaults.file} (${applied.length > 0 ? applied.join(', ') : 'none applied: the environment sets them'})`,
       );
     }
     if (report.fix != null) {
