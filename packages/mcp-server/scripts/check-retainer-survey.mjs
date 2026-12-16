@@ -48,6 +48,7 @@ const {registerWhatIf} = await load('tools/what-if.js');
 const {registerCohortOwners} = await load('tools/cohort-owners.js');
 const {registerRetainerTrace} = await load('tools/retainer-trace.js');
 const {translateAliases} = await load('param-aliases.js');
+const {capEdgeName, EDGE_NAME_MAX} = await load('utils.js');
 const {withSnapshotAt} = await load('snapshot-borrow.js');
 const core = (await import('@memlab/core')).default;
 core.config.errorHandling = core.ErrorHandling.Throw;
@@ -330,6 +331,16 @@ test('retainer_summary format is read as compact', async () => {
   });
 });
 
+test('capEdgeName clips the middle and keeps both ends', () => {
+  const pair =
+    'part of key (Object @11) -> value (Array @12) pair in WeakMap (table @13)';
+  const clipped = capEdgeName(pair);
+  assert.equal(clipped.length, EDGE_NAME_MAX);
+  assert.ok(clipped.startsWith('part of key'), clipped);
+  assert.ok(clipped.endsWith('WeakMap (table @13)'), clipped);
+  assert.equal(capEdgeName('short'), 'short');
+});
+
 test('a long edge name is clipped on a path line', () => {
   const long = `cacheKey:${'x'.repeat(120)}`;
   const steps = [
@@ -341,7 +352,7 @@ test('a long edge name is clipped on a path line', () => {
     formatTraceChainCompact(steps, false),
   ]) {
     assert.ok(!line.includes(long), line);
-    assert.match(line, /cacheKey:x+… ?(-->|→) ItemFixture/, line);
+    assert.match(line, /cacheKey:x+…x+ ?(-->|→) ItemFixture/, line);
     assert.ok(line.length < 100, line);
   }
 });

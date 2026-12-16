@@ -437,7 +437,7 @@ test('compact: a long edge name is cut whole in the fix sentence, clipped only o
   );
   assert.match(
     formatCompactHops(hops),
-    /\.registeredSubscriptionCallbacksBy\w*… → /,
+    /\.registeredSubscripti…\w*ChannelFixture → /,
   );
 });
 
@@ -466,7 +466,8 @@ test('compact: a long edge name with dots or brackets is clipped on the path lin
     /`ModuleCacheFixture\.cdn\.example\.com\/static\/js\/bundles\/app\.main\.chunk\.v2\.min\.js`/,
   );
   const line = formatCompactHops(hops);
-  assert.ok(line.includes(`.${url.slice(0, 39)}… → `), line);
+  // Clipped in the middle: the file name at its end survives.
+  assert.ok(line.includes(`.${url.slice(0, 20)}…${url.slice(-19)} → `), line);
   assert.ok(!line.includes(url), line);
 });
 

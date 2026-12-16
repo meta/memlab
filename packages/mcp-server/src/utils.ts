@@ -2139,10 +2139,13 @@ export const EDGE_NAME_MAX = 40;
 /**
  * One edge name clipped for a path line. A string-keyed map entry or a
  * WeakMap pair is named by hundreds of characters, repeated on every path
- * through it.
+ * through it. The middle goes: a URL or cache key shares its start with its
+ * siblings and differs at its end, and a WeakMap pair names its table last.
  */
 export function capEdgeName(name: string, max = EDGE_NAME_MAX): string {
-  return name.length > max ? `${name.slice(0, max - 1)}…` : name;
+  if (name.length <= max) return name;
+  const tail = Math.floor((max - 1) / 2);
+  return `${name.slice(0, max - 1 - tail)}…${name.slice(-tail)}`;
 }
 
 function formatEdgeLabel(name: string, tag?: string): string {
