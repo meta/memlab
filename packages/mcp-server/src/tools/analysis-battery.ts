@@ -2414,7 +2414,9 @@ export function registerAnalysisBattery(server: McpServer): void {
         const doneFile = path.join(outDir, 'battery.done.json');
         const reportFile = path.join(outDir, 'battery.md');
         fs.rmSync(doneFile, {force: true});
-        fs.rmSync(path.join(outDir, PARTIAL_FILE), {force: true});
+        // Written at step 0 too, so a reader can tell a battery that has
+        // started from one that never ran before any step finishes.
+        writePartial(tracked);
         const ledger: LedgerEntry = {
           id: tracked.id,
           kind: 'battery',

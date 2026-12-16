@@ -242,6 +242,32 @@ function analysisDirs(dir: string): string[] {
   return out;
 }
 
+/**
+ * Where the round's analysis battery stands, from the markers it writes into
+ * its output directory: `battery.partial.json` from its start, and
+ * `battery.done.json` last.
+ */
+export function batteryStateOf(dir: string): 'not-run' | 'started' | 'done' {
+  let started = false;
+  for (const d of analysisDirs(dir)) {
+    if (fs.existsSync(path.join(d, 'battery.done.json'))) return 'done';
+    if (fs.existsSync(path.join(d, 'battery.partial.json'))) started = true;
+  }
+  return started ? 'started' : 'not-run';
+}
+
+/** The dev-only share line for a round with no battery leak report. */
+function devShareMissingLine(dir: string): string {
+  switch (batteryStateOf(dir)) {
+    case 'started':
+      return '_Dev-only share of growth: not measured yet — the analysis battery has started and has not written its leak report; call again once `battery.done.json` is written._';
+    case 'done':
+      return '_Dev-only share of growth: not measured — the analysis battery finished without a leak report (that step was skipped or failed)._';
+    default:
+      return '_Dev-only share of growth: not measured — the analysis battery has not run on this round._';
+  }
+}
+
 function readToolOutput(dir: string, tool: string): string | null {
   for (const d of analysisDirs(dir)) {
     const f = path.join(d, `${tool}.txt`);
@@ -439,8 +465,7 @@ export function registerRoundDigest(server: McpServer): void {
           // Inline under the verdict, never only in a table below it.
           ...verdictReasonLines(audit.checks),
           '',
-          devShareLineOfRound(dir) ??
-            '_Dev-only share of growth: not measured — no leak report from the analysis battery in this round._',
+          devShareLineOfRound(dir) ?? devShareMissingLine(dir),
           '',
         ];
         const reasonStatus = audit.checks.some(c => c.status === 'blocking')
@@ -790,7 +815,13 @@ function steeringItems(dir: string, m: RunManifest): SteeringItem[] {
     candidateRoutes(dir, m, leakCandidates(dir)),
   );
   const runDir = JSON.stringify(dir);
-  if (readToolOutput(dir, 'memlab_leak_report') == null && !split) {
+  // A battery that has started writes its own leak report when it reaches
+  // that step; a parallel call would only repeat the work.
+  if (
+    readToolOutput(dir, 'memlab_leak_report') == null &&
+    !split &&
+    batteryStateOf(dir) !== 'started'
+  ) {
     items.push({
       tool: 'memlab_leak_report',
       text: `\`memlab_leak_report({run_dir: ${runDir}})\``,
