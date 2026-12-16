@@ -521,6 +521,33 @@ function structuralFix(l: CopyLayout): string {
     : ' Fix it where the records are built: intern the values at construction, or share one list between the records.';
 }
 
+/**
+ * The layout a structural verdict leads with (the kind holding more of the
+ * ~2× bytes) and the text after its layout clause: its fix, and when the
+ * other kind holds bytes too, those bytes with their own fix, so `records`
+ * bytes always get the records fix even when a `fields` group leads.
+ */
+export function structuralVerdictParts(
+  parts: ReadonlyArray<{layout: CopyLayout; savings: number}>,
+): {lead: CopyLayout; tail: string} | null {
+  const bytes = (kind: CopyLayout['kind']) =>
+    parts
+      .filter(p => p.layout.kind === kind)
+      .reduce((sum, p) => sum + p.savings, 0);
+  const records = bytes('records');
+  const fields = bytes('fields');
+  const leadKind = records >= fields ? 'records' : 'fields';
+  const lead = parts.find(p => p.layout.kind === leadKind)?.layout;
+  if (lead == null) return null;
+  let tail = structuralFix(lead);
+  if (leadKind === 'records' && fields > 0) {
+    tail += ` Another ${formatBytes(fields)} sits in two fields of one record: keep one copy of each value there.`;
+  } else if (leadKind === 'fields' && records > 0) {
+    tail += ` Another ${formatBytes(records)} sits in sibling records of one collection.${structuralFix({...lead, kind: 'records'})}`;
+  }
+  return {lead, tail};
+}
+
 type ToolReply = ReturnType<typeof toolResult>;
 
 /** The parameters the per-snapshot run takes. */
@@ -1482,10 +1509,14 @@ export function registerInternOpportunities(server: McpServer): void {
           (sum, g) => sum + g.savingsIfInterned,
           0,
         );
-        const structuralLayout =
-          structuralGroups.length > 0
-            ? layouts.get(structuralGroups[0])
-            : undefined;
+        const structural = structuralVerdictParts(
+          structuralGroups.flatMap(g => {
+            const layout = layouts.get(g);
+            return layout != null
+              ? [{layout, savings: g.savingsIfInterned}]
+              : [];
+          }),
+        );
         const retentionBugSuspected =
           crossLoadDupSavings > 0 &&
           crossLoadDupSavings >= withinLoadSavings &&
@@ -1515,7 +1546,7 @@ export function registerInternOpportunities(server: McpServer): void {
           verdict = `Verdict: ⚠ likely **retention/concurrency bug** (NOT interning) — ${formatBytes(twoXCrossLoadSavings)} of cross-load duplication at ~2.0× (copies ÷ unique), i.e. two copies of the same dataset held at once (stale+fresh double-buffer / setInterval)${twoXLayout != null ? `: ${layoutClause(twoXLayout)}` : ''}. A per-request intern pool will NOT help; fix the double retention at the source.`;
         } else if (
           structuralTwoX > 0 &&
-          structuralLayout != null &&
+          structural != null &&
           crossLoadSavings >= withinLoadSavings &&
           crossLoadSavings >= coRetainedSavings &&
           crossLoadSavings >= frameworkSavings &&
@@ -1523,7 +1554,7 @@ export function registerInternOpportunities(server: McpServer): void {
           crossLoadSavings >= harnessSavings &&
           crossLoadSavings >= inFlightSavings
         ) {
-          verdict = `Verdict: mostly **cross-load** (${formatBytes(crossLoadSavings)}), ${formatBytes(structuralTwoX)} of it at ~2.0× but NOT a double buffer — ${layoutClause(structuralLayout)}.${structuralFix(structuralLayout)}`;
+          verdict = `Verdict: mostly **cross-load** (${formatBytes(crossLoadSavings)}), ${formatBytes(structuralTwoX)} of it at ~2.0× but NOT a double buffer — ${layoutClause(structural.lead)}.${structural.tail}`;
         } else if (
           coRetainedSavings >= withinLoadSavings &&
           coRetainedSavings >= crossLoadSavings &&

@@ -44,9 +44,8 @@ if (!fs.existsSync(path.join(dist, 'tools', 'intern-opportunities.js'))) {
   process.exit(1);
 }
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
-const {registerInternOpportunities, sweepVerdict} = await load(
-  'tools/intern-opportunities.js',
-);
+const {registerInternOpportunities, structuralVerdictParts, sweepVerdict} =
+  await load('tools/intern-opportunities.js');
 const {withSnapshotAt} = await load('snapshot-borrow.js');
 const core = (await import('@memlab/core')).default;
 core.config.errorHandling = core.ErrorHandling.Throw;
@@ -507,4 +506,29 @@ test('copies under two fields of one record: keep one copy, not a pool', async (
   );
   assert.doesNotMatch(text, /retention\/concurrency bug/, text);
   assert.doesNotMatch(text, /sibling records/, text);
+});
+
+test('a structural verdict led by a fields group still gives the records fix', () => {
+  const layout = kind => ({kind, root: `root-${kind}`, sides: [null, null]});
+  const mixed = structuralVerdictParts([
+    {layout: layout('fields'), savings: 1000},
+    {layout: layout('records'), savings: 50000},
+  ]);
+  assert.equal(mixed.lead.kind, 'records');
+  assert.match(mixed.tail, /^ Fix it where the records are built/);
+  assert.match(mixed.tail, /Another 1000 B sits in two fields/);
+  const fieldsLead = structuralVerdictParts([
+    {layout: layout('fields'), savings: 50000},
+    {layout: layout('records'), savings: 1000},
+  ]);
+  assert.equal(fieldsLead.lead.kind, 'fields');
+  assert.match(
+    fieldsLead.tail,
+    /^ Another 1000 B sits in sibling records of one collection\. Fix it where the records are built/,
+  );
+  const onlyFields = structuralVerdictParts([
+    {layout: layout('fields'), savings: 50000},
+  ]);
+  assert.equal(onlyFields.tail, '');
+  assert.equal(structuralVerdictParts([]), null);
 });
