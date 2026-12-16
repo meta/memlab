@@ -62,6 +62,8 @@ const whole = round('whole', []);
 
 test('only segment "all" on a split round spans isolates', () => {
   assert.equal(spannedIsolates({run_dir: split, segment: 'all'}), 2);
+  assert.equal(spannedIsolates({round: split, segment: 'all'}), 2);
+  assert.equal(spannedIsolates({round: whole, segment: 'all'}), 0);
   assert.equal(spannedIsolates({run_dir: split, segment: 0}), 0);
   assert.equal(spannedIsolates({run_dir: whole, segment: 'all'}), 0);
   assert.equal(spannedIsolates({run_dir: '/no/such/round', segment: 'all'}), 0);

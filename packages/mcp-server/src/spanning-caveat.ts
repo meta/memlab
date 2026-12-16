@@ -21,13 +21,15 @@ import {resolveRoundDir} from './round-index.js';
 /** Isolates a call's `segment: "all"` spans on a split round, else 0. */
 export function spannedIsolates(params: unknown): number {
   if (params == null || typeof params !== 'object') return 0;
-  const p = params as {segment?: unknown; run_dir?: unknown};
-  if (p.segment !== 'all' || typeof p.run_dir !== 'string' || p.run_dir === '')
-    return 0;
+  const p = params as {segment?: unknown; run_dir?: unknown; round?: unknown};
+  if (p.segment !== 'all') return 0;
+  // The same round references the guardrail resolves: `run_dir`, else `round`.
+  const ref = [p.run_dir, p.round].find(
+    r => typeof r === 'string' && r !== '',
+  ) as string | undefined;
+  if (ref == null) return 0;
   try {
-    const n = ladderSegments(
-      loadRunManifest(resolveRoundDir(p.run_dir)),
-    ).length;
+    const n = ladderSegments(loadRunManifest(resolveRoundDir(ref))).length;
     return n > 1 ? n : 0;
   } catch {
     // The tool reports a round it cannot read.
