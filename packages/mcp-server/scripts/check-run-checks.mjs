@@ -17,6 +17,7 @@
  */
 import './test-isolation.mjs';
 import assert from 'assert/strict';
+import {execFileSync} from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -27,6 +28,7 @@ import {
   SLOW,
   discoverChecks,
   parseArgs,
+  preflight,
   runAll,
   selectChecks,
 } from './run-checks.mjs';
@@ -108,4 +110,55 @@ test('every failure is reported, and a hung check times out', async () => {
   assert.equal(results.filter(r => !r.ok).length, 3);
   assert.equal(lines.length, 4);
   fs.rmSync(dir, {recursive: true, force: true});
+});
+
+test('a setup no check can run in stops the run with one message', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memlab-preflight-'));
+  const pkg = path.join(root, 'pkg');
+  const install = path.join(root, 'install');
+  const mkdir = (...p) => fs.mkdirSync(path.join(...p), {recursive: true});
+  mkdir(pkg);
+  fs.writeFileSync(path.join(pkg, 'package.json'), '{}');
+  assert.match(preflight(pkg, install), /dist\/ is not built/);
+
+  mkdir(pkg, 'dist');
+  fs.writeFileSync(path.join(pkg, 'dist', 'index.js'), '');
+  for (const dep of [
+    'zod',
+    '@modelcontextprotocol/sdk',
+    'acorn',
+    'preflight-only-dep',
+  ])
+    mkdir(install, 'node_modules', dep);
+  const unlinked = preflight(pkg, install);
+  assert.match(
+    unlinked,
+    /Not resolvable from .*: zod @modelcontextprotocol\/sdk acorn\./,
+  );
+  assert.match(
+    unlinked,
+    /for d in zod @modelcontextprotocol acorn; do ln -sfn/,
+  );
+
+  const link = unlinked.split('\n').find(l => l.trim().startsWith('mkdir -p'));
+  execFileSync('bash', ['-c', link]);
+  const core = path.join(pkg, 'node_modules', '@memlab', 'core');
+  mkdir(core);
+  fs.writeFileSync(
+    path.join(core, 'index.js'),
+    "require('preflight-only-dep');",
+  );
+  const noCoreDep = preflight(pkg, install);
+  assert.match(
+    noCoreDep,
+    /@memlab\/core does not load: it cannot find 'preflight-only-dep'/,
+  );
+  assert.match(
+    noCoreDep,
+    /NODE_PATH='.*install\/node_modules' node scripts\/run-checks\.mjs/,
+  );
+
+  fs.writeFileSync(path.join(core, 'index.js'), 'module.exports = {};');
+  assert.equal(preflight(pkg, install), null);
+  fs.rmSync(root, {recursive: true, force: true});
 });

@@ -27,6 +27,7 @@
 import './test-isolation.mjs';
 import {spawn} from 'child_process';
 import fs from 'fs';
+import {createRequire} from 'module';
 import os from 'os';
 import path from 'path';
 import {fileURLToPath} from 'url';
@@ -126,6 +127,63 @@ export function selectChecks(opts, checks, nodeTests) {
   ];
 }
 
+function resolvableFrom(dir, mod) {
+  for (let d = path.resolve(dir); ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, 'node_modules', mod))) return true;
+    if (path.dirname(d) === d) return false;
+  }
+}
+
+/**
+ * What keeps every check from running, so the run stops with one message
+ * instead of the same failure from each check: no built dist/, an ES module
+ * dependency that does not resolve (ESM ignores NODE_PATH), or
+ * `@memlab/core` that cannot load one of its own dependencies (it is
+ * CommonJS, so NODE_PATH reaches those). Null when none.
+ */
+export function preflight(
+  dir = pkgDir,
+  // HOME is the test HOME by now; the install dir is under the real one.
+  installDir = process.env.MEMLAB_MCP_INSTALL_DIR ??
+    path.join(os.userInfo().homedir, '.memlab-mcp'),
+) {
+  const installed = path.join(installDir, 'node_modules');
+  if (!fs.existsSync(path.join(dir, 'dist', 'index.js'))) {
+    return 'dist/ is not built; run `bash scripts/build-dist.sh` (or `npm run build-pkg`) first.';
+  }
+  const missing = ['zod', '@modelcontextprotocol/sdk', 'acorn'].filter(
+    m => !resolvableFrom(dir, m),
+  );
+  if (missing.length > 0) {
+    const lines = [
+      `Not resolvable from ${dir}: ${missing.join(' ')}. Install the dependencies (npm install).`,
+    ];
+    if (fs.existsSync(installed)) {
+      const scopes = [...new Set(missing.map(m => m.split('/')[0]))];
+      lines.push(
+        `Or link them from ${installDir}, which has them:`,
+        `  mkdir -p '${dir}/node_modules' && for d in ${scopes.join(' ')}; do ln -sfn "${installed}/$d" "${dir}/node_modules/$d"; done`,
+      );
+    }
+    return lines.join('\n');
+  }
+  try {
+    createRequire(path.join(dir, 'package.json'))('@memlab/core');
+  } catch (e) {
+    if (e?.code !== 'MODULE_NOT_FOUND') throw e;
+    const mod = /Cannot find module '([^']+)'/.exec(e.message)?.[1] ?? '?';
+    const lines = [`@memlab/core does not load: it cannot find '${mod}'.`];
+    if (mod !== '@memlab/core' && fs.existsSync(path.join(installed, mod))) {
+      lines.push(
+        `${installDir} has it; run with it on NODE_PATH:`,
+        `  NODE_PATH='${installed}' node scripts/run-checks.mjs`,
+      );
+    }
+    return lines.join('\n');
+  }
+  return null;
+}
+
 function runOne(job, timeoutMs, cwd) {
   return new Promise(resolve => {
     const env = {...process.env};
@@ -209,6 +267,11 @@ async function main() {
   }
   if (selected.length === 0) {
     console.error('run-checks: no check matches the selection.');
+    process.exit(2);
+  }
+  const blocked = preflight();
+  if (blocked != null) {
+    console.error(`run-checks: no check can run.\n${blocked}`);
     process.exit(2);
   }
   console.log(`run-checks: ${selected.length} checks, ${opts.jobs} at a time`);
