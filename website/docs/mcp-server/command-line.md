@@ -66,7 +66,10 @@ that stays up:
 memlab-cli serve --socket /tmp/memlab.sock
 ```
 
-Then pass `--socket /tmp/memlab.sock` to `call`, `script` and `stop`.
+Then pass `--socket /tmp/memlab.sock` to `call`, `script` and `stop`. The
+server answers one call at a time; a call that has to wait prints a line to
+stderr naming the call that is running and since when. For independent
+analyses in parallel, run separate `memlab-cli` processes.
 
 ## Memory
 

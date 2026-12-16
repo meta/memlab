@@ -846,8 +846,11 @@ function enableTerse(client) {
  * `{"tool":..,"args":{..},"read_only":..,"verbose":..}` per line and gets one
  * `{"text":..,"is_error":..}` or `{"error":..}` per line back; calls from all
  * connections run one at a time, in arrival order, because the server is
- * stateful. The session is terse as `serve` was started; a call with
- * `verbose: true` (a client with MEMLAB_CLI_VERBOSE=1) gets the full text.
+ * stateful. A call that has to wait is told at once, as a progress line,
+ * which call is running and since when, so a long battery on one connection
+ * does not look like a hang on another. The session is terse as `serve` was
+ * started; a call with `verbose: true` (a client with MEMLAB_CLI_VERBOSE=1)
+ * gets the full text.
  */
 async function serve(serverPath, socketPath) {
   if (fs.existsSync(socketPath)) {
@@ -913,6 +916,26 @@ async function serve(serverPath, socketPath) {
   };
   let chain = Promise.resolve();
   let shuttingDown = false;
+  // The call the server is answering, and how many wait behind it.
+  let running = null;
+  let waiting = 0;
+  const busyLine = line => {
+    let spec;
+    try {
+      spec = JSON.parse(line);
+    } catch {
+      return null;
+    }
+    if (running == null || spec?.tool == null || spec.progress !== true) {
+      return null;
+    }
+    const secs = Math.round((Date.now() - running.since) / 1000);
+    return (
+      `memlab-cli serve: busy, running ${running.tool} since ` +
+      `${new Date(running.since).toISOString()} (${secs}s); ` +
+      `${spec.tool} is queued (${waiting} other call(s) ahead of it)`
+    );
+  };
   const server = net.createServer(conn => {
     let buf = '';
     conn.on('data', chunk => {
@@ -924,7 +947,13 @@ async function serve(serverPath, socketPath) {
         if (!line) {
           continue;
         }
+        const busy = busyLine(line);
+        if (busy != null && !conn.destroyed) {
+          conn.write(JSON.stringify({progress: busy}) + '\n');
+        }
+        waiting++;
         chain = chain.then(async () => {
+          waiting--;
           let reply;
           try {
             if (shuttingDown) {
@@ -964,6 +993,7 @@ async function serve(serverPath, socketPath) {
               const verbose = terse && spec.verbose === true;
               await switchTo(terse && !verbose);
               progressConn = spec.progress === true ? conn : null;
+              running = {tool: String(spec.tool), since: Date.now()};
               try {
                 const res = await client.callTool(spec.tool, spec.args ?? {});
                 reply = {
@@ -972,6 +1002,7 @@ async function serve(serverPath, socketPath) {
                   ...structuredField(res.structured),
                 };
               } finally {
+                running = null;
                 progressConn = null;
                 if (verbose) {
                   await switchTo(true);
@@ -1355,7 +1386,8 @@ async function main() {
         '                              (terse notes, no "Next:" suggestions; MEMLAB_CLI_VERBOSE=1 for the full text,',
         '                              also against a `serve` process; a call moved to a background job is waited for)',
         '  serve --socket <path>       keep ONE server resident across invocations',
-        '  call|script --socket <path> ...   run against a `serve` process (snapshots stay loaded)',
+        '  call|script --socket <path> ...   run against a `serve` process (snapshots stay loaded;',
+        '                              calls run one at a time, and a call that waits says what is running)',
         '  stop --socket <path>        shut a `serve` process down',
         '',
         'Flags, right after the command (for script, also right after its file):',
