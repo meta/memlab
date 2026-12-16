@@ -12,7 +12,8 @@
  * The bin/launcher/memlab-cli launcher runs memlab-cli without `node` in front
  * (memlab-cli.js keeps its docblock first, as lint requires), and
  * `memlab-cli list` opens with a pointer to memlab_tools and cuts long
- * descriptions at a sentence, whole with `--full`.
+ * descriptions at a sentence, whole with `--full`. `describe <tool>` prints
+ * a tool's whole description and then its input schema.
  *
  *   node scripts/check-memlab-cli-list.mjs
  */
@@ -35,7 +36,11 @@ const LONG =
     8,
   ) + 'The end.';
 const TOOLS = [
-  {name: 'memlab_short', description: 'One short line.', inputSchema: {}},
+  {
+    name: 'memlab_short',
+    description: 'One short line.',
+    inputSchema: {type: 'object', properties: {n: {type: 'number'}}},
+  },
   {name: 'memlab_long', description: LONG, inputSchema: {}},
 ];
 const fake = path.join(tmp, 'fake-server.mjs');
@@ -116,4 +121,29 @@ test('--full is refused outside list', () => {
   const res = run(['call', '--full', 'memlab_short', '{}']);
   assert.equal(res.status, 1);
   assert.match(res.stderr, /--full works with list, not call/);
+});
+
+test('describe prints the whole description, then the input schema', () => {
+  const res = run(['describe', 'memlab_long']);
+  assert.equal(res.status, 0, res.stderr);
+  const [name, , description, , ...schema] = res.stdout.trim().split('\n');
+  assert.equal(name, 'memlab_long');
+  assert.equal(description, LONG);
+  assert.deepEqual(JSON.parse(schema.join('\n')), {});
+  const short = run(['describe', 'memlab_short']);
+  assert.match(short.stdout, /One short line\.\n\n\{\n {2}"type": "object"/);
+});
+
+test('describe --json is one object; schema is unchanged', () => {
+  const res = run(['describe', '--json', 'memlab_short']);
+  assert.equal(res.status, 0, res.stderr);
+  assert.deepEqual(JSON.parse(res.stdout), TOOLS[0]);
+  const schema = run(['schema', 'memlab_short']);
+  assert.deepEqual(JSON.parse(schema.stdout), TOOLS[0].inputSchema);
+});
+
+test('describe of an unknown tool exits 1', () => {
+  const res = run(['describe', 'memlab_nope']);
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /Unknown tool: memlab_nope/);
 });

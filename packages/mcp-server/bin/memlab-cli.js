@@ -24,6 +24,7 @@
  *   memlab-cli doctor
  *   memlab-cli list [--full]
  *   memlab-cli schema memlab_load_snapshot
+ *   memlab-cli describe memlab_load_snapshot   # description, then schema
  *   memlab-cli call memlab_snapshot_header '{"file_path":"/tmp/a.heapsnapshot"}'
  *   memlab-cli script steps.jsonl        # one {"tool":..,"args":{..}} per line
  *
@@ -775,7 +776,8 @@ function listDescription(description, full) {
 const LIST_HEADER = [
   '# Not sure which tool fits? memlab_tools finds tools by the question',
   `they answer: memlab-cli call memlab_tools '{"question":"retained"}'.`,
-  'list --full prints whole descriptions; schema <tool> its parameters.',
+  'list --full prints whole descriptions; describe <tool> one description',
+  'and its parameters.',
 ].join(' ');
 
 /**
@@ -1347,6 +1349,7 @@ async function main() {
         '  list [--full]               list tool names and descriptions (cut to ~320 chars; --full: whole);',
         '                              the first line points at memlab_tools, which finds tools by question',
         '  schema <tool>               print a tool input schema as JSON',
+        '  describe <tool>             print a tool description, then its input schema',
         '  call <tool> <json> [...]    call one or more tools in ONE server session',
         '  script <file.jsonl>         run {"tool":..,"args":{..}} lines in ONE session',
         '                              (terse notes, no "Next:" suggestions; MEMLAB_CLI_VERBOSE=1 for the full text,',
@@ -1447,14 +1450,27 @@ async function main() {
           );
         }
       }
-    } else if (cmd === 'schema') {
+    } else if (cmd === 'schema' || cmd === 'describe') {
       const want = rest[0];
       const tool = (await client.listTools()).find(t => t.name === want);
       if (!tool) {
         console.error(`Unknown tool: ${want}`);
         return 1;
       }
-      console.log(JSON.stringify(tool.inputSchema ?? {}, null, 2));
+      const schema = JSON.stringify(tool.inputSchema ?? {}, null, 2);
+      if (cmd === 'schema') {
+        console.log(schema);
+      } else if (flags.json) {
+        console.log(
+          JSON.stringify({
+            name: tool.name,
+            description: tool.description ?? '',
+            inputSchema: tool.inputSchema ?? {},
+          }),
+        );
+      } else {
+        console.log(`${tool.name}\n\n${tool.description ?? ''}\n\n${schema}`);
+      }
     } else if (cmd === 'call') {
       const specs = [];
       for (let i = 0; i < rest.length; i += 2) {

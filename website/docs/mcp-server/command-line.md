@@ -12,6 +12,7 @@ check the server when your assistant can't connect to it.
 memlab-cli doctor                      # check Node.js, the server, and a live connection
 memlab-cli list                        # every tool, with a short description
 memlab-cli schema memlab_load_snapshot # a tool's parameters, as JSON
+memlab-cli describe memlab_load_snapshot # its description, then its parameters
 ```
 
 `list` cuts each description to about 320 characters; `list --full` prints

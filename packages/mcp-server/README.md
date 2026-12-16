@@ -139,6 +139,7 @@ Then configure (`~/.claude.json` for Claude Code, or `.mcp.json` for Cursor/Wind
 memlab-cli doctor                      # check node, server presence, and a live handshake
 memlab-cli list                        # tool names and descriptions (--full: not cut)
 memlab-cli schema memlab_load_snapshot # a tool's input schema as JSON
+memlab-cli describe memlab_load_snapshot # its description, then its schema
 memlab-cli call memlab_load_snapshot '{"file_path":"/tmp/a.heapsnapshot"}' \
                 memlab_app_heap '{}'   # several calls in ONE server session
 memlab-cli script steps.jsonl          # one {"tool":..,"args":{..}} per line, ONE session
