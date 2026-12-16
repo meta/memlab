@@ -10,7 +10,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import {readSidecarAsync} from './snapshot-index.js';
+import {flushSidecarWrites, readSidecarAsync} from './snapshot-index.js';
 
 /**
  * A growth family an earlier round already explained, keyed by the property
@@ -197,6 +197,9 @@ export async function familyCounts(
   paths: readonly string[],
   families: readonly KnownFamily[],
 ): Promise<FamilyRow[]> {
+  // A rung the ladder walk just parsed has its sidecar still being written,
+  // and read as missing it showed `?` for the last rung on every round.
+  await flushSidecarWrites();
   const perRung = await Promise.all(
     paths.map(async p => {
       const index = await readSidecarAsync(p);
@@ -231,6 +234,7 @@ export async function explainedTotals(
   paths: readonly string[],
   families: readonly KnownFamily[],
 ): Promise<Array<number | null>> {
+  await flushSidecarWrites();
   return Promise.all(
     paths.map(async p => {
       const index = await readSidecarAsync(p);
@@ -257,6 +261,7 @@ export async function explainedTotals(
 export async function plainObjectTotals(
   paths: readonly string[],
 ): Promise<Array<number | null>> {
+  await flushSidecarWrites();
   return Promise.all(
     paths.map(async p => {
       const index = await readSidecarAsync(p);

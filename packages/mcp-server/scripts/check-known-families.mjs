@@ -115,6 +115,31 @@ test('overlapping families are not counted twice in what they explain', () => {
   );
 });
 
+test('a rung whose sidecar is still being written is counted, not ?', async () => {
+  const v8 = await import('v8');
+  const heapAnalysis = (await import('@memlab/heap-analysis')).default;
+  const {ensureSidecar, normalizeClassName} = await import(
+    pathToFileURL(path.join(here, '..', 'dist', 'snapshot-index.js')).href
+  );
+  const {familyCounts} = await import(pathToFileURL(built).href);
+  globalThis.__familyFixture = Array.from({length: 30}, (_, i) => ({
+    familyFixtureA: {i},
+    familyFixtureB: [i],
+  }));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'family-flush-'));
+  const file = v8.writeHeapSnapshot(path.join(dir, 'rung_00_c0.heapsnapshot'));
+  delete globalThis.__familyFixture;
+  const snap = await heapAnalysis.getFullHeapFromFile(file);
+  // Starts the sidecar write and returns before it lands.
+  ensureSidecar(snap, file, normalizeClassName);
+  const [row] = await familyCounts(
+    [file],
+    [{id: 'f', label: 'f', shapes: [['familyFixtureA', 'familyFixtureB']]}],
+  );
+  assert.ok(row.counts[0] >= 30, JSON.stringify(row.counts));
+  fs.rmSync(dir, {recursive: true, force: true});
+});
+
 test('no families gives no section', () => {
   assert.deepEqual(familiesSection('f.json', [], [0, 1], 1), []);
 });
