@@ -259,6 +259,42 @@ export function edgeTo(node: IHeapNode, name: string): IHeapNode | null {
   return null;
 }
 
+/**
+ * Length of a `queue.pending` chain.
+ *
+ * React's update queue is CIRCULAR, which is the detail that makes a
+ * hand-written walk report its own hop cap as a measurement: a
+ * `while (next && next.id !== start)` guarded by `hops < 800` returned 800 for
+ * a chain of 2,066, and nothing in the output distinguished the two. The
+ * terminator is returned so a capped walk can never be quoted as a length.
+ */
+export function pendingChain(
+  head: IHeapNode,
+  maxHops: number,
+): {length: number; bytes: number; terminated: 'cycle' | 'end' | 'cap'} {
+  const seen = new Set<number>();
+  let bytes = 0;
+  let cur: IHeapNode | null = head;
+  while (cur != null) {
+    if (seen.has(cur.id)) {
+      return {length: seen.size, bytes, terminated: 'cycle'};
+    }
+    if (seen.size >= maxHops) {
+      return {length: seen.size, bytes, terminated: 'cap'};
+    }
+    seen.add(cur.id);
+    bytes += cur.self_size;
+    let next: IHeapNode | null = null;
+    for (const edge of cur.references) {
+      if (String(edge.name_or_index) !== 'next') continue;
+      next = edge.toNode.id > 3 ? edge.toNode : null;
+      break;
+    }
+    cur = next;
+  }
+  return {length: seen.size, bytes, terminated: 'end'};
+}
+
 export interface HookInfo {
   /** 0-based position in the fiber's hook list. */
   index: number;

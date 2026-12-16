@@ -161,6 +161,11 @@ it.
   `helpers.componentName(fiber)` its component, `helpers.hooks(fiber)` its
   hooks with their pending updates, and `helpers.memoCacheSlots(fiber)` the
   React Compiler cache slots that can keep a stale closure alive.
+  `helpers.fibersOf(name)` lists the fibers rendering a component, matched by
+  shape rather than class name (a development build's fibers can be plain
+  `Object`), and `helpers.hookQueueChain(fiber, hookIndex)` returns one hook's
+  pending update chain: its length, the self bytes of its records, and whether
+  the walk saw the whole chain.
 - `helpers.groupByShape(ids)`, `helpers.topRetainers(ids)` (who outside a set
   holds it), `helpers.referrerChains(id)` and `helpers.edgeWalk(id, names)`
   replace the walks people otherwise write by hand.

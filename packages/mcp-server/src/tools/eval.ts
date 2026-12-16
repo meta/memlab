@@ -72,6 +72,7 @@ import {
   hooksOfFiber,
   isFiberNode,
   nearestFiber,
+  pendingChain,
 } from '../react-shapes.js';
 import {shapeKeyOf, shapeText} from './shape-clusters.js';
 import {fiberSubtreeText} from './rendered-text-audit.js';
@@ -2406,6 +2407,8 @@ const HELPER_NAMES = [
   'entries',
   'familyOf',
   'fiberHooks',
+  'fibersOf',
+  'hookQueueChain',
   'fiberOf',
   'filterLargestObjects',
   'findWithin',
@@ -2600,10 +2603,10 @@ export function helperHelp(name?: string): string {
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([, h]) => {
       const sig =
-        h.signature.length > 56 ? `${h.signature.slice(0, 55)}…` : h.signature;
+        h.signature.length > 50 ? `${h.signature.slice(0, 49)}…` : h.signature;
       // Clipped to fit every helper under the result budget; `help(name)`
       // prints one in full.
-      const what = firstSentence(h.purpose, 34);
+      const what = firstSentence(h.purpose, 32);
       return what !== '' ? `${sig} — ${what}` : sig;
     });
   const aliases = Object.entries(HELPER_ALIASES)
@@ -3050,6 +3053,7 @@ export function registerEval(server: McpServer): void {
             'rootPathAvoidingDev(nodeOrId)->[{id,name,type,edge}]|null (shortest path on the dev-cut graph: no React DEV/Fast Refresh/devtools edge, starting at a GC root or a module top-level scope; null = dev-only, the same verdict as isArtifact), ' +
             'prodReachable(nodeOrId, {path?})->boolean (true = the node survives the dev cut, i.e. it exists in a production build; `{path: true}` -> {reachable, route, devHop, path}), ' +
             "fiberHooks(componentName, {limit?, onlyPending?, aggregate?})->[{fiber, hooks:[{index, statefulOrdinal, kind, memoizedState, pending, lastRenderedState, bailout}]}] (a component's hook list in order; statefulOrdinal counts only useState/useReducer, so it maps to the Nth such call in source; `pending` is null when nothing is queued, else [{value, count}]; `onlyPending` keeps only hooks (and fibers) with something queued; `aggregate` instead returns [{hookIndex, statefulOrdinal, kind, value, count, fibers}] summed over every fiber), " +
+            "fibersOf(componentName, {limit=1000})->ids[] (fibers rendering the component, found by fiber shape, not class name: a development build's fibers can be plain `Object`), hookQueueChain(fiberOrId, hookIndex, {maxChain?})->{fiber, hookIndex, statefulOrdinal, kind, queue, length, bytes, terminated}|null (one hook's pending update chain: record count, self bytes of the records, and whether the walk ended on the cycle, the end or the cap; hookIndex is the hook list position, `Hook #` in memlab_react_update_queues), " +
             "fiberOf(nodeOrId)->fiberId|null (a DOM node's `__reactFiber$…` fiber, or the node itself if it is a fiber), componentName(nodeOrId)->string|null, hooks(nodeOrId)->[same rows as fiberHooks]|null (one fiber's hooks), memoCacheSlots(nodeOrId, {limit?})->[{block, slot, id, value}]|null (React Compiler cache: `updateQueue.memoCache.data[block][slot]`, the slots that keep a compiled component's stale closures and elements alive; [] when the fiber has no cache; small integers emit no edge and are not listed), " +
             'stringValue(nodeOrId, {maxLen?, slices?: "parent"|"marker"})->string (text of a flat, `(concatenated string)` or `(sliced string)` node; a slice is returned as its whole parent because the snapshot records no offset, or as `‹slice›` with slices:"marker"; a flat string longer than 1,024 chars comes back cut at 1,024, so compare self_size too), ' +
             'props(nodeOrId)->{prop: scalar | {ref,name,type}} & getProp(nodeOrId, name) & shapeSignature(nodeOrId, {maxStringLen?}) (content signature for dedup checks), ' +
@@ -4743,6 +4747,62 @@ export async function runEval({
       return [...groups.values()].sort(
         (a, b) => b.count - a.count || a.hookIndex - b.hookIndex,
       );
+    };
+
+    // Fibers rendering `componentName`, by shape (`elementType`,
+    // `memoizedProps`, `return`, ...), never by class name: a development
+    // build's fibers can be plain `Object`, where a `FiberNode` name filter
+    // returns nothing without a word.
+    const fibersOf = (
+      componentName: string,
+      opts: {limit?: number} = {},
+    ): number[] => {
+      const out: number[] = [];
+      const cap = opts.limit ?? 1000;
+      snapshot.nodes.forEach(node => {
+        if (out.length >= cap) return false;
+        if (isFiberNode(node) && fiberComponentName(node) === componentName) {
+          out.push(node.id);
+        }
+        return undefined;
+      });
+      return out;
+    };
+
+    // The pending update chain of one hook (`hooks(fiber)[hookIndex]`, the
+    // `Hook #` of memlab_react_update_queues): its length, the self bytes of
+    // its records, and how the walk ended, so a finding can quote bytes.
+    const hookQueueChain = (
+      x: number | {id: number},
+      hookIndex: number,
+      opts: {maxChain?: number} = {},
+    ): {
+      fiber: number;
+      hookIndex: number;
+      statefulOrdinal: number | null;
+      kind: string;
+      queue: number | null;
+      length: number;
+      bytes: number;
+      terminated: 'cycle' | 'end' | 'cap';
+    } | null => {
+      const fiber = fiberNode(x);
+      if (fiber == null) return null;
+      const hook = hooksOfFiber(fiber)[hookIndex];
+      if (hook == null) return null;
+      const head = hook.queue != null ? edgeTo(hook.queue, 'pending') : null;
+      const chain =
+        head != null
+          ? pendingChain(head, opts.maxChain ?? 100_000)
+          : {length: 0, bytes: 0, terminated: 'end' as const};
+      return {
+        fiber: fiber.id,
+        hookIndex,
+        statefulOrdinal: hook.statefulOrdinal,
+        kind: hook.kind,
+        queue: hook.queue?.id ?? null,
+        ...chain,
+      };
     };
 
     // The text of a flat, concatenated or sliced string; '' for a non-string.
@@ -7775,6 +7835,8 @@ export async function runEval({
       setElementNodes,
       stringValue,
       fiberHooks,
+      fibersOf,
+      hookQueueChain,
       fiberOf,
       componentName: componentNameHelper,
       hooks: hooksHelper,
@@ -9138,6 +9200,8 @@ export const HELPER_RETURNS: Readonly<Record<string, string>> = {
   sampleNatives: 'rows[]',
   memoCacheSlots: 'rows[]',
   fiberHooks: 'rows[]',
+  fibersOf: 'ids[]',
+  hookQueueChain: 'object {length, bytes, terminated, …} | null',
   sample: 'the same items, as an array',
   hooks: 'rows[] | null',
   pathAll: 'object {ids, hops} — use `.ids`',
@@ -9301,6 +9365,8 @@ function describeEnvLines(): string[] {
     '- `helpers.countShapes({name: [props]}) -> {name: count}` — plain objects having every listed property, per name, through the property index.',
     '- `helpers.countStrings(regex, {prefix?, maxLen?}) -> number` — string nodes whose value matches, read from the type index (strings only) and memoized per regex; `prefix` limits the scan to strings starting with it, `maxLen` skips longer ones.',
     "- `helpers.moduleState(moduleName, {limit=50}) -> [{kind: 'scope'|'export', name, id, type, class, self_size, retained_size}] | null` — a module's scope variables and export properties with their sizes, largest retained first: the `helpers.module(...).scope.find(...)` + `getProp` walk in one call.",
+    "- `helpers.fibersOf(componentName, {limit=1000}) -> ids[]` — the fibers rendering a component, matched by fiber shape (`elementType`, `memoizedProps`, `return`, …) and `elementType` name, never by class name: a development build's fibers can be plain `Object`, where filtering on `FiberNode` returns an empty list.",
+    "- `helpers.hookQueueChain(fiberOrId, hookIndex, {maxChain=100000}) -> {fiber, hookIndex, statefulOrdinal, kind, queue, length, bytes, terminated} | null` — one hook's pending update chain (`queue.pending`, circular): its record count, the self bytes of those records, and `terminated` (`cycle` = the whole chain, `cap` = a floor). `hookIndex` is the position in the hook list, the `Hook #` of `memlab_react_update_queues`. Null when the fiber or the hook does not exist.",
     '- `helpers.fiberText(componentName, {limit=20, maxLen=300}) -> [{fiber, text}]` — what each mounted instance of a component renders (text fibers and single string children of its subtree, joined like `textContent`), a fiber and its alternate once. Reads rows below the fold that no screenshot shows.',
     '- `helpers.dominates(id, {population?, limit?}) -> {count, selfSize, ids, truncated}` — what this node actually owns (bounded 500-hop dominator walk). `population` is a predicate over nodes.',
     '- `helpers.pathTree() -> {subtreeBytes(id), parent(id), children(id, {minBytes?, limit?}), roots()}` — the shortest-path tree with app bytes per subtree (loaded code and bundle text count 0). It PARTITIONS the heap, so a shared cache keeps its size. Built once per snapshot and kept across eval calls; `memlab_path_tree` prints it.',
