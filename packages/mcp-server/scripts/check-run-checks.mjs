@@ -175,21 +175,31 @@ test('a setup no check can run in stops the run with one message', () => {
     '@modelcontextprotocol/sdk',
     'acorn',
     'preflight-only-dep',
-  ])
+  ]) {
     mkdir(install, 'node_modules', dep);
+    fs.writeFileSync(
+      path.join(install, 'node_modules', dep, 'package.json'),
+      '{}',
+    );
+  }
   // A partial install: the scope dir is real and lacks the package.
   mkdir(pkg, 'node_modules', '@modelcontextprotocol', 'other');
+  // A broken package: its directory is real and empty.
+  mkdir(pkg, 'node_modules', 'zod');
   const unlinked = preflight(pkg, install);
   assert.match(
     unlinked,
     /Not resolvable from .*: zod @modelcontextprotocol\/sdk acorn\./,
   );
-  assert.match(unlinked, /ln -sfn '[^\n]*\/@modelcontextprotocol\/sdk' /);
+  assert.match(unlinked, /ln -s '[^\n]*\/@modelcontextprotocol\/sdk' /);
 
   const link = unlinked.split('\n').find(l => l.trim().startsWith('mkdir -p'));
   execFileSync('bash', ['-c', link]);
-  for (const dep of ['zod', '@modelcontextprotocol/sdk', 'acorn'])
-    assert.ok(fs.existsSync(path.join(pkg, 'node_modules', dep)), dep);
+  for (const dep of ['zod', '@modelcontextprotocol/sdk', 'acorn']) {
+    const p = path.join(pkg, 'node_modules', dep);
+    assert.ok(fs.lstatSync(p).isSymbolicLink(), dep);
+  }
+  assert.ok(!fs.existsSync(path.join(pkg, 'node_modules', 'zod', 'zod')));
   assert.ok(
     fs.existsSync(
       path.join(pkg, 'node_modules', '@modelcontextprotocol', 'other'),

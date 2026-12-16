@@ -129,7 +129,10 @@ export function selectChecks(opts, checks, nodeTests) {
 
 function resolvableFrom(dir, mod) {
   for (let d = path.resolve(dir); ; d = path.dirname(d)) {
-    if (fs.existsSync(path.join(d, 'node_modules', mod))) return true;
+    // A package directory without its package.json (an interrupted install)
+    // does not resolve.
+    if (fs.existsSync(path.join(d, 'node_modules', mod, 'package.json')))
+      return true;
     if (path.dirname(d) === d) return false;
   }
 }
@@ -179,12 +182,14 @@ export function preflight(dir = pkgDir, installDir = defaultInstallDir()) {
     ];
     if (installed != null && fs.existsSync(installed)) {
       // One link per package, so a scope dir that already exists keeps its
-      // other packages and gets the missing one inside it.
+      // other packages and gets the missing one inside it. The package path
+      // is removed first: `ln -sfn` nests the link inside a real directory
+      // (a partial install), which leaves the package unresolvable.
       const target = m => path.join(dir, 'node_modules', m);
       const dirs = [...new Set(missing.map(m => path.dirname(target(m))))];
       const links = missing.map(
         m =>
-          `ln -sfn ${shellQuote(path.join(installed, m))} ${shellQuote(target(m))}`,
+          `rm -rf ${shellQuote(target(m))} && ln -s ${shellQuote(path.join(installed, m))} ${shellQuote(target(m))}`,
       );
       lines.push(
         `Or link them from ${installDir}, which has them:`,
