@@ -806,6 +806,7 @@ The server keeps a few small files so that work survives a restart:
 | `MEMLAB_MCP_SERVER` | Server entry point `memlab-cli` runs, instead of the bundled `dist/index.js` |
 | `MEMLAB_CLI_ENV_FILE` | File of `KEY=VALUE` server defaults `memlab-cli` applies for each `MEMLAB_*` variable the environment does not set (default `memlab-cli.env` next to the CLI, else `~/.memlab-mcp/memlab-cli.env`; empty: none) |
 | `MEMLAB_CLI_VERBOSE` | `1` prints full tool output, with suggestions, from `memlab-cli script` |
+| `MEMLAB_CLI_QUIET` | `1` stops `memlab-cli` printing the server's progress lines (`[tool] still parsing …`, `prewarm: parsed k/N`) on stderr |
 | `MEMLAB_REPEAT_NOTES` | `1` prints standing explanatory notes on every call instead of once per session |
 | `MEMLAB_TERSE` | `1` starts the session terse, as `memlab_snapshots({terse: true})` does |
 | `MEMLAB_SOURCEMAP_DIR` | Where the app's source maps are, for symbolication: a directory of `.map` files, one `.map` file, or a path pattern with `{file}` / `{path}` (see [Source maps](#source-maps)); `memlab_snapshots({source_map})` overrides it for the session |

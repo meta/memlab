@@ -339,6 +339,18 @@ function installNodePath() {
   return fs.existsSync(modules) ? {NODE_PATH: modules} : {};
 }
 
+/**
+ * A server progress line: `[<tool>] <note>` or `[<tool> <step>/<total>]
+ * <phase>`. They were drained with the rest of stderr, so a long parse looked
+ * hung from the CLI.
+ */
+const PROGRESS_LINE = /^\[[^\]\n]{1,80}\] \S/;
+
+/** `MEMLAB_CLI_QUIET=1`: no progress lines on stderr. */
+function cliQuiet() {
+  return process.env.MEMLAB_CLI_QUIET === '1';
+}
+
 class Client {
   /** `recordFile`: where the server appends session records (`--record`). */
   constructor(serverPath, recordFile = null) {
@@ -354,12 +366,25 @@ class Client {
     this.buf = '';
     this.pending = new Map();
     this.stderr = [];
+    // Where the server's progress lines go (`[tool] still parsing …`); the
+    // rest of its stderr is kept for an exit report only.
+    this.onProgress = cliQuiet()
+      ? null
+      : line => process.stderr.write(`${line}\n`);
+    let partial = '';
     // Drain stderr. A chatty server that fills this pipe would otherwise block
     // its own writes and deadlock the session.
     this.proc.stderr.on('data', d => {
       this.stderr.push(String(d));
       if (this.stderr.length > 400) {
         this.stderr.splice(0, 200);
+      }
+      const lines = (partial + String(d)).split('\n');
+      partial = lines.pop() ?? '';
+      for (const line of lines) {
+        if (PROGRESS_LINE.test(line)) {
+          this.onProgress?.(line);
+        }
       }
     });
     this.proc.stdout.on('data', d => this.onData(String(d)));
@@ -868,6 +893,14 @@ async function serve(serverPath, socketPath) {
     throw err;
   }
   const terse = await enableTerse(client);
+  // The connection whose call is running, when it asked for progress lines.
+  let progressConn = null;
+  client.onProgress = line => {
+    process.stderr.write(`${line}\n`);
+    if (progressConn != null && !progressConn.destroyed) {
+      progressConn.write(JSON.stringify({progress: line}) + '\n');
+    }
+  };
   // The session's mode as last switched; a failed switch back leaves it
   // verbose, so the next call that wants terse switches again first.
   let sessionTerse = terse;
@@ -928,6 +961,7 @@ async function serve(serverPath, socketPath) {
             } else {
               const verbose = terse && spec.verbose === true;
               await switchTo(terse && !verbose);
+              progressConn = spec.progress === true ? conn : null;
               try {
                 const res = await client.callTool(spec.tool, spec.args ?? {});
                 reply = {
@@ -936,6 +970,7 @@ async function serve(serverPath, socketPath) {
                   ...structuredField(res.structured),
                 };
               } finally {
+                progressConn = null;
                 if (verbose) {
                   await switchTo(true);
                 }
@@ -1029,6 +1064,13 @@ async function callViaSocket(socketPath, specs, flags) {
           error: `unreadable reply from the memlab-cli server: ${line.slice(0, 80)}`,
         };
       }
+      if (
+        typeof reply?.progress === 'string' &&
+        Object.keys(reply).length === 1
+      ) {
+        process.stderr.write(`${reply.progress}\n`);
+        continue;
+      }
       waiters.shift()?.resolve(reply);
     }
   });
@@ -1069,6 +1111,7 @@ async function callViaSocket(socketPath, specs, flags) {
                   ...spec,
                   ...(flags.readOnly ? {read_only: true} : {}),
                   ...(wantsVerbose() ? {verbose: true} : {}),
+                  ...(cliQuiet() ? {} : {progress: true}),
                 }
               : spec,
           );
@@ -1320,6 +1363,7 @@ async function main() {
         '  --record <file>             call, script: the server writes one JSON line per recording',
         '                              tool to <file> (emptied first); answers and output are unchanged',
         '',
+        "The server's progress lines (`[tool] still parsing …`) go to stderr; MEMLAB_CLI_QUIET=1 drops them.",
         'Server is resolved from $MEMLAB_MCP_SERVER, else dist/index.js next to this script.',
       ].join('\n'),
     );
