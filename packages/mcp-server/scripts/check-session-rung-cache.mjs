@@ -89,6 +89,29 @@ test('a cached rung is found by path but not listed', () => {
   assert.equal(hs.findResidentByPath(rung)?.handle, b.handle);
 });
 
+test('an alias given to a resident snapshot resolves to it while resident', () => {
+  hs.clearAllSnapshots();
+  const a = hs.setSnapshot(
+    {},
+    file('rung_00_c0.heapsnapshot'),
+    meta('rung_00_c0.heapsnapshot'),
+  );
+  const b = hs.setSnapshot(
+    {},
+    file('other.heapsnapshot'),
+    meta('other.heapsnapshot'),
+    {
+      alias: 'base',
+      replace: false,
+    },
+  );
+  assert.equal(hs.addSnapshotAlias(a.handle, 'r67b'), true);
+  assert.equal(hs.resolveHandle('r67b'), a.handle);
+  assert.equal(hs.addSnapshotAlias(a.handle, b.handle), false);
+  hs.clearAllSnapshots();
+  assert.equal(hs.resolveHandle('r67b'), null);
+});
+
 test('a rewritten rung file is not served from the cache', () => {
   hs.clearAllSnapshots();
   const rung = file('rung_02.heapsnapshot');

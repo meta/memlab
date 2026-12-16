@@ -706,6 +706,22 @@ export function getSnapshotMetadata(): SnapshotMetadata | null {
 }
 
 /**
+ * Aliases given to an already-resident snapshot (a `memlab_load_snapshot`
+ * cache hit with `alias`), resolved like its handle while it stays resident.
+ */
+const extraAliases = new Map<string, string>();
+
+/** Name the resident `handle` also `alias`; false when `alias` is taken. */
+export function addSnapshotAlias(handle: string, alias: string): boolean {
+  if (alias === handle) return true;
+  if (loaded.has(alias)) return false;
+  const other = extraAliases.get(alias);
+  if (other != null && other !== handle && loaded.has(other)) return false;
+  extraAliases.set(alias, handle);
+  return true;
+}
+
+/**
  * Register a snapshot and make it the current one.
  *
  * @param snapshot parsed heap snapshot
@@ -997,6 +1013,8 @@ export function getCurrentHandle(): string | null {
  */
 export function resolveHandle(ref: string): string | null {
   if (loaded.has(ref)) return ref;
+  const named = extraAliases.get(ref);
+  if (named != null && loaded.has(named)) return named;
   if (path.dirname(ref) !== '.') return resolvePathRef(ref);
   for (const [handle, {metadata}] of loaded) {
     if (metadata.filePath === ref) return handle;

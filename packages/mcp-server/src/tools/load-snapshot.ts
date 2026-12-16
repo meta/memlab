@@ -45,6 +45,7 @@ import {
   clearAllSnapshots,
   evictLeastRecentlyUsed,
   beginParse,
+  addSnapshotAlias,
   findResidentByPath,
   isParseInFlight,
   noteDecompressedCopy,
@@ -1688,9 +1689,17 @@ export function registerLoadSnapshot(server: McpServer): void {
               retainOnlySnapshot(resident.handle);
             }
             const headroomHitMB = getHeapHeadroomMB();
+            // The alias names the resident copy too; it was dropped on a
+            // hit, so a later call by that alias found no snapshot.
+            const aliased =
+              alias != null && alias !== '' && alias !== resident.handle
+                ? addSnapshotAlias(resident.handle, alias)
+                  ? `, alias: ${alias}`
+                  : `; alias \`${alias}\` NOT set: another resident snapshot has it`
+                : '';
             return textResult(
               [
-                `cache: **hit** — ${resident.fileName} was already parsed in this server process; switched to it in ${Date.now() - startedAt} ms instead of re-parsing [handle: ${resident.handle}]`,
+                `cache: **hit** — ${resident.fileName} was already parsed in this server process; switched to it in ${Date.now() - startedAt} ms instead of re-parsing [handle: ${resident.handle}${aliased}]`,
                 `${formatNumber(resident.nodeCount)} nodes, ${formatNumber(resident.edgeCount)} edges, ${formatBytes(resident.totalSize)} heap size` +
                   (resident.light
                     ? ' (LIGHT — no dominator tree / retained sizes)'
