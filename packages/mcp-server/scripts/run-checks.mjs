@@ -180,19 +180,31 @@ export function preflight(dir = pkgDir, installDir = defaultInstallDir()) {
     const lines = [
       `Not resolvable from ${dir}: ${missing.join(' ')}. Install the dependencies (npm install).`,
     ];
-    if (installed != null && fs.existsSync(installed)) {
+    // Only a package installDir really has (its package.json too) is
+    // offered as a link; linking a partial copy repeats this message forever.
+    const linkable =
+      installed == null
+        ? []
+        : missing.filter(m =>
+            fs.existsSync(path.join(installed, m, 'package.json')),
+          );
+    const absent = missing.filter(m => !linkable.includes(m));
+    if (linkable.length > 0 && absent.length > 0) {
+      lines.push(`${installDir} lacks ${absent.join(' ')} too.`);
+    }
+    if (linkable.length > 0) {
       // One link per package, so a scope dir that already exists keeps its
       // other packages and gets the missing one inside it. The package path
       // is removed first: `ln -sfn` nests the link inside a real directory
       // (a partial install), which leaves the package unresolvable.
       const target = m => path.join(dir, 'node_modules', m);
-      const dirs = [...new Set(missing.map(m => path.dirname(target(m))))];
-      const links = missing.map(
+      const dirs = [...new Set(linkable.map(m => path.dirname(target(m))))];
+      const links = linkable.map(
         m =>
           `rm -rf ${shellQuote(target(m))} && ln -s ${shellQuote(path.join(installed, m))} ${shellQuote(target(m))}`,
       );
       lines.push(
-        `Or link them from ${installDir}, which has them:`,
+        `Or link ${linkable.length === missing.length ? 'them' : linkable.join(' ')} from ${installDir}, which has ${linkable.length === 1 ? 'it' : 'them'}:`,
         `  mkdir -p ${dirs.map(shellQuote).join(' ')} && ${links.join(' && ')}`,
       );
     }
@@ -225,11 +237,33 @@ function runOne(job, timeoutMs, cwd) {
     // A fresh test HOME per check, so parallel checks never share state.
     delete env.MEMLAB_TEST_HOME;
     const started = Date.now();
-    const child = spawn(process.execPath, job.args, {
-      cwd,
-      env,
-      stdio: ['ignore', 'pipe', 'pipe'],
+    const failed = error => ({
+      ...job,
+      ok: false,
+      code: null,
+      signal: null,
+      timedOut: false,
+      seconds: (Date.now() - started) / 1000,
+      output: `run-checks: ${error.message}`,
     });
+    let child;
+    try {
+      child = spawn(process.execPath, job.args, {
+        cwd,
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (e) {
+      // spawn throws for some errors (ENOMEM) instead of emitting 'error'.
+      resolve(failed(e));
+      return;
+    }
+    if (child.stdout == null || child.stderr == null) {
+      // Out of file descriptors (EMFILE) can leave the pipes unset.
+      child.kill('SIGKILL');
+      resolve(failed(new Error('the check started without its output pipes')));
+      return;
+    }
     let output = '';
     child.stdout.on('data', d => (output += d));
     child.stderr.on('data', d => (output += d));

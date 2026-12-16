@@ -130,6 +130,23 @@ test('a check that cannot start is a failure, not a crash', async () => {
   assert.equal(lines.length, 1);
 });
 
+test('a spawn that throws is one failed check, and the others still run', async () => {
+  const lines = [];
+  // A NUL byte in an argument makes spawn throw synchronously.
+  const results = await runAll(
+    [
+      {name: 'bad.mjs', args: ['bad\0.mjs']},
+      {name: 'version', args: ['--version']},
+    ],
+    {jobs: 2, timeout: 5, cwd: here, log: l => lines.push(l)},
+  );
+  const status = Object.fromEntries(results.map(r => [r.name, r]));
+  assert.equal(status['bad.mjs'].ok, false);
+  assert.match(status['bad.mjs'].output, /run-checks: /);
+  assert.equal(status.version.ok, true);
+  assert.equal(lines.length, 2);
+});
+
 test('the timeout holds when a check leaves a process holding its output', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'memlab-run-checks-'));
   const pidFile = path.join(dir, 'grandchild.pid');
@@ -221,6 +238,25 @@ test('a setup no check can run in stops the run with one message', () => {
     /NODE_PATH='.*install\/node_modules' node scripts\/run-checks\.mjs/,
   );
 
+  // A package the install dir has only partly (no package.json) is not
+  // offered as a link.
+  const pkg2 = path.join(root, 'pkg2');
+  mkdir(pkg2, 'dist');
+  fs.writeFileSync(path.join(pkg2, 'package.json'), '{}');
+  fs.writeFileSync(path.join(pkg2, 'dist', 'index.js'), '');
+  const install2 = path.join(root, 'install2');
+  mkdir(install2, 'node_modules', 'zod');
+  for (const dep of ['@modelcontextprotocol/sdk', 'acorn']) {
+    mkdir(install2, 'node_modules', dep);
+    fs.writeFileSync(
+      path.join(install2, 'node_modules', dep, 'package.json'),
+      '{}',
+    );
+  }
+  const partial = preflight(pkg2, install2);
+  assert.match(partial, /install2 lacks zod too\./);
+  assert.doesNotMatch(partial, /node_modules\/zod/);
+  assert.match(partial, /ln -s '[^\n]*install2\/node_modules\/acorn'/);
   assert.doesNotMatch(preflight(pkg, null), /NODE_PATH=/);
 
   fs.writeFileSync(path.join(core, 'index.js'), 'module.exports = {};');
