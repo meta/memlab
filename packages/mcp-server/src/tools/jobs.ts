@@ -551,7 +551,14 @@ export function registerJobs(server: McpServer): void {
         );
       }
       job.retrieved = true;
-      return toolResult([header, '', textOf(job.result)].join('\n'));
+      const answer = toolResult([header, '', textOf(job.result)].join('\n'));
+      // The job's typed rows, which the call it ran returned beside its text.
+      const structured = (
+        job.result as {structuredContent?: Record<string, unknown>} | null
+      )?.structuredContent;
+      return structured != null
+        ? {...answer, structuredContent: structured}
+        : answer;
     },
   );
 }

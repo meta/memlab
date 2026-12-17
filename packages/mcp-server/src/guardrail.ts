@@ -228,6 +228,17 @@ function editDistance(a: string, b: string): number {
  * registration, so this patches `setRequestHandler` (before any tool registers)
  * and wraps whatever handler is installed, rather than replacing it.
  */
+/** The job a `memlab_job_status` request collects, else null. */
+function collectedJobId(request: unknown): string | null {
+  const params = (
+    request as {params?: {name?: unknown; arguments?: {job_id?: unknown}}}
+  )?.params;
+  const id = params?.arguments?.job_id;
+  return params?.name === 'memlab_job_status' && typeof id === 'string'
+    ? id
+    : null;
+}
+
 function installUnknownParamRejection(server: McpServer): void {
   const inner = (server as unknown as {server?: {setRequestHandler?: AnyFn}})
     .server;
@@ -247,7 +258,9 @@ function installUnknownParamRejection(server: McpServer): void {
       const isCall =
         (request as {method?: string} | undefined)?.method === 'tools/call';
       // Read before anything else runs: the block, if any, is behind us.
-      const waited = isCall ? waitNote(stallBefore()) : null;
+      const waited = isCall
+        ? waitNote(stallBefore(), collectedJobId(request))
+        : null;
       const callId = isCall
         ? noteCallStarted(
             String(

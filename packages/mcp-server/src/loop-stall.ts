@@ -111,8 +111,8 @@ export function stallBefore(
 
 /**
  * "_Waited up to ~98 s before it ran …_" when this call was held by a
- * background job's synchronous work, or by an earlier call still running,
- * or null. A stall with neither is the previous call's own work, already
+ * background job's synchronous work (other than the job `collecting` names),
+ * or by an earlier call still running, or null. A stall with neither is the previous call's own work, already
  * answered. Either may have run the block (a job idle on I/O was alive but
  * did not), so both are named when both were running. The block's length is
  * an upper bound: the call may have been sent at any point during it, and
@@ -120,9 +120,14 @@ export function stallBefore(
  */
 export function waitNote(
   stall: {start: number; end: number} | null,
+  collecting: string | null = null,
 ): string | null {
   if (stall == null) return null;
-  const held = jobsActiveBetween(stall.start, stall.end);
+  // A `memlab_job_status` call that waited on the job it collects was not
+  // held by it in any sense worth a note.
+  const held = jobsActiveBetween(stall.start, stall.end).filter(
+    j => j.id !== collecting,
+  );
   const calls = [...inFlight.values()].filter(c => c.startedAt < stall.end);
   if (held.length === 0 && calls.length === 0) return null;
   const secs = Math.round((stall.end - stall.start) / 1000);
