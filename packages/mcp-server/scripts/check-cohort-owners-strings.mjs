@@ -10,9 +10,10 @@
 
 /**
  * `memlab_cohort_owners` explains a string row by its whole value (its
- * copies, tallied by owner) instead of answering "0 of 0", says when a name
- * matches nothing (a clipped one above all), and reads numbered owner labels
- * (`…__7`, `…__8`) as one owner.
+ * copies, tallied by owner) instead of answering "0 of 0", keeps strings
+ * out of a class that has objects, says when a name matches nothing (a
+ * clipped one above all), and reads numbered owner labels (`…__7`, `…__8`)
+ * as one owner.
  *
  *   npm run build-pkg && node scripts/check-cohort-owners-strings.mjs
  *
@@ -70,6 +71,12 @@ test('a string row is explained by its whole value', async () => {
   assert.doesNotMatch(text, /0 newest of 0/, text);
   assert.match(text, /\d+ newest of \d+/);
   assert.match(text, /StringHolderFixture/);
+});
+
+test('a class is not mixed with strings that spell its name', async () => {
+  // The 50 instances and their constructor; not the interned name string.
+  const text = await call({snapshot: file, classes: ['StringHolderFixture']});
+  assert.match(text, /`StringHolderFixture` — \d+ newest of 51\b/, text);
 });
 
 test('a name that matches nothing says so; a clipped one says why', async () => {

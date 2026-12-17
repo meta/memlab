@@ -84,16 +84,28 @@ function instancesByClass(
   names: Iterable<string>,
 ): Map<string, IHeapNode[]> {
   const byClass = new Map<string, IHeapNode[]>();
-  for (const name of names) byClass.set(name, []);
+  const byValue = new Map<string, IHeapNode[]>();
+  const classSeen = new Set<string>();
+  for (const name of names) {
+    byClass.set(name, []);
+    byValue.set(name, []);
+  }
   snap.nodes.forEach((node: IHeapNode) => {
     if (node.id <= 3) return;
-    // A string row's class is its value, matched whole: a leak report's
-    // string row names one, and the owners of its copies are the question.
-    const list = byClass.get(
-      STRING_TYPES.has(node.type) ? node.name : cohortClassLabel(node),
-    );
-    if (list != null && node.hasPathEdge) list.push(node);
+    const isString = STRING_TYPES.has(node.type);
+    const key = isString ? node.name : cohortClassLabel(node);
+    const list = (isString ? byValue : byClass).get(key);
+    if (list == null) return;
+    if (!isString) classSeen.add(key);
+    if (node.hasPathEdge) list.push(node);
   });
+  // A string row's class is its value, matched whole: a leak report's string
+  // row names one, and the owners of its copies are the question. It is
+  // used only for a name no object has, since V8 also keeps each class
+  // name as a string.
+  for (const name of byClass.keys()) {
+    if (!classSeen.has(name)) byClass.set(name, byValue.get(name) ?? []);
+  }
   return byClass;
 }
 
