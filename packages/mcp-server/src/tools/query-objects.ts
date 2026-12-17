@@ -54,6 +54,12 @@ export interface ObjectQuery {
   retainedOnly?: Uint8Array;
 }
 
+const STRING_TYPES = new Set([
+  'string',
+  'concatenated string',
+  'sliced string',
+]);
+
 /** A pattern as a case-insensitive regex, or as literal text if it is not one. */
 export function textPattern(source: string): {re: RegExp; literal: boolean} {
   try {
@@ -90,7 +96,12 @@ export function matchObjects(
     if (q.nodeType != null && node.type !== q.nodeType) return;
     if (q.isDetached != null && node.is_detached !== q.isDetached) return;
     if (!inByteRange(node.retainedSize, q.retainedSize)) return;
-    if (q.className != null && !q.className.test(node.name)) return;
+    if (q.className != null) {
+      // A string's name is its content, not a class: a bundle's source text
+      // names every class in it. Strings match only when asked for by type.
+      if (q.nodeType == null && STRING_TYPES.has(node.type)) return;
+      if (!q.className.test(node.name)) return;
+    }
     if (q.propertyName != null && !hasMatchingProperty(node, q.propertyName)) {
       return;
     }
@@ -178,7 +189,7 @@ export function registerQueryObjects(server: McpServer): void {
         .string()
         .optional()
         .describe(
-          'Case-insensitive regex on the class or node name, e.g. "^Map$" or "Fiber". Text that is not a valid regex is matched literally.',
+          'Case-insensitive regex on the class or node name, e.g. "^Map$" or "Fiber". Text that is not a valid regex is matched literally. Strings (whose name is their content) are matched only when `node_type` names a string type.',
         ),
       node_type: z
         .string()
