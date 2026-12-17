@@ -18,6 +18,7 @@ import {
 } from '../react-shapes.js';
 import {fixPatternPointer} from '../fix-knowledge.js';
 import {
+  PROBE_R2_MIN,
   probeFindingLines,
   probeFindings,
   rememberProbeFindings,
@@ -85,6 +86,9 @@ interface ScanResult {
   ranked: Bucket[];
   pendingRecords: number;
 }
+
+/** A ladder whose records rise less than this share, off a line, is level. */
+const RECORDS_NOISE_SHARE = 0.1;
 
 /**
  * The whole per-snapshot measurement, factored out so a ladder can run it on
@@ -557,19 +561,30 @@ async function ladderReport(args: {
   const perQueueFirst = breadth[0] > 0 ? first / breadth[0] : 0;
   const perQueueLast =
     breadth[breadth.length - 1] > 0 ? last / breadth[breadth.length - 1] : 0;
+  const measuredAxis =
+    axis != null && axis.length === perRung.length ? axis : null;
+  const fitAxis = measuredAxis ?? perRung.map((_, i) => i);
+  const slopeUnit = measuredAxis != null ? 'cycle' : 'rung';
+  // Records a few percent up end to end and not on a line are noise around
+  // a level, not a climb.
+  const recordsFit = fitSlope(fitAxis, records);
+  const recordsNoise =
+    recordsRising &&
+    records.length >= 3 &&
+    recordsFit.r2 < PROBE_R2_MIN &&
+    last - first < RECORDS_NOISE_SHARE * first;
   lines.push(
-    !breadthRose && recordsRising
-      ? `**Verdict: breadth did NOT rise (${breadth[0]} → ${breadth[breadth.length - 1]}) while records climbed — accumulation inside existing queues. This is the leak shape, and it is what to file.**`
-      : breadthRose && recordsRising
-        ? `**Verdict: BOTH rose** (queues +${formatNumber(breadthDelta)}, records +${formatNumber(last - first)}). Separate them before concluding, or the write-up will attribute mounting to leaking: records per queue went ${perQueueFirst.toFixed(1)} → ${perQueueLast.toFixed(1)}${perQueueLast > perQueueFirst * 1.5 ? ', which is still accumulation on top of the mounting' : ', consistent with mounting alone'}.`
-        : '**Verdict: records did not rise across the ladder.**',
+    recordsNoise
+      ? `**Verdict: records only wandered ${formatNumber(first)} → ${formatNumber(last)} (${recordsFit.slope.toFixed(3)}/${slopeUnit}, r² ${recordsFit.r2.toFixed(2)}): under ${RECORDS_NOISE_SHARE * 100}% up and not on a line (r² < ${PROBE_R2_MIN}), so not the leak shape.**`
+      : !breadthRose && recordsRising
+        ? `**Verdict: breadth did NOT rise (${breadth[0]} → ${breadth[breadth.length - 1]}) while records climbed — accumulation inside existing queues. This is the leak shape, and it is what to file.**`
+        : breadthRose && recordsRising
+          ? `**Verdict: BOTH rose** (queues +${formatNumber(breadthDelta)}, records +${formatNumber(last - first)}). Separate them before concluding, or the write-up will attribute mounting to leaking: records per queue went ${perQueueFirst.toFixed(1)} → ${perQueueLast.toFixed(1)}${perQueueLast > perQueueFirst * 1.5 ? ', which is still accumulation on top of the mounting' : ', consistent with mounting alone'}.`
+          : '**Verdict: records did not rise across the ladder.**',
     '',
   );
 
   // Per component, first vs last rung — the row that names the owner.
-  const measuredAxis =
-    axis != null && axis.length === perRung.length ? axis : null;
-  const fitAxis = measuredAxis ?? perRung.map((_, i) => i);
   const names = new Set<string>();
   for (const r of perRung) for (const b of r.ranked) names.add(b.component);
   const firstOf = (rungIdx: number, name: string): Bucket | undefined =>
@@ -596,7 +611,6 @@ async function ladderReport(args: {
     // By least-squares slope: endpoints alone rank a component that spiked
     // on the last rung above one that grew on every rung.
     .sort((x, y) => y.slope - x.slope || y.r1 - y.r0 - (x.r1 - x.r0));
-  const slopeUnit = measuredAxis != null ? 'cycle' : 'rung';
 
   lines.push(
     markdownTable(
