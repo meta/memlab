@@ -31,7 +31,7 @@ import {z} from 'zod';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(here, '..', 'dist');
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
-const {runDevRootsOf, scopedDevRoots, withRunDevRoots} =
+const {runDevRoots, runDevRootsOf, scopedDevRoots, withRunDevRoots} =
   await load('dev-root-scope.js');
 const {cachedDevReach} = await load('tools/dev-artifacts.js');
 const {installAnalysisGuardrail} = await load('guardrail.js');
@@ -62,6 +62,21 @@ test('a round names its valid dev roots', () => {
   assert.deepEqual(runDevRootsOf({round: dir}), ['^RunDevRootFixture$']);
   assert.deepEqual(runDevRootsOf({run_dir: '/no/such/round'}), []);
   assert.deepEqual(runDevRootsOf({snapshot: file}), []);
+});
+
+test('a round whose dev roots cannot all be applied says so', () => {
+  const invalid = runDevRoots({run_dir: dir});
+  assert.deepEqual(invalid.roots, ['^RunDevRootFixture$']);
+  assert.match(invalid.note, /"\(unclosed" is not a regex and was left out/);
+  const corrupt = path.join(dir, 'corrupt');
+  fs.mkdirSync(corrupt);
+  fs.writeFileSync(path.join(corrupt, 'run.json'), '{"dev_roots": [');
+  const broken = runDevRoots({run_dir: corrupt});
+  assert.deepEqual(broken.roots, []);
+  assert.match(broken.note, /`dev_roots` were not applied \(.*not valid JSON/);
+  // No run.json, or no round named: nothing to say.
+  assert.equal(runDevRoots({run_dir: '/no/such/round'}).note, null);
+  assert.equal(runDevRoots({snapshot: file}).note, null);
 });
 
 test('the dev cut reads the scoped roots unless a call passes its own', async () => {
@@ -123,5 +138,7 @@ test('the guardrail scopes a call on a round to its dev roots', async () => {
       )
     ).content[0].text;
   assert.match(await call({run_dir: dir}), /\["\^RunDevRootFixture\$"\]/);
+  assert.match(await call({run_dir: dir}), /is not a regex and was left out/);
   assert.match(await call({}), /null/);
+  assert.doesNotMatch(await call({}), /dev_roots/);
 });
