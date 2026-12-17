@@ -26,6 +26,7 @@ import {
 } from '../node-distance.js';
 import {fixPatternPointer, pathFixPattern} from '../fix-knowledge.js';
 import {nodeRef, structuredResult} from '../structured.js';
+import {populationParam, resolveSavedNodeIds} from '../result-handles.js';
 import {getSnapshot, isTerse} from '../heap-state.js';
 import {
   classifyRetainerRoot,
@@ -632,12 +633,32 @@ function strongData(
   };
 }
 
+/** `result` with `note` in front of its first text block. */
+function withLeadNote<T>(result: T, note: string): T {
+  const r = result as {content?: Array<{type: string; text?: string}>};
+  const first = r?.content?.find(c => c.type === 'text');
+  if (first != null) first.text = `${note}\n\n${first.text ?? ''}`;
+  return result;
+}
+
 export function registerRetainerTrace(server: McpServer): void {
   server.tool(
     'memlab_retainer_trace',
     'Get the shortest path from a GC root to a specific heap node. This shows why the object is retained in memory by walking the pathEdge chain. Use memlab_retainer_summary to trace multiple instances of a class and group by common retainer patterns. Use memlab_get_referrers / memlab_get_references to explore incoming/outgoing edges from a node. When the shortest path crosses an edge only a DEV build has (React `_owner`/`_debug*`, Fast Refresh, a devtools module or console handle), it shows the shortest PRODUCTION path instead (`exclude_dev`, default true) and names the dev edge, or says that no production path exists. Likewise, when the shortest path crosses a weak edge or a WeakMap key→value pair, it shows the shortest path of STRONG references (`strong_only`, default true), or says the node is retained only via an ephemeron and traces why the key is alive. When the node is a scope (`system / Context`, a module or closure scope), it also lists the top variables of that scope by retained size, so the variable holding the memory is named in the same call.',
     {
-      node_id: z.number().describe('The numeric ID of the heap node'),
+      node_id: z
+        .number()
+        .optional()
+        .describe(
+          'The numeric ID of the heap node. Or pass `from_result` / `population`.',
+        ),
+      from_result: z
+        .string()
+        .optional()
+        .describe(
+          'A saved node-id set (`save_as`, helpers.save, a verdict-table `vt:` row population): traces its newest node (highest id) and says which; memlab_retainer_summary groups every one.',
+        ),
+      population: populationParam(),
       mode: z
         .enum(['shortest', 'tree'])
         .optional()
@@ -707,6 +728,8 @@ export function registerRetainerTrace(server: McpServer): void {
     },
     async ({
       node_id,
+      from_result,
+      population,
       mode,
       max_depth,
       max_nodes,
@@ -718,616 +741,656 @@ export function registerRetainerTrace(server: McpServer): void {
       strong_only,
       compact,
     }) => {
-      const show_sizes = showSizesArg ?? !isTerse();
-      try {
-        const snapshot = getSnapshot();
-        const node = snapshot.getNodeById(node_id);
-        if (!node) {
-          return errorResult(`Node with id ${node_id} not found`);
-        }
-        if (mode === 'tree') {
-          const tree = retainerTree(
-            snapshot,
-            node,
-            max_depth ?? 20,
-            max_nodes,
-            max_siblings,
+      let savedNote: string | null = null;
+      const saved = from_result ?? population;
+      if (node_id == null) {
+        if (saved == null) {
+          return errorResult(
+            new Error(
+              'Pass `node_id`, or a saved set as `from_result` / `population`.',
+            ),
           );
-          return structuredResult(renderRetainerTree(node, tree, show_sizes), {
-            mode: 'tree',
-            target: nodeRef(node),
-            path_count: tree.pathCount,
-            truncated_branches: countTruncated(tree.branches),
-            retainers: tree.branches.map(branchData),
-            limits_reached: tree.limits,
-          });
         }
-
-        if (!node.hasPathEdge) {
-          const isRoot =
-            node.id <= 3 ||
-            node.name === '(GC roots)' ||
-            node.name === '(Strong roots)';
-          const hasReferrers = node.numOfReferrers > 0;
-          if (isRoot) {
-            return toolResult(
-              `@${node_id} is a GC root node (${node.name}) — it has no retainer because it is itself a root of the object graph.`,
+        let ids: number[];
+        try {
+          ids = resolveSavedNodeIds(saved);
+        } catch (err) {
+          return errorResult(err);
+        }
+        if (ids.length === 0) {
+          return errorResult(
+            new Error(`Saved set "${saved}" holds no node ids.`),
+          );
+        }
+        node_id = ids.reduce((a, b) => (b > a ? b : a));
+        savedNote =
+          `_Tracing @${node_id}, the newest of ${formatNumber(ids.length)} node(s) in \`${saved}\`; ` +
+          `\`memlab_retainer_summary({from_result: ${JSON.stringify(saved)}})\` groups every one by retainer._`;
+      }
+      const traced = node_id;
+      const run = async () => {
+        const show_sizes = showSizesArg ?? !isTerse();
+        try {
+          const snapshot = getSnapshot();
+          const node = snapshot.getNodeById(traced);
+          if (!node) {
+            return errorResult(`Node with id ${traced} not found`);
+          }
+          if (mode === 'tree') {
+            const tree = retainerTree(
+              snapshot,
+              node,
+              max_depth ?? 20,
+              max_nodes,
+              max_siblings,
+            );
+            return structuredResult(
+              renderRetainerTree(node, tree, show_sizes),
+              {
+                mode: 'tree',
+                target: nodeRef(node),
+                path_count: tree.pathCount,
+                truncated_branches: countTruncated(tree.branches),
+                retainers: tree.branches.map(branchData),
+                limits_reached: tree.limits,
+              },
             );
           }
-          if (hasReferrers) {
-            return toolResult(
-              `@${node_id} (${node.name}, ${node.type}) has ${node.numOfReferrers} referrer(s) but no computed shortest path to a GC root. ` +
-                `This can happen when the dominator tree was computed with a different root set, or when the node is reachable only through weak references. ` +
-                `Use \`memlab_get_referrers\` with node_id ${node_id} to manually trace its incoming edges.`,
-            );
-          }
-          return toolResult(
-            `@${node_id} (${node.name}, ${node.type}) has no retainer path and no referrers — it is likely eligible for garbage collection ` +
-              `and retained only because a GC cycle hasn't reclaimed it yet. It is safe to ignore for leak investigation.`,
-          );
-        }
 
-        let reverseItems = pathEdgeSteps(node);
-
-        // A weak or ephemeron hop does not keep anything alive by itself; a
-        // fix aimed at the WeakMap (or at whatever the path shows above it)
-        // frees nothing while the key, or another strong holder, remains.
-        const shortestLength = reverseItems.length;
-        const nonStrongKinds = new Set<string>();
-        for (const it of reverseItems) {
-          const kind = nonStrongEdgeKind(
-            it.edgeType,
-            it.edgeName,
-            it.node.nodeIndex,
-          );
-          if (kind === 'weak' || kind === 'ephemeron') nonStrongKinds.add(kind);
-        }
-        const strongPath =
-          strong_only && nonStrongKinds.size > 0
-            ? strongRetainerPath(snapshot, node)
-            : null;
-        if (strongPath != null) {
-          reverseItems = strongPath.map(st => ({
-            node: st.node,
-            ...(st.edge != null
-              ? {edgeName: st.edge.name_or_index, edgeType: st.edge.type}
-              : {}),
-          }));
-        }
-        // The shortest path is not the production path when it runs through
-        // an edge only a DEV build has. Measured: detached islands traced
-        // `children -> _owner -> _debugStack -> ChatImpl`, and attach-media
-        // Files traced through Fast Refresh, and were read as dev artifacts
-        // or misattributed production leaks.
-        const devHop =
-          strongPath != null
-            ? strongPathDevHop(snapshot, strongPath)
-            : shortestPathDevHop(snapshot, node);
-        const strictReroute = strong_only && exclude_dev;
-        const strongProduction =
-          devHop != null && strictReroute
-            ? shortestPathAvoidingDevEdges(snapshot, node, true)
-            : null;
-        const prod =
-          devHop == null || strongProduction?.kind === 'found'
-            ? strongProduction
-            : shortestPathAvoidingDevEdges(snapshot, node);
-        const production = strictReroute ? strongProduction : prod;
-        const devShortest = reverseItems;
-        const rerouted = exclude_dev && production?.kind === 'found';
-        if (exclude_dev && production?.kind === 'found') {
-          reverseItems = productionPathItems(production.steps);
-        }
-        const ephemeronOnly =
-          strong_only &&
-          nonStrongKinds.size > 0 &&
-          strongPath == null &&
-          !rerouted
-            ? lastEphemeron(reverseItems)
-            : null;
-        const strongReplacement =
-          strongPath != null ||
-          (strong_only && rerouted && nonStrongKinds.size > 0);
-        const strongLines: string[] = [];
-        if (strongReplacement) {
-          strongLines.push(
-            `Strong references only: the shortest path (${formatNumber(shortestLength)} nodes) crosses ${[...nonStrongKinds].map(k => (k === 'weak' ? 'a weak' : 'a WeakMap key→value (ephemeron)')).join(' and ')} hop, which keeps nothing alive by itself, so ${rerouted ? 'the shortest production path of strong references' : 'the shortest path of strong references'} is shown. \`strong_only: false\` shows the other.`,
-          );
-        }
-        if (ephemeronOnly != null) {
-          strongLines.push(
-            `⚠ **No path of strong references reaches @${node_id}: it is retained only via ephemeron** (the \`[ephemeron key=@${ephemeronOnly.keyId}]\` hop below). A WeakMap holds a value only while its key is alive, so whatever holds the key is what holds @${node_id}:`,
-            ...ephemeronKeyLines(snapshot, ephemeronOnly, exclude_dev),
-          );
-          const otherHolders = ephemeronHolderWarning(
-            node,
-            ephemeronOnly.keyId,
-          );
-          if (otherHolders != null) strongLines.push(otherHolders);
-        }
-        const noStrongProductionPath =
-          devHop != null &&
-          prod?.kind === 'found' &&
-          strictReroute &&
-          !rerouted;
-        if (noStrongProductionPath) {
-          strongLines.push(
-            `⚠ **${NO_STRONG_PRODUCTION_PATH}** The trace still passes the DEV edge \`.${devHop.edgeName}\` and does not establish production retention.`,
-          );
-        }
-        const nonRetainingPath = reverseItems.some(
-          it => edgeStrengthTag(it.edgeType, it.edgeName) !== '',
-        );
-
-        // On a minified build, the module registry hops above the module that
-        // holds the object are one fact: "module X holds this".
-        const head =
-          raw === true
-            ? null
-            : moduleHeadOf(
-                snapshot,
-                reverseItems.map(it => it.node.id),
+          if (!node.hasPathEdge) {
+            const isRoot =
+              node.id <= 3 ||
+              node.name === '(GC roots)' ||
+              node.name === '(Strong roots)';
+            const hasReferrers = node.numOfReferrers > 0;
+            if (isRoot) {
+              return toolResult(
+                `@${traced} is a GC root node (${node.name}) — it has no retainer because it is itself a root of the object graph.`,
               );
-        const headLine =
-          head != null
-            ? `**Held by \`module:${head.module}\`** as \`.${reverseItems[head.index]?.edgeName ?? '?'}\`. The ${head.index} hop(s) above it (the module registry, names mangled) are not shown; \`raw: true\` shows them.`
-            : null;
-        if (head != null) {
-          reverseItems = reverseItems.slice(head.index);
-        }
+            }
+            if (hasReferrers) {
+              return toolResult(
+                `@${traced} (${node.name}, ${node.type}) has ${node.numOfReferrers} referrer(s) but no computed shortest path to a GC root. ` +
+                  `This can happen when the dominator tree was computed with a different root set, or when the node is reachable only through weak references. ` +
+                  `Use \`memlab_get_referrers\` with traced ${traced} to manually trace its incoming edges.`,
+              );
+            }
+            return toolResult(
+              `@${traced} (${node.name}, ${node.type}) has no retainer path and no referrers — it is likely eligible for garbage collection ` +
+                `and retained only because a GC cycle hasn't reclaimed it yet. It is safe to ignore for leak investigation.`,
+            );
+          }
 
-        const displayItems = reverseItems.map(item => ({
-          ...item,
-          edgeName: item.edgeName != null ? String(item.edgeName) : undefined,
-        }));
+          let reverseItems = pathEdgeSteps(node);
 
-        if (compact && !expand) {
-          const hops = compactRetainerHops(reverseItems);
-          const holders = countIndependentHolders(
-            hops.length >= 2 ? hops[cutHopIndex(hops)].node : node,
+          // A weak or ephemeron hop does not keep anything alive by itself; a
+          // fix aimed at the WeakMap (or at whatever the path shows above it)
+          // frees nothing while the key, or another strong holder, remains.
+          const shortestLength = reverseItems.length;
+          const nonStrongKinds = new Set<string>();
+          for (const it of reverseItems) {
+            const kind = nonStrongEdgeKind(
+              it.edgeType,
+              it.edgeName,
+              it.node.nodeIndex,
+            );
+            if (kind === 'weak' || kind === 'ephemeron')
+              nonStrongKinds.add(kind);
+          }
+          const strongPath =
+            strong_only && nonStrongKinds.size > 0
+              ? strongRetainerPath(snapshot, node)
+              : null;
+          if (strongPath != null) {
+            reverseItems = strongPath.map(st => ({
+              node: st.node,
+              ...(st.edge != null
+                ? {edgeName: st.edge.name_or_index, edgeType: st.edge.type}
+                : {}),
+            }));
+          }
+          // The shortest path is not the production path when it runs through
+          // an edge only a DEV build has. Measured: detached islands traced
+          // `children -> _owner -> _debugStack -> ChatImpl`, and attach-media
+          // Files traced through Fast Refresh, and were read as dev artifacts
+          // or misattributed production leaks.
+          const devHop =
+            strongPath != null
+              ? strongPathDevHop(snapshot, strongPath)
+              : shortestPathDevHop(snapshot, node);
+          const strictReroute = strong_only && exclude_dev;
+          const strongProduction =
+            devHop != null && strictReroute
+              ? shortestPathAvoidingDevEdges(snapshot, node, true)
+              : null;
+          const prod =
+            devHop == null || strongProduction?.kind === 'found'
+              ? strongProduction
+              : shortestPathAvoidingDevEdges(snapshot, node);
+          const production = strictReroute ? strongProduction : prod;
+          const devShortest = reverseItems;
+          const rerouted = exclude_dev && production?.kind === 'found';
+          if (exclude_dev && production?.kind === 'found') {
+            reverseItems = productionPathItems(production.steps);
+          }
+          const ephemeronOnly =
+            strong_only &&
+            nonStrongKinds.size > 0 &&
+            strongPath == null &&
+            !rerouted
+              ? lastEphemeron(reverseItems)
+              : null;
+          const strongReplacement =
+            strongPath != null ||
+            (strong_only && rerouted && nonStrongKinds.size > 0);
+          const strongLines: string[] = [];
+          if (strongReplacement) {
+            strongLines.push(
+              `Strong references only: the shortest path (${formatNumber(shortestLength)} nodes) crosses ${[...nonStrongKinds].map(k => (k === 'weak' ? 'a weak' : 'a WeakMap key→value (ephemeron)')).join(' and ')} hop, which keeps nothing alive by itself, so ${rerouted ? 'the shortest production path of strong references' : 'the shortest path of strong references'} is shown. \`strong_only: false\` shows the other.`,
+            );
+          }
+          if (ephemeronOnly != null) {
+            strongLines.push(
+              `⚠ **No path of strong references reaches @${traced}: it is retained only via ephemeron** (the \`[ephemeron key=@${ephemeronOnly.keyId}]\` hop below). A WeakMap holds a value only while its key is alive, so whatever holds the key is what holds @${traced}:`,
+              ...ephemeronKeyLines(snapshot, ephemeronOnly, exclude_dev),
+            );
+            const otherHolders = ephemeronHolderWarning(
+              node,
+              ephemeronOnly.keyId,
+            );
+            if (otherHolders != null) strongLines.push(otherHolders);
+          }
+          const noStrongProductionPath =
+            devHop != null &&
+            prod?.kind === 'found' &&
+            strictReroute &&
+            !rerouted;
+          if (noStrongProductionPath) {
+            strongLines.push(
+              `⚠ **${NO_STRONG_PRODUCTION_PATH}** The trace still passes the DEV edge \`.${devHop.edgeName}\` and does not establish production retention.`,
+            );
+          }
+          const nonRetainingPath = reverseItems.some(
+            it => edgeStrengthTag(it.edgeType, it.edgeName) !== '',
           );
-          const devOnly =
-            devHop != null && prod != null && prod.kind === 'none';
-          const fix =
-            nonRetainingPath || noStrongProductionPath
-              ? ''
-              : retainerFixSentence(hops, {
-                  otherHolders: Math.max(0, holders.strong - 1),
-                  devOnly,
+
+          // On a minified build, the module registry hops above the module that
+          // holds the object are one fact: "module X holds this".
+          const head =
+            raw === true
+              ? null
+              : moduleHeadOf(
+                  snapshot,
+                  reverseItems.map(it => it.node.id),
+                );
+          const headLine =
+            head != null
+              ? `**Held by \`module:${head.module}\`** as \`.${reverseItems[head.index]?.edgeName ?? '?'}\`. The ${head.index} hop(s) above it (the module registry, names mangled) are not shown; \`raw: true\` shows them.`
+              : null;
+          if (head != null) {
+            reverseItems = reverseItems.slice(head.index);
+          }
+
+          const displayItems = reverseItems.map(item => ({
+            ...item,
+            edgeName: item.edgeName != null ? String(item.edgeName) : undefined,
+          }));
+
+          if (compact && !expand) {
+            const hops = compactRetainerHops(reverseItems);
+            const holders = countIndependentHolders(
+              hops.length >= 2 ? hops[cutHopIndex(hops)].node : node,
+            );
+            const devOnly =
+              devHop != null && prod != null && prod.kind === 'none';
+            const fix =
+              nonRetainingPath || noStrongProductionPath
+                ? ''
+                : retainerFixSentence(hops, {
+                    otherHolders: Math.max(0, holders.strong - 1),
+                    devOnly,
+                  });
+            const realm = realmNotice(snapshot, node);
+            const compactLines = [
+              `${rerouted ? 'Production retainer trace' : 'Retainer trace'} for @${traced}, compact (${formatNumber(hops.length)} of ${formatNumber(reverseItems.length)} nodes; internals skipped, \`compact: false\` prints every hop):`,
+              ...(realm != null ? [realm] : []),
+              ...strongLines,
+              (head != null ? `module:${head.module} → ` : 'root → ') +
+                formatCompactHops(hops),
+              ...(fix !== '' ? ['', fix] : []),
+            ];
+            const recordedCompact = recordPath(reverseItems);
+            noteRecord('memlab_retainer_trace', 'retainer_trace', {
+              class: recordLabel(node.name, node.type),
+              type: node.type,
+              path: recordedCompact.path,
+              ...(recordedCompact.elided > 0
+                ? {path_elided: recordedCompact.elided}
+                : {}),
+              production_path: rerouted,
+            });
+            return structuredResult(compactLines.join('\n'), {
+              mode: 'shortest',
+              compact: true,
+              path: hops.map(h => ({
+                ...nodeRef(h.node),
+                ...(h.via !== '' ? {via: h.via} : {}),
+              })),
+              ...(fix !== '' ? {fix: fix.replace(/^> /, '')} : {}),
+              ...strongData(strongReplacement, ephemeronOnly),
+            });
+          }
+
+          // Collapse consecutive internal/V8 nodes for readability, unless the
+          // caller asked to expand the full path (Feedback §3c).
+          const collapsed: Array<{
+            node: IHeapNode;
+            edgeName?: string;
+            edgeType?: string;
+            collapsedCount?: number;
+            collapsedNote?: string;
+          }> = [];
+          if (expand) {
+            collapsed.push(...displayItems);
+          } else {
+            let internalRun = 0;
+            const lastAt = displayItems.length - 1;
+            // The target and its direct holder are always shown: a native
+            // target (`PerformanceEventTiming`) under a native holder (the
+            // `Performance` buffer) was folded into the hop above them, so the
+            // trace ended a few hops short of the node it was asked about.
+            const shown = (item: (typeof displayItems)[number], i: number) =>
+              i >= lastAt - 1 || isNodeWorthInspecting(item.node);
+            for (const [i, item] of displayItems.entries()) {
+              if (!shown(item, i) && collapsed.length > 0) {
+                internalRun++;
+              } else {
+                if (internalRun > 0) {
+                  collapsed.push({
+                    node: item.node,
+                    edgeName: item.edgeName,
+                    edgeType: item.edgeType,
+                    collapsedCount: internalRun,
+                  });
+                  internalRun = 0;
+                } else {
+                  collapsed.push(item);
+                }
+              }
+            }
+            if (internalRun > 0 && collapsed.length > 0) {
+              const last = collapsed[collapsed.length - 1];
+              last.collapsedCount = (last.collapsedCount ?? 0) + internalRun;
+            }
+
+            // Second pass: fold repeating async-continuation ladders that the
+            // internal-node collapse leaves expanded (they're "worth inspecting"
+            // object/closure nodes). Replace a run of 3+ consecutive async frames
+            // with a single elision note on the node that follows it, carrying a
+            // representative retained size (Feedback round 5 §10).
+            const folded: typeof collapsed = [];
+            let i = 0;
+            while (i < collapsed.length) {
+              let j = i;
+              while (
+                j < collapsed.length &&
+                isAsyncContinuationFrame(collapsed[j].node)
+              ) {
+                j++;
+              }
+              const runLen = j - i;
+              if (runLen >= 3 && j < collapsed.length) {
+                // Sum the frames elided within the run (each may already carry its
+                // own internal-collapse count) and attach the note to the next
+                // kept node, whose incoming edge stays valid.
+                const elided = collapsed
+                  .slice(i, j)
+                  .reduce((n, it) => n + 1 + (it.collapsedCount ?? 0), 0);
+                const retained = collapsed[i].node.retainedSize;
+                const next = collapsed[j];
+                const priorCount = next.collapsedCount ?? 0;
+                const asyncNote = `${elided} async continuation frames, all retaining ~${formatBytes(retained)}`;
+                folded.push({
+                  ...next,
+                  collapsedCount: priorCount + elided,
+                  // Compose with any elision the first-pass internal-node collapse
+                  // already attached to `next` so the rendered note describes the
+                  // FULL collapsedCount — the renderer shows collapsedNote verbatim
+                  // in place of the "N internal node(s)" default, so a bare async
+                  // note would silently drop the prior internal-node count.
+                  collapsedNote: next.collapsedNote
+                    ? `${asyncNote}; ${next.collapsedNote}`
+                    : priorCount > 0
+                      ? `${asyncNote}; ${priorCount} internal node(s)`
+                      : asyncNote,
                 });
-          const realm = realmNotice(snapshot, node);
-          const compactLines = [
-            `${rerouted ? 'Production retainer trace' : 'Retainer trace'} for @${node_id}, compact (${formatNumber(hops.length)} of ${formatNumber(reverseItems.length)} nodes; internals skipped, \`compact: false\` prints every hop):`,
-            ...(realm != null ? [realm] : []),
+                i = j + 1;
+              } else {
+                folded.push(collapsed[i]);
+                i++;
+              }
+            }
+            collapsed.length = 0;
+            collapsed.push(...folded);
+          }
+
+          // Highlight the application/library boundary: the node closest to the
+          // target that has a source location (i.e. user/app code, not a V8
+          // internal). Helps when the boundary is otherwise buried in the path.
+          let appFrame: IHeapNode | null = null;
+          for (let i = reverseItems.length - 1; i >= 0; i--) {
+            const n = reverseItems[i].node;
+            if (n.location && isNodeWorthInspecting(n)) {
+              appFrame = n;
+              break;
+            }
+          }
+          // With no module on the path (a minified build), the script file of
+          // the nearest closure, and its position when V8 recorded one, names
+          // the code holding the target.
+          let codeFrame: {node: IHeapNode; where: string} | null = null;
+          for (let i = reverseItems.length - 1; head == null && i >= 0; i--) {
+            const n = reverseItems[i].node;
+            if (n.type !== 'closure') continue;
+            if (sourceOfNode(snapshot, n, 0).module != null) break;
+            const where = closurePosition(n);
+            if (where != null) {
+              codeFrame = {node: n, where};
+              break;
+            }
+          }
+
+          const fullLength = reverseItems.length;
+          const truncated =
+            max_depth != null && max_depth > 0 && max_depth < fullLength;
+          const items = truncated ? collapsed.slice(0, max_depth) : collapsed;
+
+          const folded = collapsed.reduce(
+            (n, it) => n + (it.collapsedCount ?? 0),
+            0,
+          );
+          const depthNote = truncated
+            ? `, showing first ${max_depth} of ${fullLength}`
+            : folded > 0
+              ? `; ${formatNumber(fullLength - folded)} shown, ${formatNumber(folded)} internal folded where marked, \`expand: true\` prints every hop`
+              : '';
+          const lines = [
+            `${rerouted ? 'Production retainer trace' : 'Retainer trace'} for @${traced} (${fullLength} nodes${depthNote}):`,
+            ...(headLine != null ? [headLine] : []),
             ...strongLines,
-            (head != null ? `module:${head.module} → ` : 'root → ') +
-              formatCompactHops(hops),
-            ...(fix !== '' ? ['', fix] : []),
           ];
-          const recordedCompact = recordPath(reverseItems);
+          const realm = realmNotice(snapshot, node);
+          if (realm != null) lines.push(realm);
+          if (show_sizes) {
+            lines.push(
+              head != null
+                ? "(top = the module's exports object; each node is retained by the one above it)"
+                : '(top = GC root; each node is retained by the one above it)',
+            );
+          }
+          const rootNote = classifyRetainerRoot(displayItems);
+          if (rootNote != null) {
+            lines.push('');
+            lines.push(rootNote);
+          }
+          const holders = countIndependentHolders(node);
+          if (
+            ephemeronOnly == null &&
+            (holders.strong > 1 || holders.ephemeron > 0)
+          ) {
+            const ephemeronNote =
+              holders.ephemeron > 0
+                ? ` Another ${holders.ephemeron} reference(s) reach it through a WeakMap ` +
+                  "entry, which retains only while that entry's KEY is reachable — not counted above, " +
+                  'and not dismissable either without checking the key.'
+                : '';
+            lines.push(
+              '',
+              `⚠ **This is ONE path of ${holders.strong} independent reference(s) to @${traced}.**` +
+                ` Removing the holder shown here will not free the object while the others remain, ` +
+                'and the re-measurement then reads as "the fix does not work" rather than "the fix is ' +
+                `incomplete".${ephemeronNote} Enumerate all of them before writing a fix: ` +
+                `\`memlab_island_doors({seed_node_ids: [${traced}]})\`.`,
+            );
+          }
+          lines.push('');
+          const scopeVars = contextVariables(node);
+          if (scopeVars.length > 0) {
+            lines.push(
+              `**@${traced} is a scope (\`system / Context\`); its variables by retained size:** ` +
+                scopeVars
+                  .map(
+                    v =>
+                      `\`${v.name}\` → ${formatBytes(v.node.retainedSize)} (@${v.node.id} ${truncateNodeName(v.node.name, v.node.type, v.node.self_size, 40)})`,
+                  )
+                  .join(', ') +
+                '. `memlab_closure_inspection` lists every one.',
+              '',
+            );
+          }
+          if (appFrame) {
+            const loc = appFrame.location;
+            const where = closurePosition(appFrame);
+            lines.push(
+              `First source-located (app) frame: @${appFrame.id} ${formatNodeInline(appFrame.id, appFrame.name, appFrame.type, appFrame.self_size)}` +
+                (where != null
+                  ? ` — ${where}`
+                  : loc
+                    ? ` — script ${loc.script_id}:${loc.line + 1}:${loc.column + 1}`
+                    : ''),
+              '',
+            );
+          }
+          if (codeFrame != null && codeFrame.node.id !== appFrame?.id) {
+            lines.push(
+              `Nearest closure on the path: @${codeFrame.node.id} ${formatNodeInline(codeFrame.node.id, codeFrame.node.name, codeFrame.node.type, codeFrame.node.self_size)} — code in ${codeFrame.where}`,
+              '',
+            );
+          }
+
+          // Flag paths that only reach this node through instrumentation
+          // (patched console / OTel context), which misleads "who owns it"
+          // (Feedback §3a).
+          const instrNote = instrumentationRetainerNote(
+            displayItems.map(it => ({
+              name: it.node.name,
+              edgeName: it.edgeName,
+            })),
+          );
+          if (instrNote) {
+            lines.push(`⚠ ${instrNote}`, '');
+          }
+
+          // A hop through a WeakMap key→value pair does not explain retention.
+          // Checked from the TARGET end backwards, because the last hop is the
+          // one that invalidates the conclusion outright.
+          for (let i = reverseItems.length - 1; i >= 0; i--) {
+            if (ephemeronOnly != null) break;
+            const eph = parseEphemeronEdge(displayItems[i].edgeName);
+            if (!eph) continue;
+            lines.push(ephemeronCaveat(eph, i === reverseItems.length - 1), '');
+            break;
+          }
+
+          if (!noStrongProductionPath && devHop != null && prod != null) {
+            const hop = `\`${devHop.holder.name}\` → \`.${devHop.edgeName}\` (${devHop.reason})`;
+            if (rerouted) {
+              lines.push(
+                `⚠ **The shortest path (${devShortest.length} nodes) passes a DEV edge**: ${hop}, which a production build does not have, so @${traced} is **${DEV_SHORTEST_LABEL}**. ` +
+                  `Shown below is the shortest ${strong_only ? 'strong ' : ''}path that avoids every dev edge; pass \`exclude_dev: false\` for the raw one.`,
+                `Dev (shortest) path: ${formatProductionPath(
+                  devShortest.map(it => ({
+                    node: it.node,
+                    edgeName: String(it.edgeName ?? ''),
+                  })),
+                )}`,
+                '',
+              );
+            } else {
+              const prodLine =
+                prod.kind === 'found'
+                  ? `**${DEV_SHORTEST_LABEL}** — production path (${prod.steps.length} nodes, no dev edges): ` +
+                    formatProductionPath(prod.steps)
+                  : prod.kind === 'undecided'
+                    ? '**Production path: undecided.** The analysis budget ran out before the search finished (raise `MEMLAB_ANALYSIS_TIMEOUT_MS` to settle it).'
+                    : `**Production path: none — @${traced} is DEV-ONLY.** Every path to it runs through a dev edge, so it does not exist in a production build. The dev path is shown below.`;
+              lines.push(
+                `⚠ **This path passes a DEV edge**: ${hop}, which a production build does not have.`,
+                prodLine,
+                '',
+              );
+            }
+          }
+
+          if (show_sizes) {
+            // Top-down indented tree: GC root at the top, each node retained by
+            // the one above it. Single, unambiguous reading direction (no mixing
+            // of ← and → on one line).
+            // `item.edgeName` is the OUTGOING edge (item -> next), so the edge
+            // pointing INTO item is the previous item's edgeName. The helper wants
+            // each node's incoming edge.
+            const treeSteps: RetainerTreeStep[] = items.map((item, i) => {
+              const edgeTag =
+                i > 0
+                  ? edgeStrengthTag(
+                      items[i - 1].edgeType,
+                      items[i - 1].edgeName,
+                    )
+                  : '';
+              return {
+                ...(i === 0 && head != null
+                  ? {rootLabel: `module:${head.module} (exports)`}
+                  : {}),
+                id: item.node.id,
+                name: item.node.name,
+                type: item.node.type,
+                retainedSize: item.node.retainedSize,
+                selfSize: item.node.self_size,
+                edgeName: i > 0 ? items[i - 1].edgeName : undefined,
+                ...(edgeTag !== '' ? {edgeTag} : {}),
+                collapsedBefore: item.collapsedCount,
+                collapsedNote: item.collapsedNote,
+              };
+            });
+            if (truncated && max_depth != null) {
+              const target = reverseItems[reverseItems.length - 1].node;
+              treeSteps.push({
+                id: target.id,
+                name: target.name,
+                type: target.type,
+                retainedSize: target.retainedSize,
+                selfSize: target.self_size,
+                // The target's real incoming edge is one of the elided middle
+                // nodes' edges and isn't available here. `items[last].edgeName`
+                // is the edge into the FIRST elided node, not into the target, so
+                // using it would misattribute an unrelated property to the target.
+                // Leave it undefined so no bogus `└─ .prop →` label is rendered.
+                edgeName: undefined,
+                collapsedBefore: fullLength - max_depth,
+              });
+            }
+            // Fold runs of identical hops (linked lists / intrusive chains)
+            // unless the caller explicitly asked to see every node.
+            lines.push(
+              formatRetainerTree(
+                expand
+                  ? treeSteps
+                  : capPathMiddle(
+                      collapsePeriodicRuns(collapseRepeatedRuns(treeSteps)),
+                    ),
+                {showSizes: true},
+              ),
+            );
+          } else {
+            // Compact inline chain format
+            const parts: string[] = [];
+            for (let i = 0; i < items.length; i++) {
+              const item = items[i];
+              parts.push(
+                formatNodeInline(
+                  item.node.id,
+                  item.node.name,
+                  item.node.type,
+                  item.node.self_size,
+                ),
+              );
+              if (item.edgeName != null && i < items.length - 1) {
+                parts.push(
+                  ` --${taggedEdge(item.edgeName, item.edgeType)}--> `,
+                );
+              }
+            }
+            if (truncated && max_depth != null) {
+              parts.push(
+                ` --...--> (${fullLength - max_depth} more nodes) --...--> `,
+              );
+              const target = reverseItems[reverseItems.length - 1];
+              parts.push(
+                formatNodeInline(
+                  target.node.id,
+                  target.node.name,
+                  target.node.type,
+                  target.node.self_size,
+                ),
+              );
+            }
+            lines.push(parts.join(''));
+          }
+
+          const family = pathFixPattern(
+            reverseItems.map(it => String(it.edgeName ?? '')).join(' '),
+          );
+          if (family != null && !nonRetainingPath && !noStrongProductionPath) {
+            lines.push('', fixPatternPointer(family));
+          }
+
+          const recorded = recordPath(reverseItems);
           noteRecord('memlab_retainer_trace', 'retainer_trace', {
             class: recordLabel(node.name, node.type),
             type: node.type,
-            path: recordedCompact.path,
-            ...(recordedCompact.elided > 0
-              ? {path_elided: recordedCompact.elided}
-              : {}),
+            path: recorded.path,
+            ...(recorded.elided > 0 ? {path_elided: recorded.elided} : {}),
             production_path: rerouted,
           });
-          return structuredResult(compactLines.join('\n'), {
+
+          // Root first, target last; `edge` is the edge into the next node.
+          const pathRefs = displayItems.map(it => ({
+            ...nodeRef(it.node),
+            ...(it.edgeName != null
+              ? {edge: it.edgeName, edge_type: it.edgeType}
+              : {}),
+          }));
+          // Bounded like the text: a 1,739-hop chain made the structured copy
+          // alone larger than the client's output cap.
+          const STRUCTURED_PATH_MAX = 200;
+          return structuredResult(lines.join('\n'), {
             mode: 'shortest',
-            compact: true,
-            path: hops.map(h => ({
-              ...nodeRef(h.node),
-              ...(h.via !== '' ? {via: h.via} : {}),
-            })),
-            ...(fix !== '' ? {fix: fix.replace(/^> /, '')} : {}),
             ...strongData(strongReplacement, ephemeronOnly),
+            ...(scopeVars.length > 0
+              ? {
+                  context_variables: scopeVars.map(v => ({
+                    variable: v.name,
+                    ...nodeRef(v.node),
+                  })),
+                }
+              : {}),
+            path:
+              expand || pathRefs.length <= STRUCTURED_PATH_MAX
+                ? pathRefs
+                : [
+                    ...pathRefs.slice(0, STRUCTURED_PATH_MAX / 2),
+                    ...pathRefs.slice(-STRUCTURED_PATH_MAX / 2),
+                  ],
+            ...(expand || pathRefs.length <= STRUCTURED_PATH_MAX
+              ? {}
+              : {path_elided: pathRefs.length - STRUCTURED_PATH_MAX}),
           });
+        } catch (err) {
+          return errorResult(err);
         }
-
-        // Collapse consecutive internal/V8 nodes for readability, unless the
-        // caller asked to expand the full path (Feedback §3c).
-        const collapsed: Array<{
-          node: IHeapNode;
-          edgeName?: string;
-          edgeType?: string;
-          collapsedCount?: number;
-          collapsedNote?: string;
-        }> = [];
-        if (expand) {
-          collapsed.push(...displayItems);
-        } else {
-          let internalRun = 0;
-          const lastAt = displayItems.length - 1;
-          // The target and its direct holder are always shown: a native
-          // target (`PerformanceEventTiming`) under a native holder (the
-          // `Performance` buffer) was folded into the hop above them, so the
-          // trace ended a few hops short of the node it was asked about.
-          const shown = (item: (typeof displayItems)[number], i: number) =>
-            i >= lastAt - 1 || isNodeWorthInspecting(item.node);
-          for (const [i, item] of displayItems.entries()) {
-            if (!shown(item, i) && collapsed.length > 0) {
-              internalRun++;
-            } else {
-              if (internalRun > 0) {
-                collapsed.push({
-                  node: item.node,
-                  edgeName: item.edgeName,
-                  edgeType: item.edgeType,
-                  collapsedCount: internalRun,
-                });
-                internalRun = 0;
-              } else {
-                collapsed.push(item);
-              }
-            }
-          }
-          if (internalRun > 0 && collapsed.length > 0) {
-            const last = collapsed[collapsed.length - 1];
-            last.collapsedCount = (last.collapsedCount ?? 0) + internalRun;
-          }
-
-          // Second pass: fold repeating async-continuation ladders that the
-          // internal-node collapse leaves expanded (they're "worth inspecting"
-          // object/closure nodes). Replace a run of 3+ consecutive async frames
-          // with a single elision note on the node that follows it, carrying a
-          // representative retained size (Feedback round 5 §10).
-          const folded: typeof collapsed = [];
-          let i = 0;
-          while (i < collapsed.length) {
-            let j = i;
-            while (
-              j < collapsed.length &&
-              isAsyncContinuationFrame(collapsed[j].node)
-            ) {
-              j++;
-            }
-            const runLen = j - i;
-            if (runLen >= 3 && j < collapsed.length) {
-              // Sum the frames elided within the run (each may already carry its
-              // own internal-collapse count) and attach the note to the next
-              // kept node, whose incoming edge stays valid.
-              const elided = collapsed
-                .slice(i, j)
-                .reduce((n, it) => n + 1 + (it.collapsedCount ?? 0), 0);
-              const retained = collapsed[i].node.retainedSize;
-              const next = collapsed[j];
-              const priorCount = next.collapsedCount ?? 0;
-              const asyncNote = `${elided} async continuation frames, all retaining ~${formatBytes(retained)}`;
-              folded.push({
-                ...next,
-                collapsedCount: priorCount + elided,
-                // Compose with any elision the first-pass internal-node collapse
-                // already attached to `next` so the rendered note describes the
-                // FULL collapsedCount — the renderer shows collapsedNote verbatim
-                // in place of the "N internal node(s)" default, so a bare async
-                // note would silently drop the prior internal-node count.
-                collapsedNote: next.collapsedNote
-                  ? `${asyncNote}; ${next.collapsedNote}`
-                  : priorCount > 0
-                    ? `${asyncNote}; ${priorCount} internal node(s)`
-                    : asyncNote,
-              });
-              i = j + 1;
-            } else {
-              folded.push(collapsed[i]);
-              i++;
-            }
-          }
-          collapsed.length = 0;
-          collapsed.push(...folded);
-        }
-
-        // Highlight the application/library boundary: the node closest to the
-        // target that has a source location (i.e. user/app code, not a V8
-        // internal). Helps when the boundary is otherwise buried in the path.
-        let appFrame: IHeapNode | null = null;
-        for (let i = reverseItems.length - 1; i >= 0; i--) {
-          const n = reverseItems[i].node;
-          if (n.location && isNodeWorthInspecting(n)) {
-            appFrame = n;
-            break;
-          }
-        }
-        // With no module on the path (a minified build), the script file of
-        // the nearest closure, and its position when V8 recorded one, names
-        // the code holding the target.
-        let codeFrame: {node: IHeapNode; where: string} | null = null;
-        for (let i = reverseItems.length - 1; head == null && i >= 0; i--) {
-          const n = reverseItems[i].node;
-          if (n.type !== 'closure') continue;
-          if (sourceOfNode(snapshot, n, 0).module != null) break;
-          const where = closurePosition(n);
-          if (where != null) {
-            codeFrame = {node: n, where};
-            break;
-          }
-        }
-
-        const fullLength = reverseItems.length;
-        const truncated =
-          max_depth != null && max_depth > 0 && max_depth < fullLength;
-        const items = truncated ? collapsed.slice(0, max_depth) : collapsed;
-
-        const folded = collapsed.reduce(
-          (n, it) => n + (it.collapsedCount ?? 0),
-          0,
-        );
-        const depthNote = truncated
-          ? `, showing first ${max_depth} of ${fullLength}`
-          : folded > 0
-            ? `; ${formatNumber(fullLength - folded)} shown, ${formatNumber(folded)} internal folded where marked, \`expand: true\` prints every hop`
-            : '';
-        const lines = [
-          `${rerouted ? 'Production retainer trace' : 'Retainer trace'} for @${node_id} (${fullLength} nodes${depthNote}):`,
-          ...(headLine != null ? [headLine] : []),
-          ...strongLines,
-        ];
-        const realm = realmNotice(snapshot, node);
-        if (realm != null) lines.push(realm);
-        if (show_sizes) {
-          lines.push(
-            head != null
-              ? "(top = the module's exports object; each node is retained by the one above it)"
-              : '(top = GC root; each node is retained by the one above it)',
-          );
-        }
-        const rootNote = classifyRetainerRoot(displayItems);
-        if (rootNote != null) {
-          lines.push('');
-          lines.push(rootNote);
-        }
-        const holders = countIndependentHolders(node);
-        if (
-          ephemeronOnly == null &&
-          (holders.strong > 1 || holders.ephemeron > 0)
-        ) {
-          const ephemeronNote =
-            holders.ephemeron > 0
-              ? ` Another ${holders.ephemeron} reference(s) reach it through a WeakMap ` +
-                "entry, which retains only while that entry's KEY is reachable — not counted above, " +
-                'and not dismissable either without checking the key.'
-              : '';
-          lines.push(
-            '',
-            `⚠ **This is ONE path of ${holders.strong} independent reference(s) to @${node_id}.**` +
-              ` Removing the holder shown here will not free the object while the others remain, ` +
-              'and the re-measurement then reads as "the fix does not work" rather than "the fix is ' +
-              `incomplete".${ephemeronNote} Enumerate all of them before writing a fix: ` +
-              `\`memlab_island_doors({seed_node_ids: [${node_id}]})\`.`,
-          );
-        }
-        lines.push('');
-        const scopeVars = contextVariables(node);
-        if (scopeVars.length > 0) {
-          lines.push(
-            `**@${node_id} is a scope (\`system / Context\`); its variables by retained size:** ` +
-              scopeVars
-                .map(
-                  v =>
-                    `\`${v.name}\` → ${formatBytes(v.node.retainedSize)} (@${v.node.id} ${truncateNodeName(v.node.name, v.node.type, v.node.self_size, 40)})`,
-                )
-                .join(', ') +
-              '. `memlab_closure_inspection` lists every one.',
-            '',
-          );
-        }
-        if (appFrame) {
-          const loc = appFrame.location;
-          const where = closurePosition(appFrame);
-          lines.push(
-            `First source-located (app) frame: @${appFrame.id} ${formatNodeInline(appFrame.id, appFrame.name, appFrame.type, appFrame.self_size)}` +
-              (where != null
-                ? ` — ${where}`
-                : loc
-                  ? ` — script ${loc.script_id}:${loc.line + 1}:${loc.column + 1}`
-                  : ''),
-            '',
-          );
-        }
-        if (codeFrame != null && codeFrame.node.id !== appFrame?.id) {
-          lines.push(
-            `Nearest closure on the path: @${codeFrame.node.id} ${formatNodeInline(codeFrame.node.id, codeFrame.node.name, codeFrame.node.type, codeFrame.node.self_size)} — code in ${codeFrame.where}`,
-            '',
-          );
-        }
-
-        // Flag paths that only reach this node through instrumentation
-        // (patched console / OTel context), which misleads "who owns it"
-        // (Feedback §3a).
-        const instrNote = instrumentationRetainerNote(
-          displayItems.map(it => ({
-            name: it.node.name,
-            edgeName: it.edgeName,
-          })),
-        );
-        if (instrNote) {
-          lines.push(`⚠ ${instrNote}`, '');
-        }
-
-        // A hop through a WeakMap key→value pair does not explain retention.
-        // Checked from the TARGET end backwards, because the last hop is the
-        // one that invalidates the conclusion outright.
-        for (let i = reverseItems.length - 1; i >= 0; i--) {
-          if (ephemeronOnly != null) break;
-          const eph = parseEphemeronEdge(displayItems[i].edgeName);
-          if (!eph) continue;
-          lines.push(ephemeronCaveat(eph, i === reverseItems.length - 1), '');
-          break;
-        }
-
-        if (!noStrongProductionPath && devHop != null && prod != null) {
-          const hop = `\`${devHop.holder.name}\` → \`.${devHop.edgeName}\` (${devHop.reason})`;
-          if (rerouted) {
-            lines.push(
-              `⚠ **The shortest path (${devShortest.length} nodes) passes a DEV edge**: ${hop}, which a production build does not have, so @${node_id} is **${DEV_SHORTEST_LABEL}**. ` +
-                `Shown below is the shortest ${strong_only ? 'strong ' : ''}path that avoids every dev edge; pass \`exclude_dev: false\` for the raw one.`,
-              `Dev (shortest) path: ${formatProductionPath(
-                devShortest.map(it => ({
-                  node: it.node,
-                  edgeName: String(it.edgeName ?? ''),
-                })),
-              )}`,
-              '',
-            );
-          } else {
-            const prodLine =
-              prod.kind === 'found'
-                ? `**${DEV_SHORTEST_LABEL}** — production path (${prod.steps.length} nodes, no dev edges): ` +
-                  formatProductionPath(prod.steps)
-                : prod.kind === 'undecided'
-                  ? '**Production path: undecided.** The analysis budget ran out before the search finished (raise `MEMLAB_ANALYSIS_TIMEOUT_MS` to settle it).'
-                  : `**Production path: none — @${node_id} is DEV-ONLY.** Every path to it runs through a dev edge, so it does not exist in a production build. The dev path is shown below.`;
-            lines.push(
-              `⚠ **This path passes a DEV edge**: ${hop}, which a production build does not have.`,
-              prodLine,
-              '',
-            );
-          }
-        }
-
-        if (show_sizes) {
-          // Top-down indented tree: GC root at the top, each node retained by
-          // the one above it. Single, unambiguous reading direction (no mixing
-          // of ← and → on one line).
-          // `item.edgeName` is the OUTGOING edge (item -> next), so the edge
-          // pointing INTO item is the previous item's edgeName. The helper wants
-          // each node's incoming edge.
-          const treeSteps: RetainerTreeStep[] = items.map((item, i) => {
-            const edgeTag =
-              i > 0
-                ? edgeStrengthTag(items[i - 1].edgeType, items[i - 1].edgeName)
-                : '';
-            return {
-              ...(i === 0 && head != null
-                ? {rootLabel: `module:${head.module} (exports)`}
-                : {}),
-              id: item.node.id,
-              name: item.node.name,
-              type: item.node.type,
-              retainedSize: item.node.retainedSize,
-              selfSize: item.node.self_size,
-              edgeName: i > 0 ? items[i - 1].edgeName : undefined,
-              ...(edgeTag !== '' ? {edgeTag} : {}),
-              collapsedBefore: item.collapsedCount,
-              collapsedNote: item.collapsedNote,
-            };
-          });
-          if (truncated && max_depth != null) {
-            const target = reverseItems[reverseItems.length - 1].node;
-            treeSteps.push({
-              id: target.id,
-              name: target.name,
-              type: target.type,
-              retainedSize: target.retainedSize,
-              selfSize: target.self_size,
-              // The target's real incoming edge is one of the elided middle
-              // nodes' edges and isn't available here. `items[last].edgeName`
-              // is the edge into the FIRST elided node, not into the target, so
-              // using it would misattribute an unrelated property to the target.
-              // Leave it undefined so no bogus `└─ .prop →` label is rendered.
-              edgeName: undefined,
-              collapsedBefore: fullLength - max_depth,
-            });
-          }
-          // Fold runs of identical hops (linked lists / intrusive chains)
-          // unless the caller explicitly asked to see every node.
-          lines.push(
-            formatRetainerTree(
-              expand
-                ? treeSteps
-                : capPathMiddle(
-                    collapsePeriodicRuns(collapseRepeatedRuns(treeSteps)),
-                  ),
-              {showSizes: true},
-            ),
-          );
-        } else {
-          // Compact inline chain format
-          const parts: string[] = [];
-          for (let i = 0; i < items.length; i++) {
-            const item = items[i];
-            parts.push(
-              formatNodeInline(
-                item.node.id,
-                item.node.name,
-                item.node.type,
-                item.node.self_size,
-              ),
-            );
-            if (item.edgeName != null && i < items.length - 1) {
-              parts.push(` --${taggedEdge(item.edgeName, item.edgeType)}--> `);
-            }
-          }
-          if (truncated && max_depth != null) {
-            parts.push(
-              ` --...--> (${fullLength - max_depth} more nodes) --...--> `,
-            );
-            const target = reverseItems[reverseItems.length - 1];
-            parts.push(
-              formatNodeInline(
-                target.node.id,
-                target.node.name,
-                target.node.type,
-                target.node.self_size,
-              ),
-            );
-          }
-          lines.push(parts.join(''));
-        }
-
-        const family = pathFixPattern(
-          reverseItems.map(it => String(it.edgeName ?? '')).join(' '),
-        );
-        if (family != null && !nonRetainingPath && !noStrongProductionPath) {
-          lines.push('', fixPatternPointer(family));
-        }
-
-        const recorded = recordPath(reverseItems);
-        noteRecord('memlab_retainer_trace', 'retainer_trace', {
-          class: recordLabel(node.name, node.type),
-          type: node.type,
-          path: recorded.path,
-          ...(recorded.elided > 0 ? {path_elided: recorded.elided} : {}),
-          production_path: rerouted,
-        });
-
-        // Root first, target last; `edge` is the edge into the next node.
-        const pathRefs = displayItems.map(it => ({
-          ...nodeRef(it.node),
-          ...(it.edgeName != null
-            ? {edge: it.edgeName, edge_type: it.edgeType}
-            : {}),
-        }));
-        // Bounded like the text: a 1,739-hop chain made the structured copy
-        // alone larger than the client's output cap.
-        const STRUCTURED_PATH_MAX = 200;
-        return structuredResult(lines.join('\n'), {
-          mode: 'shortest',
-          ...strongData(strongReplacement, ephemeronOnly),
-          ...(scopeVars.length > 0
-            ? {
-                context_variables: scopeVars.map(v => ({
-                  variable: v.name,
-                  ...nodeRef(v.node),
-                })),
-              }
-            : {}),
-          path:
-            expand || pathRefs.length <= STRUCTURED_PATH_MAX
-              ? pathRefs
-              : [
-                  ...pathRefs.slice(0, STRUCTURED_PATH_MAX / 2),
-                  ...pathRefs.slice(-STRUCTURED_PATH_MAX / 2),
-                ],
-          ...(expand || pathRefs.length <= STRUCTURED_PATH_MAX
-            ? {}
-            : {path_elided: pathRefs.length - STRUCTURED_PATH_MAX}),
-        });
-      } catch (err) {
-        return errorResult(err);
-      }
+      };
+      const result = await run();
+      return savedNote == null ? result : withLeadNote(result, savedNote);
     },
   );
 }

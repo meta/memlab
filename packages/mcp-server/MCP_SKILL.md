@@ -784,7 +784,7 @@ row below shows a tool's required arguments; `memlab-cli serve --socket
 | `memlab_retainer_diff` | `memlab-cli call memlab_retainer_diff '{"before_handle":"<string>","after_handle":"<string>"}'` |
 | `memlab_retainer_layers` | `memlab-cli call memlab_retainer_layers '{"node_id":<number>}'` |
 | `memlab_retainer_summary` | `memlab-cli call memlab_retainer_summary '{}'` |
-| `memlab_retainer_trace` | `memlab-cli call memlab_retainer_trace '{"node_id":<number>}'` |
+| `memlab_retainer_trace` | `memlab-cli call memlab_retainer_trace '{}'` |
 | `memlab_retention_windows` | `memlab-cli call memlab_retention_windows '{}'` |
 | `memlab_retry_loops` | `memlab-cli call memlab_retry_loops '{}'` |
 | `memlab_round_audit` | `memlab-cli call memlab_round_audit '{"run_dir":"<string>"}'` |
