@@ -452,7 +452,8 @@ export async function withToolCallRecord<T>(
       ms: Date.now() - started,
       is_error: isError,
       ...evalCallFields(tool, params),
-      ...extra,
+      // `extra` describes the answer (a spanning caveat); a failed call has none.
+      ...(isError ? {} : extra),
     });
   }
 }

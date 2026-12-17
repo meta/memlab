@@ -136,6 +136,19 @@ test('every tool through the guardrail: the answer and the record say CAVEATED',
     });
     assert.match(text(spanning), /^\*\*CAVEATED — `segment: "all"` spans 2/);
     const one = await call('memlab_fake_ladder', {run_dir: split, segment: 0});
+    server.tool(
+      'memlab_fake_failing',
+      'fake',
+      {
+        run_dir: z.string().optional(),
+        segment: z.union([z.number(), z.literal('all')]).optional(),
+      },
+      async () => ({
+        content: [{type: 'text', text: 'Error: bad ref'}],
+        isError: true,
+      }),
+    );
+    await call('memlab_fake_failing', {run_dir: split, segment: 'all'});
     assert.doesNotMatch(text(one), /CAVEATED/);
     const records = fs
       .readFileSync(recordFile, 'utf8')
@@ -147,6 +160,16 @@ test('every tool through the guardrail: the answer and the record say CAVEATED',
     assert.equal(records[0].data.caveat, 'CAVEATED');
     assert.equal(records[0].data.spans_isolates, 2);
     assert.equal(records[1].data.caveat, undefined);
+    const failed = fs
+      .readFileSync(recordFile, 'utf8')
+      .trim()
+      .split('\n')
+      .map(l => JSON.parse(l))
+      .filter(r => r.kind === 'tool_call' && r.tool === 'memlab_fake_failing');
+    assert.equal(failed.length, 1);
+    assert.equal(failed[0].data.is_error, true);
+    assert.equal(failed[0].data.caveat, undefined);
+    assert.equal(failed[0].data.spans_isolates, undefined);
   } finally {
     delete process.env.MEMLAB_RECORD_FILE;
   }
