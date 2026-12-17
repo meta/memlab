@@ -247,6 +247,11 @@ export function recordLabel(name: string, type: string): string {
   return scrubbed.length > 200 ? `${scrubbed.slice(0, 199)}…` : scrubbed;
 }
 
+/** Whether a node type's whole name is a value (`VALUE_NAMED_TYPE`). */
+export function isValueNamedType(type: string): boolean {
+  return VALUE_NAMED_TYPE.test(type);
+}
+
 const IDENTIFIER = /^[A-Za-z_$][\w$]{0,63}$/;
 /** A run of digits or of hex in an identifier: an id or a token used as a key. */
 const DATA_SHAPED = /\d{4}|[0-9a-f]{16}/i;

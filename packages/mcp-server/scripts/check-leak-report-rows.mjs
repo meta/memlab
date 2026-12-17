@@ -10,8 +10,8 @@
 
 /**
  * `memlab_leak_report` returns its rows typed in `structuredContent.rows`,
- * with the class name whole (the table clips it) and a `fingerprint`
- * (`<class>:<type>`), also in `format: "json"` and in the battery's JSON
+ * with the class name whole (the table clips it), the class a session record
+ * writes and a `fingerprint` (`<record_class>:<type>`), also in `format: "json"` and in the battery's JSON
  * sidecar, so a reader of local analysis files can name the finding.
  *
  *   npm run build-pkg && node scripts/check-leak-report-rows.mjs
@@ -32,7 +32,7 @@ import {z} from 'zod';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(here, '..', 'dist');
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
-const {registerLeakReport} = await load('tools/leak-report.js');
+const {registerLeakReport, rowClassName} = await load('tools/leak-report.js');
 const {rowFingerprint, ROW_FINGERPRINT_MAX} = await load('session-record.js');
 const {buildToolSidecar} = await load('tool-sidecar.js');
 const {installAnalysisGuardrail} = await load('guardrail.js');
@@ -43,16 +43,25 @@ after(() => fs.rmSync(dir, {recursive: true, force: true}));
 class AVeryLongSingleDirectionDataSourceFixture {
   constructor() {
     this.payload = new Array(16).fill(1);
+    // A double field is boxed: one `heap number` per instance.
+    this.ratio = Math.random() + 0.5;
   }
 }
 const LONG = 'AVeryLongSingleDirectionDataSourceFixture';
+// Two classes past the record's 200-character cut.
+const PREFIX = 'P'.repeat(220);
+// A literal class name: a computed one is not the constructor name V8 reports.
+const LongA = new Function(`return class ${PREFIX}A {}`)();
+const LongB = new Function(`return class ${PREFIX}B {}`)();
+const longHeld = [];
 
 const held = [];
 const rungs = [0, 1, 2, 3].map(i => {
   while (held.length < i * 300) {
     held.push(new AVeryLongSingleDirectionDataSourceFixture());
+    longHeld.push(new LongA(), new LongB());
   }
-  globalThis.__rowsFixture = held;
+  globalThis.__rowsFixture = [held, longHeld];
   const file = path.join(dir, `rung_0${i}_c${i * 10}.heapsnapshot`);
   v8.writeHeapSnapshot(file);
   return {index: i, path: file, cycles: i * 10};
@@ -94,6 +103,28 @@ test('structuredContent.rows names the class whole, with its fingerprint', async
   // The markdown table clips it.
   const text = res.content.map(c => c.text).join('\n');
   assert.ok(!text.split('\n').some(l => l.startsWith(`| ${LONG} `)), text);
+});
+
+test('a value-named row reads as the table names it; the record class is hashed', () => {
+  const row = structured.rows.find(r => r.type === 'number');
+  assert.ok(row, JSON.stringify(structured.rows.map(r => r.class)));
+  assert.equal(row.class, 'heap number');
+  assert.match(row.record_class, /^\(number [0-9a-f]+\)$/);
+  assert.equal(row.fingerprint, `${row.record_class}:number`);
+});
+
+test('an unnamed class reads as "(unnamed <type>)", not ""', () => {
+  assert.equal(rowClassName({name: '', type: 'array'}), '(unnamed array)');
+  assert.equal(rowClassName({name: 'Foo', type: 'object'}), 'Foo');
+});
+
+test('a name past the record cut stays whole in `class`', () => {
+  const a = structured.rows.find(r => r.class === `${PREFIX}A`);
+  const b = structured.rows.find(r => r.class === `${PREFIX}B`);
+  assert.ok(a && b, JSON.stringify(structured.rows.map(r => r.class)));
+  assert.ok(a.record_class.endsWith('…'));
+  // The fingerprint stays the record's, which the runs app also computes.
+  assert.equal(a.fingerprint, `${a.record_class}:object`);
 });
 
 test('the battery sidecar keeps the rows when the rest is too large', () => {

@@ -61,6 +61,7 @@ const {getFullHeapFromFile} = memlabHeapAnalysis;
 import {
   capReportSize,
   clampLabel,
+  clampLabelTo,
   errorResult,
   formatBytes,
   formatNumber,
@@ -116,8 +117,9 @@ import {
   noteRecord,
   recordLabel,
   recordOwnerLabel,
-  rowFingerprint,
+  isValueNamedType,
   recordPath,
+  rowFingerprint,
   shortestPathItems,
 } from '../session-record.js';
 import {renderRoutes, routesFor} from '../specialist-routes.js';
@@ -331,6 +333,24 @@ const PROSE_NAME_MAX = 60;
  * A CLIPPED name still reads as pasteable and matches nothing.
  */
 const PASTEABLE_NAME_MAX = 200;
+
+/** Past this, a non-value class name in `structuredContent.rows` is clipped. */
+const ROW_CLASS_MAX = 2000;
+
+/**
+ * A row's class in `structuredContent.rows`: as the table names it, but
+ * whole. A value-named row (a string's content) is clipped at
+ * `PASTEABLE_NAME_MAX`, any other past `ROW_CLASS_MAX`.
+ */
+export function rowClassName(row: {name: string; type: string}): string {
+  if (row.name === '') return `(unnamed ${row.type})`;
+  if (isValueNamedType(row.type)) {
+    return clampLabel(row.name, PASTEABLE_NAME_MAX);
+  }
+  return row.name.length <= ROW_CLASS_MAX
+    ? row.name
+    : clampLabelTo(row.name, ROW_CLASS_MAX);
+}
 
 /** Rows of the "Count growth (all sizes)" section. */
 export const COUNT_GROWTH_ROWS = 30;
@@ -1901,6 +1921,9 @@ export function registerLeakReport(server: McpServer): void {
           {lock: RequestLock; rows: Array<{label: string; perRequest: number}>}
         >();
         const recordRows: Array<Record<string, unknown>> = [];
+        // The heap name of each record row: `recordLabel` hashes value-named
+        // types, cuts long names and leaves an unnamed class empty.
+        const rowNames: Array<{name: string; type: string}> = [];
         const annotator = familyAnnotator(
           familiesFile != null && knownFamilies.length > 0
             ? {
@@ -2165,6 +2188,7 @@ export function registerLeakReport(server: McpServer): void {
             kind = 'noisy';
           }
           rowKinds.set(r.key, kind);
+          rowNames.push({name: r.name, type: r.type});
           recordRows.push({
             class: recordLabel(r.name, r.type),
             type: r.type,
@@ -2837,8 +2861,9 @@ export function registerLeakReport(server: McpServer): void {
             probe_findings: probeFound,
             dev_growth: devGrowth,
             // The table clips long class names; these are whole.
-            rows: recordRows.map(r => ({
-              class: r.class,
+            rows: recordRows.map((r, i) => ({
+              class: rowClassName(rowNames[i]),
+              record_class: r.class,
               type: r.type,
               fingerprint: rowFingerprint(String(r.class), String(r.type)),
               verdict: r.verdict,
