@@ -557,7 +557,8 @@ export function abVerdict(
 /**
  * Why a metric cannot be judged because it sits on a ceiling, or null: one
  * arm holds one positive value on every steady rung (at least two) and the
- * other arm peaks at exactly that value. A capped counter (a browser buffer
+ * other arm climbs from below to exactly that value. Both arms flat at the
+ * same value is a stable metric, judged as usual. A capped counter (a browser buffer
  * that stops at its limit) reads flat in the arm that started full and
  * climbing in the arm a reload emptied, which is a REGRESSION or a fix only
  * in appearance.
@@ -575,7 +576,12 @@ export function ceilingReason(
   ]) {
     if (flat.length < 2 || other.length === 0) continue;
     const v = flat[0];
-    if (v > 0 && flat.every(x => x === v) && Math.max(...other) === v) {
+    if (
+      v > 0 &&
+      flat.every(x => x === v) &&
+      Math.max(...other) === v &&
+      Math.min(...other) < v
+    ) {
       return `CANNOT JUDGE (both arms stop at ${formatNumber(v)}: a capped counter)`;
     }
   }

@@ -317,4 +317,6 @@ test('a counter pinned at a cap in one arm and reaching it in the other is not j
   // Both flat at zero is "no growth", judged elsewhere.
   assert.equal(ceilingReason([0, 0, 0], [0, 0]), null);
   assert.equal(ceilingReason([2500], [2500]), null);
+  // Both arms stable at the same positive value: nothing climbs to a cap.
+  assert.equal(ceilingReason([3, 3, 3], [3, 3, 3]), null);
 });
