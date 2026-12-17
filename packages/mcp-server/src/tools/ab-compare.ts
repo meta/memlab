@@ -554,6 +554,34 @@ export function abVerdict(
   return `PARTIAL (−${((1 - kept) * 100).toFixed(0)}%)`;
 }
 
+/**
+ * Why a metric cannot be judged because it sits on a ceiling, or null: one
+ * arm holds one positive value on every steady rung (at least two) and the
+ * other arm peaks at exactly that value. A capped counter (a browser buffer
+ * that stops at its limit) reads flat in the arm that started full and
+ * climbing in the arm a reload emptied, which is a REGRESSION or a fix only
+ * in appearance.
+ */
+export function ceilingReason(
+  offYs: Array<number | null>,
+  onYs: Array<number | null>,
+): string | null {
+  const nums = (ys: Array<number | null>) =>
+    ys.filter((v): v is number => v != null);
+  const [off, on] = [nums(offYs), nums(onYs)];
+  for (const [flat, other] of [
+    [off, on],
+    [on, off],
+  ]) {
+    if (flat.length < 2 || other.length === 0) continue;
+    const v = flat[0];
+    if (v > 0 && flat.every(x => x === v) && Math.max(...other) === v) {
+      return `CANNOT JUDGE (both arms stop at ${formatNumber(v)}: a capped counter)`;
+    }
+  }
+  return null;
+}
+
 function signed(x: number): string {
   return `${x >= 0 ? '+' : ''}${x.toFixed(3)}`;
 }
@@ -1143,7 +1171,10 @@ export async function abCompare({
         off2 != null
           ? rateOf(steadyOf('off2')(off2.cycles), steadyOf('off2')(off2Ys))
           : null;
-      const judged = failedArm(name, offYs, onYs) ?? verdict;
+      const judged =
+        failedArm(name, offYs, onYs) ??
+        ceilingReason(offSteady(offYs), onSteady(onYs)) ??
+        verdict;
       metricVerdicts.push(judged);
       compact.push([
         name,
@@ -1166,6 +1197,7 @@ export async function abCompare({
           : []),
         ratio,
         failedArm(name, offYs, onYs) ??
+          ceilingReason(offSteady(offYs), onSteady(onYs)) ??
           partialNote(offYs, onYs) +
             verdict +
             warmupNote(verdict, allVerdict) +

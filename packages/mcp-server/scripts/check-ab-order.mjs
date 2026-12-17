@@ -41,6 +41,7 @@ const {
   firstIntervalBreak,
   rungMetricNames,
   abVerdict,
+  ceilingReason,
 } = await import(pathToFileURL(path.join(dist, 'tools', 'ab-compare.js')).href);
 const {loadRunManifest, ladderSegments, settleRungForSegment} = await import(
   pathToFileURL(path.join(dist, 'run-manifest.js')).href
@@ -302,4 +303,18 @@ test('the in-page rung metrics of every arm become A/B rows', () => {
     [29, 1563, 2094],
   );
   assert.match(abVerdict(25.8, 0, null), /FIX EFFECTIVE/);
+});
+
+test('a counter pinned at a cap in one arm and reaching it in the other is not judged', () => {
+  // OFF started full at the Resource Timing cap; ON's reload emptied it.
+  assert.match(
+    ceilingReason([2500, 2500, 2500], [900, 1800, 2500]),
+    /^CANNOT JUDGE \(both arms stop at 2,500: a capped counter\)/,
+  );
+  assert.match(ceilingReason([400, 900, 2500], [2500, 2500]), /capped counter/);
+  // Flat in one arm, but the other never reaches it: a real reading.
+  assert.equal(ceilingReason([2500, 2500, 2500], [900, 1800, 2400]), null);
+  // Both flat at zero is "no growth", judged elsewhere.
+  assert.equal(ceilingReason([0, 0, 0], [0, 0]), null);
+  assert.equal(ceilingReason([2500], [2500]), null);
 });
