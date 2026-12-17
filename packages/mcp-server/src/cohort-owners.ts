@@ -102,6 +102,15 @@ export interface CohortOwners {
  * production-reachability bitmap, when known: an owner only dev roots hold is
  * `dev`. Stops at `deadline` (a `Date.now()` value) with what it has.
  */
+/**
+ * An owner label with a numbered `__<digits>` suffix on any part read as
+ * `__<n>`: one registration per instance (`global:__weakRef__Name__7`,
+ * `…__8`, …) is one owner, not a row each.
+ */
+export function collapseNumberedLabel(label: string): string {
+  return label.replace(/__\d+(?=$|[.:/\s\])])/g, '__<n>');
+}
+
 export function cohortOwners(
   snapshot: IHeapSnapshot,
   nodes: readonly IHeapNode[],
@@ -148,6 +157,7 @@ export function cohortOwners(
         : null;
     let label = owner != null ? labeler.labelOf(owner) : 'root';
     if (label === 'root') label = pathLabelWithSource(snapshot, node);
+    label = collapseNumberedLabel(label);
     const e = byLabel.get(label);
     const holder = owner ?? node;
     const via = heldVia(node);

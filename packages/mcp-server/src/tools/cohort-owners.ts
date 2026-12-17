@@ -86,8 +86,12 @@ function instancesByClass(
   const byClass = new Map<string, IHeapNode[]>();
   for (const name of names) byClass.set(name, []);
   snap.nodes.forEach((node: IHeapNode) => {
-    if (node.id <= 3 || STRING_TYPES.has(node.type)) return;
-    const list = byClass.get(cohortClassLabel(node));
+    if (node.id <= 3) return;
+    // A string row's class is its value, matched whole: a leak report's
+    // string row names one, and the owners of its copies are the question.
+    const list = byClass.get(
+      STRING_TYPES.has(node.type) ? node.name : cohortClassLabel(node),
+    );
     if (list != null && node.hasPathEdge) list.push(node);
   });
   return byClass;
@@ -210,7 +214,7 @@ export function registerCohortOwners(server: McpServer): void {
         .array(z.string())
         .optional()
         .describe(
-          'Class names to explain, as the leak report prints them: `(unnamed array)` / `(unnamed closure)` for unnamed nodes, and `system / Context / scope` with or without its `@<id>`. A name absent from the snapshot resolves to its only near miss (case, spacing around `/`, or a missing `system / ` style prefix: `JSArrayBufferData` → `system / JSArrayBufferData`), and the reply says so. Default: the top growers by instance count (needs `run_dir` or `baseline`).',
+          "Class names to explain, as the leak report prints them: `(unnamed array)` / `(unnamed closure)` for unnamed nodes, `system / Context / scope` with or without its `@<id>`, and a string row's whole value (its copies are tallied by owner; a clipped name matches nothing). A name absent from the snapshot resolves to its only near miss (case, spacing around `/`, or a missing `system / ` style prefix: `JSArrayBufferData` → `system / JSArrayBufferData`), and the reply says so. Default: the top growers by instance count (needs `run_dir` or `baseline`).",
         ),
       n: z
         .number()
@@ -418,6 +422,14 @@ export function registerCohortOwners(server: McpServer): void {
               `Tallied instances retain ${formatBytes(r.result.sampledBytes)} of the class's ${formatBytes(r.populationBytes)}${sampledShare}.`,
               '',
             );
+          }
+          if (r.population === 0) {
+            lines.push(
+              /…/.test(r.name)
+                ? '_No instance: this name is clipped (it ends in `…`), and a clipped name matches nothing. Pass the whole name (`structuredContent.rows[].class` of `memlab_leak_report`)._'
+                : '_No instance of this class in the snapshot._',
+            );
+            continue;
           }
           if (r.result.rows.length === 0) {
             lines.push('_No traceable instances._');
