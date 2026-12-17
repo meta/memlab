@@ -108,8 +108,9 @@ type TextResult = {
 };
 
 /**
- * `result` with `note` in front of its first text block: as a
- * `dev_roots_note` field of a JSON reply, else as a line above Markdown.
+ * `result` with `note` added to its first text block: as a `dev_roots_note`
+ * field of a JSON object reply, as a text block after any other JSON reply,
+ * else as a line above Markdown.
  */
 export function withDevRootsNote(
   result: unknown,
@@ -125,8 +126,13 @@ export function withDevRootsNote(
     const json = JSON.parse(first.text) as unknown;
     if (json != null && typeof json === 'object' && !Array.isArray(json)) {
       first.text = JSON.stringify({dev_roots_note: note, ...json});
-      return result;
+    } else {
+      r.content.splice(r.content.indexOf(first) + 1, 0, {
+        type: 'text',
+        text: note,
+      });
     }
+    return result;
   } catch {
     // Markdown.
   }

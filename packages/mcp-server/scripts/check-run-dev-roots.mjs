@@ -31,8 +31,13 @@ import {z} from 'zod';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(here, '..', 'dist');
 const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
-const {runDevRoots, runDevRootsOf, scopedDevRoots, withRunDevRoots} =
-  await load('dev-root-scope.js');
+const {
+  runDevRoots,
+  runDevRootsOf,
+  scopedDevRoots,
+  withDevRootsNote,
+  withRunDevRoots,
+} = await load('dev-root-scope.js');
 const {cachedDevReach} = await load('tools/dev-artifacts.js');
 const {installAnalysisGuardrail} = await load('guardrail.js');
 const {toolResult} = await load('utils.js');
@@ -136,9 +141,24 @@ test('the guardrail scopes a call on a round to its dev roots', async () => {
         },
         {},
       )
-    ).content[0].text;
-  assert.match(await call({run_dir: dir}), /\["\^RunDevRootFixture\$"\]/);
-  assert.match(await call({run_dir: dir}), /is not a regex and was left out/);
-  assert.match(await call({}), /null/);
-  assert.doesNotMatch(await call({}), /dev_roots/);
+    ).content.map(c => c.text);
+  const scoped = await call({run_dir: dir});
+  assert.deepEqual(JSON.parse(scoped[0]), ['^RunDevRootFixture$']);
+  assert.match(scoped[1], /is not a regex and was left out/);
+  assert.deepEqual(await call({}), ['null']);
+});
+
+test('a dev-roots note keeps every JSON reply parseable', () => {
+  const reply = text => ({content: [{type: 'text', text}]});
+  const texts = r => withDevRootsNote(r, 'N').content.map(c => c.text);
+  assert.deepEqual(JSON.parse(texts(reply('{"a":1}'))[0]), {
+    dev_roots_note: 'N',
+    a: 1,
+  });
+  for (const json of ['[1,2]', '"s"', '3', 'null']) {
+    const [first, note] = texts(reply(json));
+    assert.deepEqual(JSON.parse(first), JSON.parse(json));
+    assert.equal(note, 'N');
+  }
+  assert.deepEqual(texts(reply('# Title')), ['N\n\n# Title']);
 });
