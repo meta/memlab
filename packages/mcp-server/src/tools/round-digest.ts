@@ -15,6 +15,7 @@ import fs from 'fs';
 import path from 'path';
 import {
   auditManifest,
+  readGateState,
   verdictReasonLines,
   withStanding,
 } from './round-audit.js';
@@ -465,7 +466,11 @@ export function registerRoundDigest(server: McpServer): void {
           return toolResult(docMarkdown(roundFacts(dir, manifest), prev));
         }
 
-        const audit = withStanding(dir, manifest, auditManifest(manifest));
+        const audit = withStanding(
+          dir,
+          manifest,
+          auditManifest(manifest, readGateState(dir)),
+        );
         const rungs = manifest.rungs ?? [];
         const splits = manifest.ladder_splits_after_rung ?? [];
         // Only a call that leaves `compact` unset reads or marks the run, so
@@ -695,7 +700,11 @@ export function roundJson(
   dir: string,
   manifest: RunManifest,
 ): Record<string, unknown> {
-  const audit = withStanding(dir, manifest, auditManifest(manifest));
+  const audit = withStanding(
+    dir,
+    manifest,
+    auditManifest(manifest, readGateState(dir)),
+  );
   const rungs = manifest.rungs ?? [];
   const {
     dir: sidecarDir,
@@ -898,8 +907,17 @@ function nextCalls(
     .join('; ');
 }
 
+/** A sweep row's audit verdict, or why it has none. */
+function sweepVerdict(dir: string, m: RunManifest): string {
+  try {
+    return auditManifest(m, readGateState(dir)).verdict;
+  } catch {
+    return 'unreadable gate_state.json';
+  }
+}
+
 function roundFacts(dir: string, m: RunManifest): RoundFacts {
-  const audit = withStanding(dir, m, auditManifest(m));
+  const audit = withStanding(dir, m, auditManifest(m, readGateState(dir)));
   const rungs = m.rungs ?? [];
   const first = rungs[0]?.post_gc_heap_mb;
   const last = rungs[rungs.length - 1]?.post_gc_heap_mb;
@@ -1254,7 +1272,7 @@ export function registerSweepDigest(server: McpServer): void {
             ) + (m.environment?.dev_build === false ? ' (prod-like)' : ''),
             formatNumber(m.totals?.cycles ?? 0),
             String(rungs.length),
-            auditManifest(m).verdict,
+            sweepVerdict(path.dirname(mp), m),
             first != null && last != null
               ? `${first.toFixed(0)} → ${last.toFixed(0)} MB`
               : '—',

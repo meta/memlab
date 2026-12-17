@@ -218,6 +218,26 @@ export interface ExternalGateState {
 }
 
 /**
+ * A round's `gate_state.json` (it sits next to run.json so it travels with
+ * the round), or null when there is none. Throws on a file that is not valid
+ * JSON: read as absent, it would silently downgrade the gating check. Every
+ * audit of a round reads it, so `memlab_round_digest` and
+ * `memlab_round_audit` give one verdict.
+ */
+export function readGateState(dir: string): ExternalGateState | null {
+  const file = path.join(dir, 'gate_state.json');
+  if (!fs.existsSync(file)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8')) as ExternalGateState;
+  } catch (err) {
+    throw new Error(
+      `${file} exists but is not valid JSON (${err instanceof Error ? err.message : String(err)}). ` +
+        'Fix or remove it — treating it as absent would silently downgrade the gating check.',
+    );
+  }
+}
+
+/**
  * The gating check for a round whose declared gates are set out of band:
  * each one counts as verified only when `gate_state.json` records it (in-page
  * or via the resolved config) and not as `false`. A round that applied
@@ -1210,8 +1230,14 @@ export function withStanding(
       break;
     }
     const label = prev.run_id ?? path.basename(dir);
+    let prevGates: ExternalGateState | null = null;
+    try {
+      prevGates = readGateState(dir);
+    } catch {
+      // The previous round's own audit reports its broken file.
+    }
     const prevChecks = new Map(
-      auditManifest(prev)
+      auditManifest(prev, prevGates)
         .checks.filter(c => c.status === 'caveat')
         .map((c): [string, string] => [c.name, standingKey(c)]),
     );
@@ -1391,27 +1417,11 @@ export function registerRoundAudit(server: McpServer): void {
         const manifest = JSON.parse(
           fs.readFileSync(manifestPath, 'utf8'),
         ) as RunManifest;
-        // Sits next to run.json so it travels with the round.
-        const gateStatePath = path.join(
-          path.dirname(manifestPath),
-          'gate_state.json',
-        );
-        let external: ExternalGateState | null = null;
-        if (fs.existsSync(gateStatePath)) {
-          try {
-            external = JSON.parse(
-              fs.readFileSync(gateStatePath, 'utf8'),
-            ) as ExternalGateState;
-          } catch (err) {
-            // A malformed file must not be read as "no gating" — that is the
-            // silent-downgrade this whole check exists to prevent.
-            return errorResult(
-              new Error(
-                `${gateStatePath} exists but is not valid JSON (${err instanceof Error ? err.message : String(err)}). ` +
-                  'Fix or remove it — treating it as absent would silently downgrade the gating check.',
-              ),
-            );
-          }
+        let external: ExternalGateState | null;
+        try {
+          external = readGateState(path.dirname(manifestPath));
+        } catch (err) {
+          return errorResult(err);
         }
         const standing = withStanding(
           path.dirname(manifestPath),

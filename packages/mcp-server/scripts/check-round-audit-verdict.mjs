@@ -603,3 +603,38 @@ test('in-page gating: props not read back caveat the row', () => {
   assert.equal(absent.status, 'caveat');
   assert.doesNotMatch(absent.detail, /not read back/);
 });
+
+test('round_digest reads gate_state.json like round_audit', async () => {
+  const {roundJson} = await import(
+    pathToFileURL(path.join(dist, 'tools', 'round-digest.js')).href
+  );
+  const {readGateState} = await import(
+    pathToFileURL(path.join(dist, 'tools', 'round-audit.js')).href
+  );
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'digest-gate-state-'));
+  const gates = ['gate_a', 'gate_b'];
+  const manifest = {
+    ...base(),
+    gating_mechanism: 'gk_allowlist',
+    gating_summary: {declared: 2, server_side: gates.map(gate => ({gate}))},
+  };
+  fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify(manifest));
+  const gating = json =>
+    [...json.audit.blocking, ...json.audit.caveats].find(
+      c => c.name === 'gating',
+    );
+  assert.match(gating(roundJson(dir, manifest)).detail, /no gate_state\.json/);
+  fs.writeFileSync(
+    path.join(dir, 'gate_state.json'),
+    JSON.stringify({verified_in_page: {gate_a: true, gate_b: true}}),
+  );
+  const json = roundJson(dir, manifest);
+  assert.equal(gating(json), undefined, JSON.stringify(json.audit));
+  assert.equal(
+    json.audit.verdict,
+    auditManifest(manifest, readGateState(dir)).verdict,
+  );
+  fs.writeFileSync(path.join(dir, 'gate_state.json'), '{not json');
+  assert.throws(() => roundJson(dir, manifest), /not valid JSON/);
+  fs.rmSync(dir, {recursive: true, force: true});
+});
