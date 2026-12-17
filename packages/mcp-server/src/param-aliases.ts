@@ -39,7 +39,7 @@ const PARAM_ALIASES: Record<string, string[]> = {
   compact: ['summary_only'],
   n: ['sample_target'],
   sample: ['sample_target'],
-  limit: ['n'],
+  limit: ['n', 'page_size', 'top'],
   sample_order: ['sample_strategy'],
   sample_strategy: ['sample_order'],
 };

@@ -228,6 +228,15 @@ function editDistance(a: string, b: string): number {
  * registration, so this patches `setRequestHandler` (before any tool registers)
  * and wraps whatever handler is installed, rather than replacing it.
  */
+/**
+ * A tool result refusing the call's parameters: nothing ran, so it is an
+ * error result (`isError`), which a script reads as a failed call. It is
+ * still a result, not the protocol error the client pads with the schema.
+ */
+function refusal(text: string) {
+  return {...toolResult(text, null), isError: true};
+}
+
 /** The job a `memlab_job_status` request collects, else null. */
 function collectedJobId(request: unknown): string | null {
   const params = (
@@ -288,17 +297,15 @@ function installUnknownParamRejection(server: McpServer): void {
           const translated = translateAliases(req.params.arguments, shape);
           if (translated != null && 'error' in translated) {
             // A refusal read no snapshot, so it names none.
-            return toolResult(
+            return refusal(
               `⚠ ${translated.error}\n\n${schemaPointer(req.params.name)}`,
-              null,
             );
           }
           const args = translated?.args ?? req.params.arguments;
           const unknown = unknownParamNames(args, shape);
           if (unknown.length > 0) {
-            return toolResult(
+            return refusal(
               unknownParamMessage(req.params.name, unknown, shape),
-              null,
             );
           }
           // The SDK would reject these too, as a protocol error the client
@@ -306,9 +313,8 @@ function installUnknownParamRejection(server: McpServer): void {
           // names the parameter and its type is shorter and says more.
           const issues = invalidParams(args, shape);
           if (issues != null) {
-            return toolResult(
+            return refusal(
               invalidParamMessage(req.params.name, issues, args, shape),
-              null,
             );
           }
           if (translated != null && translated.notes.length > 0) {

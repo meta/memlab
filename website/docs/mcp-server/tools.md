@@ -126,7 +126,8 @@ These conventions hold across the tools:
   ambiguous, such as an alias and the name it means given different values.
   A budget past its maximum, such as `wait_ms` or `limit`, is read as the
   maximum, with a note.
-- **Short refusals.** A refusal is a plain reply, not a protocol error. It
+- **Short refusals.** A refusal is a plain error result (`isError: true`;
+  nothing ran), not a protocol error. It
   names the parameter first, with a "did you mean", then lists the tool's
   parameters with their types (`*` marks the required ones). A value the
   schema rejects is checked before the call runs and gets one line per

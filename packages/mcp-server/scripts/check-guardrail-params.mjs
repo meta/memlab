@@ -341,12 +341,14 @@ test('a refusal never prints the active-snapshot header', async () => {
   );
   const unknown = await call('memlab_fake_header_refusal', {nope: 1});
   assert.match(textOf(unknown), /does not accept `nope`/);
+  assert.equal(unknown.isError, true);
   assert.doesNotMatch(textOf(unknown), /> Snapshot:/);
   const ambiguous = await call('memlab_fake_header_refusal', {
     node_id: 1,
     node_ids: [2],
   });
   assert.match(textOf(ambiguous), /different values/);
+  assert.equal(ambiguous.isError, true);
   assert.doesNotMatch(textOf(ambiguous), /> Snapshot:/);
 });
 
@@ -500,7 +502,8 @@ test('an invalid value is refused before the SDK, as a plain reply', async () =>
   );
   const r = await call('memlab_fake_enum', {kind: 'c'});
   assert.equal(ran, false);
-  assert.notEqual(r.isError, true);
+  // An error result (nothing ran), not a protocol error.
+  assert.equal(r.isError, true);
   assert.match(textOf(r), /- `kind`: got "c"; expected one of a \| b/);
   assert.doesNotMatch(textOf(r), /> Snapshot:/);
   // A valid call still gets the SDK's defaults, applied once.
@@ -712,4 +715,19 @@ test('a repeat of a call still running as a background job attaches to it', asyn
   release();
   await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(runs, 2);
+});
+
+test("`limit` reads as a paged tool's `page_size`, or a ranked one's `top`", () => {
+  const paged = translateAliases(
+    {limit: 20},
+    {page_size: z.number().optional()},
+  );
+  assert.deepEqual(paged.args, {page_size: 20});
+  const ranked = translateAliases({limit: 5}, {top: z.number().optional()});
+  assert.deepEqual(ranked.args, {top: 5});
+  const sampled = translateAliases(
+    {limit: 5},
+    {n: z.number().optional(), top: z.number().optional()},
+  );
+  assert.deepEqual(sampled.args, {n: 5});
 });
