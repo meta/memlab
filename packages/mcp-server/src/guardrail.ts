@@ -81,6 +81,7 @@ import {
   spanningRecordFields,
   withSpanningCaveat,
 } from './spanning-caveat.js';
+import {runDevRootsOf, withRunDevRoots} from './dev-root-scope.js';
 import {resolveRoundDir} from './round-index.js';
 import {withSegmentEach} from './segment-each.js';
 import {
@@ -722,7 +723,9 @@ export function installAnalysisGuardrail(server: McpServer): void {
       }
       const handlerIdx = toolArgs.length - 1;
       const guarded = (...hArgs: unknown[]): Promise<unknown> =>
-        runWithOwnBudget(() => guardedCall(...hArgs));
+        runWithOwnBudget(() =>
+          withRunDevRoots(runDevRootsOf(hArgs[0]), () => guardedCall(...hArgs)),
+        );
       const guardedCall = async (...hArgs: unknown[]): Promise<unknown> => {
         // The SDK calls handler(args, extra) for schema tools, handler(extra)
         // otherwise. Read an optional per-call timeout_ms off the params.

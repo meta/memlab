@@ -46,6 +46,7 @@ import {
   harnessWrappers,
   isHarnessGlobalName,
 } from '../harness-marks.js';
+import {scopedDevRoots} from '../dev-root-scope.js';
 
 // React Fast Refresh (react-refresh) bookkeeping, installed on the global by the
 // DEV-only runtime. `$RefreshSig$` / `$RefreshReg$` close over the refresh
@@ -648,8 +649,10 @@ const devReachCache = new WeakMap<IHeapSnapshot, Map<string, DevReach>>();
  */
 export function cachedDevReach(
   snapshot: IHeapSnapshot,
-  opts: DevRootOptions = {},
+  given: DevRootOptions = {},
 ): DevReach {
+  // A call reading a round cuts that round's declared dev roots too.
+  const opts = {...given, devRoots: given.devRoots ?? scopedDevRoots()};
   const key = [
     opts.harness ?? harnessClassifyEnabled(),
     process.env.MEMLAB_DEV_ARTIFACT_GLOBALS ?? '',
