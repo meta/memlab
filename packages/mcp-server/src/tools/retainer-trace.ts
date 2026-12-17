@@ -812,7 +812,7 @@ export function registerRetainerTrace(server: McpServer): void {
               return toolResult(
                 `@${traced} (${node.name}, ${node.type}) has ${node.numOfReferrers} referrer(s) but no computed shortest path to a GC root. ` +
                   `This can happen when the dominator tree was computed with a different root set, or when the node is reachable only through weak references. ` +
-                  `Use \`memlab_get_referrers\` with traced ${traced} to manually trace its incoming edges.`,
+                  `Use \`memlab_get_referrers\` with node_id ${traced} to manually trace its incoming edges.`,
               );
             }
             return toolResult(

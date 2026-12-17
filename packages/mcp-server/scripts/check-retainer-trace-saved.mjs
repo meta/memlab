@@ -10,7 +10,8 @@
 
 /**
  * `memlab_retainer_trace` takes a saved set (`from_result` / `population`,
- * as `memlab_retainer_summary` does) and traces its newest node, saying so.
+ * as `memlab_retainer_summary` does) and traces its newest node, saying so;
+ * a node it cannot trace points at `memlab_get_referrers` by `node_id`.
  *
  *   npm run build-pkg && node scripts/check-retainer-trace-saved.mjs
  *
@@ -95,4 +96,25 @@ test('nothing to trace, or an unknown set, is refused', async () => {
     await call({from_result: 'nope'}),
     /No saved result named "nope"/,
   );
+});
+
+test('a node with referrers but no path points at get_referrers by node_id', async () => {
+  const real = snap.getNodeById.bind(snap);
+  snap.getNodeById = id =>
+    id === 987654321
+      ? {
+          id,
+          name: 'Unpathed',
+          type: 'object',
+          hasPathEdge: false,
+          numOfReferrers: 2,
+        }
+      : real(id);
+  try {
+    const text = await call({node_id: 987654321});
+    assert.match(text, /`memlab_get_referrers` with node_id 987654321/);
+    assert.doesNotMatch(text, /with traced/);
+  } finally {
+    snap.getNodeById = real;
+  }
 });
