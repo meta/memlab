@@ -424,19 +424,28 @@ export function devShareLine(
 
 /**
  * The dev-share headline of a round's leak report, as the analysis battery
- * wrote it (`<run_dir>/analysis/memlab_leak_report.txt`), or null.
+ * wrote it (`<run_dir>/analysis/memlab_leak_report.txt`), or null. An A/B
+ * round's battery writes one report per arm (`memlab_leak_report.off.txt`,
+ * `.on.txt`, `.off2.txt`); each arm's headline is then given, labelled.
  */
 export function devShareLineOfRound(runDir: string): string | null {
-  for (const sub of ['analysis', 'analysis-x', '.']) {
-    try {
-      const text = fs.readFileSync(
-        path.join(runDir, sub, 'memlab_leak_report.txt'),
-        'utf8',
-      );
-      return DEV_SHARE_LINE_RE.exec(text)?.[0] ?? null;
-    } catch {
-      // not in this directory
+  const read = (file: string): string | null => {
+    for (const sub of ['analysis', 'analysis-x', '.']) {
+      try {
+        return fs.readFileSync(path.join(runDir, sub, file), 'utf8');
+      } catch {
+        // not in this directory
+      }
     }
-  }
-  return null;
+    return null;
+  };
+  const whole = read('memlab_leak_report.txt');
+  if (whole != null) return DEV_SHARE_LINE_RE.exec(whole)?.[0] ?? null;
+  const arms = ['off', 'on', 'off2'].flatMap(arm => {
+    const line = DEV_SHARE_LINE_RE.exec(
+      read(`memlab_leak_report.${arm}.txt`) ?? '',
+    )?.[0];
+    return line != null ? [`${arm.toUpperCase()} arm: ${line}`] : [];
+  });
+  return arms.length > 0 ? arms.join('\n\n') : null;
 }
