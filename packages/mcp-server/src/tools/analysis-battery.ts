@@ -415,6 +415,12 @@ interface Step {
    * no closure.
    */
   closureCohort?: boolean;
+  /**
+   * Where the step's digest section goes, when the plan runs steps in
+   * another order than the digest lists them (`perArmPlan`); else its place
+   * in the plan.
+   */
+  digestOrder?: number;
 }
 
 /** The closure candidate's newest instances, grouped by the module that made them. */
@@ -832,6 +838,13 @@ export const AB_CENSUS = [
  * for the verdict. Run on the whole round, the ladder steps refuse (the arms
  * are different isolates) and a two-snapshot step compares one arm's first
  * rung with the other's last.
+ *
+ * The ladder steps run arm by arm, all of one arm's before the next arm's,
+ * at the place of the first: each walks every rung of its arm, and run
+ * tool by tool, alternating arms, each step's walk evicted the rungs the
+ * same tool's next arm, and the next tool, needed (a 12-rung A/B round
+ * parsed each rung about 6 times). One arm's rungs stay retained across its
+ * steps. The digest still lists them tool by tool (`digestOrder`).
  */
 export function perArmPlan(
   plan: readonly Step[],
@@ -901,7 +914,29 @@ export function perArmPlan(
     }
   }
   if (!placed) out.unshift(compare);
-  return out;
+  return armMajor(out, abArmNames(ab));
+}
+
+/**
+ * `plan` with its per-arm ladder steps (a segmented tool's `<tool>.<arm>`)
+ * moved together at the place of the first, one arm's after another, and
+ * every step's `digestOrder` set to its place in `plan`.
+ */
+export function armMajor(
+  plan: readonly Step[],
+  arms: ReadonlyArray<'off' | 'on' | 'off2'>,
+): Step[] {
+  const armOf = (st: Step): string | null =>
+    SEGMENTED_TOOLS.has(st.tool) && st.stem?.startsWith(`${st.tool}.`)
+      ? st.stem.slice(st.tool.length + 1)
+      : null;
+  const ordered = plan.map((st, i) => ({...st, digestOrder: i}));
+  const ladder = ordered.filter(st => armOf(st) != null);
+  if (ladder.length === 0) return ordered;
+  const at = ordered.findIndex(st => armOf(st) != null);
+  const rest = ordered.filter(st => armOf(st) == null);
+  const block = arms.flatMap(arm => ladder.filter(st => armOf(st) === arm));
+  return [...rest.slice(0, at), ...block, ...rest.slice(at)];
 }
 
 /**
@@ -2027,7 +2062,8 @@ export function registerAnalysisBattery(server: McpServer): void {
             timeout_ms != null && timeout_ms > 0
               ? Date.now() + timeout_ms
               : null;
-          const digestLines: string[] = [];
+          // By `digestOrder`: the order the digest lists the steps in.
+          const digestBlocks: Array<{order: number; lines: string[]}> = [];
           const written: Array<{tool: string; bytes: number; ms: number}> = [];
           // Kept so the report can quote a headline out of a tool's full
           // output rather than re-deriving it from the digest's clipped
@@ -2226,7 +2262,10 @@ export function registerAnalysisBattery(server: McpServer): void {
                   ? freshAuditRows(run_dir, lifted)
                   : lifted;
               if (d.length > 0) {
-                digestLines.push(`### ${stem}`, ...d, '');
+                digestBlocks.push({
+                  order: step.digestOrder ?? stepIndex,
+                  lines: [`### ${stem}`, ...d, ''],
+                });
               }
               tracked.partial.push({tool: stem, ms, digest: d});
               writePartial(tracked);
@@ -2405,8 +2444,11 @@ export function registerAnalysisBattery(server: McpServer): void {
 
           lines.push('## Digest', '');
           lines.push(
-            digestLines.length > 0
-              ? digestLines.join('\n')
+            digestBlocks.length > 0
+              ? digestBlocks
+                  .sort((a, b) => a.order - b.order)
+                  .flatMap(b => b.lines)
+                  .join('\n')
               : '_No digest lines matched; read the files below._',
           );
           lines.push('');
