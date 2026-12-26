@@ -468,3 +468,35 @@ test('a status command that fails or prints no list is silent in the prompt', as
     });
   }
 });
+
+test('host-local copies older than the retention, or beyond the cap, are pruned', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'memlab-fb-prune-'));
+  const now = new Date('2026-12-26T00:00:00Z');
+  const name = (stamp, n) =>
+    `${stamp}Z-${'a'.repeat(16)}${n ? `-${n}` : ''}.md`;
+  fs.writeFileSync(path.join(dir, name('20261020T000000')), 'old');
+  fs.writeFileSync(path.join(dir, name('20261225T000000')), 'new');
+  fs.writeFileSync(path.join(dir, name('20261225T000000', 2)), 'new 2');
+  fs.writeFileSync(path.join(dir, 'notes.md'), 'not a copy');
+  assert.equal(feedback.pruneFeedbackLocalCopies(dir, now), 1);
+  assert.deepEqual(
+    fs.readdirSync(dir).sort(),
+    [name('20261225T000000'), name('20261225T000000', 2), 'notes.md'].sort(),
+  );
+  for (let i = 0; i < feedback.FEEDBACK_LOCAL_MAX_COPIES + 3; i++) {
+    const t = new Date(now.getTime() - i * 60_000)
+      .toISOString()
+      .replace(/[-:]/g, '')
+      .slice(0, 15);
+    fs.writeFileSync(path.join(dir, name(t, 3)), 'x');
+  }
+  feedback.pruneFeedbackLocalCopies(dir, now);
+  const copies = fs.readdirSync(dir).filter(n => n !== 'notes.md');
+  assert.equal(copies.length, feedback.FEEDBACK_LOCAL_MAX_COPIES);
+  assert.ok(
+    !copies.includes(name('20261225T000000')),
+    'the oldest copies go first',
+  );
+  assert.equal(feedback.pruneFeedbackLocalCopies(path.join(dir, 'missing')), 0);
+  fs.rmSync(dir, {recursive: true, force: true});
+});

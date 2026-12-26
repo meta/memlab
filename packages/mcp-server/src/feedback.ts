@@ -195,6 +195,57 @@ export function feedbackLocalName(
   return `${stamp}Z-${hash}.md`;
 }
 
+/** Days a host-local copy is kept; `run_record.py` keeps them as long. */
+export const FEEDBACK_LOCAL_RETENTION_DAYS = 30;
+/** The most host-local copies kept; the oldest go first. */
+export const FEEDBACK_LOCAL_MAX_COPIES = 200;
+const LOCAL_COPY_NAME = /^(\d{8}T\d{6})Z-[0-9a-f]{16}(?:-\d+)?\.md$/;
+
+/**
+ * Remove the host-local copies older than `FEEDBACK_LOCAL_RETENTION_DAYS`
+ * (by the UTC time in their name), then the oldest beyond
+ * `FEEDBACK_LOCAL_MAX_COPIES`, so unscrubbed text does not pile up on the
+ * host. Only files named like a copy are touched. Returns how many it removed;
+ * a file it cannot remove is left for the next write.
+ */
+export function pruneFeedbackLocalCopies(
+  dir: string = feedbackLocalDir(),
+  now: Date = new Date(),
+): number {
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir).filter(name => LOCAL_COPY_NAME.test(name));
+  } catch {
+    // No directory yet: nothing to prune.
+    return 0;
+  }
+  names.sort();
+  const cutoff = new Date(
+    now.getTime() - FEEDBACK_LOCAL_RETENTION_DAYS * 24 * 3600 * 1000,
+  )
+    .toISOString()
+    .replace(/[-:]/g, '')
+    .slice(0, 15);
+  const stale = names.filter(
+    name => (LOCAL_COPY_NAME.exec(name)?.[1] ?? '') < cutoff,
+  );
+  const kept = names.filter(name => !stale.includes(name));
+  const excess = kept.slice(
+    0,
+    Math.max(0, kept.length - FEEDBACK_LOCAL_MAX_COPIES),
+  );
+  let removed = 0;
+  for (const name of [...stale, ...excess]) {
+    try {
+      fs.unlinkSync(path.join(dir, name));
+      removed++;
+    } catch {
+      // Best effort: the next write tries again.
+    }
+  }
+  return removed;
+}
+
 /**
  * Write `text`, unscrubbed, as an owner-only file (0600, in a 0700
  * directory) named for its record; returns its path. Throws when it cannot.
@@ -227,6 +278,7 @@ export function writeFeedbackLocalCopy(
     try {
       fs.writeFileSync(fd, body);
       fs.closeSync(fd);
+      pruneFeedbackLocalCopies(dir);
       return file;
     } catch (err) {
       try {
