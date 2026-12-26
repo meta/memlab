@@ -931,9 +931,10 @@ function roundFacts(dir: string, m: RunManifest): RoundFacts {
   // An A/B round has one artifact budget per arm.
   const off = appDeltaOf(dir, 'memlab_artifact_budget.off');
   const on = appDeltaOf(dir, 'memlab_artifact_budget.on');
+  const off2 = appDeltaOf(dir, 'memlab_artifact_budget.off2');
   const appDelta =
     off != null || on != null
-      ? `off ${off ?? 'n/a'}, on ${on ?? 'n/a'}`
+      ? `off ${off ?? 'n/a'}, on ${on ?? 'n/a'}${off2 != null ? `, off again ${off2}` : ''}`
       : appDeltaOf(dir, 'memlab_artifact_budget');
   const detachedMatch =
     /\*\*([\d,]+) detached node\(s\) at the baseline, ([\d,]+) here \(([^)]+)\)\.\*\*/.exec(

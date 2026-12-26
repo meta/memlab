@@ -46,7 +46,14 @@ const {
 const {loadRunManifest, ladderSegments, settleRungForSegment} = await import(
   pathToFileURL(path.join(dist, 'run-manifest.js')).href
 );
-const {abSegments, batteryRungs, batterySegment, segmentPlan} = await import(
+const {
+  abBatteryRungs,
+  abSegments,
+  batteryRungs,
+  batterySegment,
+  perArmPlan,
+  segmentPlan,
+} = await import(
   pathToFileURL(path.join(dist, 'tools', 'analysis-battery.js')).href
 );
 
@@ -134,7 +141,75 @@ test('a ladder never spans two arms, even where no reload was recorded', () => {
     const ab = abSegments(dir, m);
     assert.equal(ab?.off.segment, 0);
     assert.equal(ab?.on.segment, 1);
+    assert.equal(ab?.off2?.segment, 2);
+    assert.deepEqual(
+      [ab.off2.first, ab.off2.last].map(p => path.basename(p)),
+      ['rung_4.heapsnapshot', 'rung_5.heapsnapshot'],
+    );
   }
+});
+
+test("the battery runs each per-arm step on an ABA round's third arm too", () => {
+  const dir = abaRun();
+  const ab = abSegments(dir, loadRunManifest(dir));
+  const plan = perArmPlan(
+    [
+      {tool: 'memlab_leak_report', args: {run_dir: dir}},
+      {
+        tool: 'memlab_census_diff',
+        args: {baseline: 'rung_0', target: 'rung_5'},
+      },
+      {tool: 'memlab_round_audit', args: {run_dir: dir}},
+    ],
+    ab,
+    dir,
+    null,
+  );
+  const stems = plan.map(st => st.stem ?? st.tool);
+  for (const tool of ['memlab_leak_report', 'memlab_census_diff']) {
+    for (const arm of ['off', 'on', 'off2']) {
+      assert.ok(stems.includes(`${tool}.${arm}`), `${tool}.${arm}: ${stems}`);
+    }
+  }
+  const third = plan.find(st => st.stem === 'memlab_leak_report.off2');
+  assert.equal(third.args.segment, 2);
+  const pair = plan.find(st => st.stem === 'memlab_census_diff.off2');
+  assert.deepEqual(
+    [pair.args.baseline, pair.args.target].map(p => path.basename(p)),
+    ['rung_4.heapsnapshot', 'rung_5.heapsnapshot'],
+  );
+});
+
+test("an ABA round's deep dive reads the ON arm, not the round's last rung", () => {
+  const dir = abaRun();
+  const {baseRung, finalRung} = abBatteryRungs(
+    abSegments(dir, loadRunManifest(dir)),
+  );
+  assert.deepEqual(
+    [baseRung, finalRung].map(p => path.basename(p)),
+    ['rung_2.heapsnapshot', 'rung_3.heapsnapshot'],
+  );
+});
+
+test('an AB round without a third arm runs two', () => {
+  const dir = abaRun();
+  const raw = JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8'));
+  delete raw.ab.off2;
+  raw.rungs = raw.rungs.slice(0, 4);
+  raw.ladder_splits_after_rung = [1];
+  fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify(raw));
+  const ab = abSegments(dir, loadRunManifest(dir));
+  assert.equal(ab.off2, null);
+  const plan = perArmPlan(
+    [{tool: 'memlab_leak_report', args: {run_dir: dir}}],
+    ab,
+    dir,
+    null,
+  );
+  assert.deepEqual(
+    plan.filter(st => st.tool === 'memlab_leak_report').map(st => st.stem),
+    ['memlab_leak_report.off', 'memlab_leak_report.on'],
+  );
 });
 
 test('the third arm says whether the effect reverses', () => {

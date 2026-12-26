@@ -730,11 +730,27 @@ export function outputStems(plan: readonly Step[]): string[] {
   });
 }
 
-/** The two arms of an A/B round as ladder segments, with their end rungs. */
+/** One arm of an A/B round as a ladder segment, with its end rungs. */
+export interface ArmSegment {
+  segment: number;
+  first: string;
+  last: string;
+}
+
+/**
+ * The arms of an A/B round as ladder segments: OFF, ON and, on an
+ * OFF → ON → OFF round, the OFF-again arm.
+ */
 export interface AbSegments {
   prop: string | null;
-  off: {segment: number; first: string; last: string};
-  on: {segment: number; first: string; last: string};
+  off: ArmSegment;
+  on: ArmSegment;
+  off2: ArmSegment | null;
+}
+
+/** The arms an A/B round's per-arm steps run on, in order. */
+export function abArmNames(ab: AbSegments): Array<'off' | 'on' | 'off2'> {
+  return ab.off2 != null ? ['off', 'on', 'off2'] : ['off', 'on'];
 }
 
 /**
@@ -776,7 +792,16 @@ export function abSegments(
   const off = side(arms[0]);
   const on = side(arms[1]);
   if (off == null || on == null || off.segment === on.segment) return null;
-  return {prop: arms[0].prop, off, on};
+  // An OFF-again arm that drove no rung, or shares a segment, has no ladder
+  // of its own to run on.
+  const again = arms[2] != null ? side(arms[2]) : null;
+  const off2 =
+    again != null &&
+    again.segment !== off.segment &&
+    again.segment !== on.segment
+      ? again
+      : null;
+  return {prop: arms[0].prop, off, on, off2};
 }
 
 // Ladder tools that take `segment`, and two-snapshot tools whose ends must sit
@@ -801,11 +826,12 @@ export const AB_CENSUS = [
 ] as const;
 
 /**
- * An A/B round's plan: every ladder step once per arm (`.off` / `.on`), the
- * two-snapshot steps between each arm's own first and last rung, and one
- * `memlab_ab_compare` for the verdict. Run on the whole round, the ladder
- * steps refuse (the arms are different isolates) and a two-snapshot step
- * compares one arm's first rung with the other's last.
+ * An A/B round's plan: every ladder step once per arm (`.off` / `.on`, and
+ * `.off2` for an OFF → ON → OFF round's third arm), the two-snapshot steps
+ * between each arm's own first and last rung, and one `memlab_ab_compare`
+ * for the verdict. Run on the whole round, the ladder steps refuse (the arms
+ * are different isolates) and a two-snapshot step compares one arm's first
+ * rung with the other's last.
  */
 export function perArmPlan(
   plan: readonly Step[],
@@ -834,10 +860,10 @@ export function perArmPlan(
   for (const st of plan) {
     const a = st.args;
     if (SEGMENTED_TOOLS.has(st.tool) && a.run_dir != null) {
-      for (const arm of ['off', 'on'] as const) {
+      for (const arm of abArmNames(ab)) {
         out.push({
           tool: st.tool,
-          args: {...a, segment: ab[arm].segment},
+          args: {...a, segment: (ab[arm] as ArmSegment).segment},
           stem: `${st.tool}.${arm}`,
         });
       }
@@ -846,10 +872,14 @@ export function perArmPlan(
       a.target != null &&
       a.baseline != null
     ) {
-      for (const arm of ['off', 'on'] as const) {
+      for (const arm of abArmNames(ab)) {
         out.push({
           tool: st.tool,
-          args: {...a, baseline: ab[arm].first, target: ab[arm].last},
+          args: {
+            ...a,
+            baseline: (ab[arm] as ArmSegment).first,
+            target: (ab[arm] as ArmSegment).last,
+          },
           stem: `${st.tool}.${arm}`,
         });
       }
@@ -884,6 +914,18 @@ export function batterySegment(manifest: RunManifest): LadderSegment | null {
   return segments.reduce((best, sg) =>
     sg.paths.length >= best.paths.length ? sg : best,
   );
+}
+
+/**
+ * The rungs an A/B round's deep dive reads: the ON arm's first and last. The
+ * round's last rung is the OFF-again arm's on an OFF → ON → OFF round, and
+ * its first is the OFF arm's, another isolate.
+ */
+export function abBatteryRungs(ab: AbSegments): {
+  baseRung: string;
+  finalRung: string;
+} {
+  return {baseRung: ab.on.first, finalRung: ab.on.last};
 }
 
 /**
@@ -1898,7 +1940,10 @@ export function registerAnalysisBattery(server: McpServer): void {
 
         const ab = abSegments(run_dir, manifest);
         const splitSegment = ab == null ? batterySegment(manifest) : null;
-        const {baseRung, finalRung} = batteryRungs(manifest, splitSegment);
+        const {baseRung, finalRung} =
+          ab != null
+            ? abBatteryRungs(ab)
+            : batteryRungs(manifest, splitSegment);
         const hasSettleRung =
           manifest.settleRungPath != null &&
           snapshotExists(manifest.settleRungPath);
@@ -2139,9 +2184,11 @@ export function registerAnalysisBattery(server: McpServer): void {
               // from this map, and a failed disk write is no reason to lose it.
               // Keyed by stem, which is the tool name for a tool run once.
               perToolText.set(stem, text);
-              // A per-arm stem (`.off` / `.on`) also answers to the tool name,
-              // which then holds the later arm, the one the deep dive reads.
-              if (stem !== step.tool) perToolText.set(step.tool, text);
+              // Another stem of a tool also answers to the tool name. Of the
+              // per-arm stems only `.on` does: the arm the deep dive reads.
+              if (stem !== step.tool && !/\.off2?$/.test(stem)) {
+                perToolText.set(step.tool, text);
+              }
               try {
                 fs.writeFileSync(file, text, 'utf8');
                 written.push({tool: stem, bytes: text.length, ms});
@@ -2231,6 +2278,7 @@ export function registerAnalysisBattery(server: McpServer): void {
             if (ab == null) return appDeltaOf('memlab_artifact_budget');
             const off = appDeltaOf('memlab_artifact_budget.off');
             const on = appDeltaOf('memlab_artifact_budget.on');
+            const off2 = appDeltaOf('memlab_artifact_budget.off2');
             if (off == null && on == null) return null;
             const strip = (l: string | null) =>
               l == null
@@ -2239,7 +2287,7 @@ export function registerAnalysisBattery(server: McpServer): void {
                     .replace(/^\*\*app_delta:\s*/, '')
                     .replace(/\*\*/g, '')
                     .replace(/\.$/, '');
-            return `**app_delta: OFF ${strip(off)}; ON ${strip(on)}**`;
+            return `**app_delta: OFF ${strip(off)}; ON ${strip(on)}${ab.off2 != null ? `; OFF again ${strip(off2)}` : ''}**`;
           })();
 
           const slowest = slowestLine(tracked.timings);
@@ -2341,7 +2389,7 @@ export function registerAnalysisBattery(server: McpServer): void {
           }
           if (ab != null) {
             lines.push(
-              `**A/B round** (\`${ab.prop ?? '?'}\`): each ladder step ran once per arm — \`.off\` on segment ${ab.off.segment}, \`.on\` on segment ${ab.on.segment} — and the verdict per metric is \`memlab_ab_compare\`. The deep dive reads the last rung, in the ON arm.`,
+              `**A/B round** (\`${ab.prop ?? '?'}\`): each ladder step ran once per arm — \`.off\` on segment ${ab.off.segment}, \`.on\` on segment ${ab.on.segment}${ab.off2 != null ? `, \`.off2\` (OFF again) on segment ${ab.off2.segment}` : ''} — and the verdict per metric is \`memlab_ab_compare\`. The deep dive reads the ON arm's last rung.`,
               '',
             );
           } else if (manifest.splitAfterRung.length > 0) {
