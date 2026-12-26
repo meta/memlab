@@ -119,6 +119,25 @@ test('`round` and `run_dir` must name one round', () => {
   assert.deepEqual(same.args, {run_dir: r7.runDir});
 });
 
+test('a round named by its index entry and by its run directory is one round', () => {
+  const byEntry = translateAliases({round: 'r7', run_dir: r7.entry}, LADDER);
+  assert.equal(byEntry.error, undefined);
+  assert.deepEqual(byEntry.args, {run_dir: r7.runDir});
+  const gonePair = translateAliases(
+    {round: gone.entry, run_dir: gone.runDir},
+    LADDER,
+  );
+  assert.equal(gonePair.error, undefined);
+  assert.equal(gonePair.args.run_dir, gone.entry);
+  assert.match(
+    translateAliases(
+      {round: 'r7', run_dir: path.join(tmp, 'index', 'wa', 'r8')},
+      LADDER,
+    ).error,
+    /name two different rounds/,
+  );
+});
+
 test('a tool with its own `round` resolves it itself', () => {
   const own = {run_dir: z.string().optional(), round: z.string().optional()};
   assert.deepEqual(translateAliases({round: 'r7'}, own).args, {round: 'r7'});

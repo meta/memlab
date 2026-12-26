@@ -10,7 +10,7 @@
 
 import path from 'path';
 import {z} from 'zod';
-import {lookupRoundName} from './round-index.js';
+import {lookupRoundName, publishedFrom} from './round-index.js';
 import {resolveRungSelectors, type RungSelector} from './rung-select.js';
 
 /**
@@ -34,6 +34,14 @@ function readsRound(shape: Record<string, unknown>): boolean {
     'snapshot' in shape ||
     ('baseline' in shape && 'target' in shape)
   );
+}
+
+/**
+ * The round `dir` names, as a path to compare: an index entry reads as the
+ * run directory it was published from, so a round's two forms compare equal.
+ */
+function roundIdentity(dir: string): string {
+  return path.resolve(publishedFrom(dir)?.runDir ?? dir);
 }
 
 /**
@@ -68,7 +76,9 @@ function resolveRoundRefs(
       if (other != null && 'error' in other) {
         return {error: `\`run_dir\`: ${other.error}`};
       }
-      if (path.resolve(other?.dir ?? out.run_dir) !== path.resolve(fromRound)) {
+      if (
+        roundIdentity(other?.dir ?? out.run_dir) !== roundIdentity(fromRound)
+      ) {
         return {
           error: `\`round\` (${JSON.stringify(ref)}) and \`run_dir\` (${JSON.stringify(out.run_dir)}) name two different rounds. Pass one.`,
         };
