@@ -1115,10 +1115,12 @@ const DIGEST_PATTERNS: ReadonlyArray<{tool: RegExp; re: RegExp; max: number}> =
     {tool: /positive_controls/, re: /PASS|FAIL|UNRESOLVED|n\/a/, max: 4},
     {
       tool: /ab_compare/,
-      re: /^## A\/B|^_Probe set|^\| (?!Metric|Class )/,
-      // 14 lines for the metric table, plus the separator and up to 10 rows
-      // of the per-class table (`top_classes: 10`).
-      max: 25,
+      // The class table keeps its header: its rows are bare rates, and on an
+      // OFF → ON → OFF round one more column of them.
+      re: /^## A\/B|^_Probe set|^\| (?!Metric )/,
+      // The heading, the probe set, 14 metric rows, and the per-class
+      // table's header and up to 10 rows (`top_classes: 10`).
+      max: 27,
     },
     {
       tool: /ladder_probe/,

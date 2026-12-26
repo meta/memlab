@@ -77,6 +77,57 @@ fs.writeFileSync(
 
 const textOf = res => res.content.map(c => c.text).join('\n');
 
+// An OFF → ON → OFF round: the fixture grows 5 per cycle in both OFF arms
+// and stays flat in ON, and unnamed closures grow 4 per cycle in every arm.
+const abaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-one-round-aba-'));
+after(() => fs.rmSync(abaDir, {recursive: true, force: true}));
+const abaRungs = [];
+for (const [arm, grows] of [
+  ['off', true],
+  ['on', false],
+  ['off2', true],
+]) {
+  const held = [];
+  const closures = [];
+  CYCLES.forEach(cycles => {
+    const want = grows ? 60 + cycles * 5 : 60;
+    while (held.length < want) held.push(new OneRoundLeakFixture());
+    while (closures.length < 40 + cycles * 4) {
+      closures.push(
+        (
+          () => () =>
+            closures.length
+        )(),
+      );
+    }
+    globalThis.__oneRoundFixture = held;
+    globalThis.__oneRoundClosures = closures;
+    const index = abaRungs.length;
+    const file = path.join(
+      abaDir,
+      `rung_${String(index).padStart(2, '0')}_${arm}.heapsnapshot`,
+    );
+    v8.writeHeapSnapshot(file);
+    abaRungs.push({index, path: file, cycles: abaRungs.length * 10});
+  });
+}
+delete globalThis.__oneRoundFixture;
+delete globalThis.__oneRoundClosures;
+fs.writeFileSync(
+  path.join(abaDir, 'run.json'),
+  JSON.stringify({
+    rungs: abaRungs,
+    totals: {cycles: 110},
+    ladder_splits_after_rung: [3, 7],
+    ab: {
+      order: 'ABA',
+      off: {prop: 'fix_gate', value: false, rungs: [0, 1, 2, 3]},
+      on: {prop: 'fix_gate', value: true, rungs: [4, 5, 6, 7]},
+      off2: {prop: 'fix_gate', value: false, rungs: [8, 9, 10, 11]},
+    },
+  }),
+);
+
 test('one round: top_classes adds the OFF arm growers with each arm rate', async () => {
   const res = await abCompare({run_dir: dir, totals: true, top_classes: 5});
   const text = textOf(res);
@@ -92,6 +143,38 @@ test('one round: top_classes adds the OFF arm growers with each arm rate', async
 test('one round: no class rows unless asked', async () => {
   const text = textOf(await abCompare({run_dir: dir, totals: true}));
   assert.doesNotMatch(text, /growing classes of the/);
+});
+
+test('an ABA round: the class table has an OFF-again column and names unnamed classes', async () => {
+  const res = await abCompare({run_dir: abaDir, totals: true, top_classes: 10});
+  const text = textOf(res);
+  assert.ok(!res.isError, text);
+  assert.match(
+    text,
+    /\| Class\s*\| OFF Δcount\/cycle\s*\| ON Δcount\/cycle\s*\| OFF again Δcount\/cycle\s*\| OFF Δ self size/,
+  );
+  const row =
+    text.split('\n').find(l => l.startsWith('| `OneRoundLeakFixture`')) ?? '';
+  const cells = row.split('|').map(c => c.trim());
+  assert.match(cells[2], /^\+5\.000$/, text);
+  assert.match(cells[4], /^\+5\.000$/, text);
+  assert.match(
+    row,
+    /FIX EFFECTIVE.*\*\*reverses\*\* in the OFF-again arm/,
+    text,
+  );
+  assert.ok(
+    text.split('\n').some(l => l.startsWith('| (unnamed closure)')),
+    text,
+  );
+  assert.doesNotMatch(text, /^\| `` /m);
+});
+
+test('a two-arm round has no OFF-again class column', async () => {
+  const text = textOf(
+    await abCompare({run_dir: dir, totals: true, top_classes: 5}),
+  );
+  assert.doesNotMatch(text, /OFF again Δcount/);
 });
 
 test("the battery's A/B step asks for the top growing classes", () => {
@@ -135,4 +218,7 @@ test('the battery digest keeps all ten class rows next to a full metric table', 
     lines.some(l => l.startsWith('| m11 ')),
     lines.join('\n'),
   );
+  // The class rows are bare rates: their header comes with them.
+  assert.ok(lines.includes('| Class | OFF | ON | Change |'), lines.join('\n'));
+  assert.ok(!lines.some(l => l.startsWith('| Metric ')), lines.join('\n'));
 });

@@ -343,6 +343,8 @@ export function crossRunChecks(
  * noise floor; strings and known artifacts left out), by self-size growth, with the
  * same classes' per-cycle count rate and self-size change in the fix round.
  * Counts come from each rung's class histogram (a sidecar when there is one).
+ * With `off2` (an OFF → ON → OFF round) each class also gets the OFF-again
+ * arm's rate, and its verdict says whether the effect reverses there.
  */
 async function classDeltaSection(
   off: Arm,
@@ -350,6 +352,7 @@ async function classDeltaSection(
   skips: [number, number],
   top: number,
   names: {off: string; on: string} = {off: 'Control', on: 'Fix'},
+  off2?: {arm: Arm; skip: number},
 ): Promise<{lines: string[]; verdicts: string[]}> {
   const scope = names.off === 'Control' ? 'control run' : `${names.off} arm`;
   const [c, f] = [
@@ -362,6 +365,13 @@ async function classDeltaSection(
       toolName: 'memlab_ab_compare',
     }),
   ];
+  const again =
+    off2 != null
+      ? await computeSequenceTrends(off2.arm.paths, {
+          minGrowthCount: 1,
+          toolName: 'memlab_ab_compare',
+        })
+      : null;
   const steadyRate = (r: {counts: number[]}) =>
     rateOf(off.cycles.slice(skips[0]), r.counts.slice(skips[0]))?.slope ?? 0;
   // A string's name is its content, not a class.
@@ -397,13 +407,33 @@ async function classDeltaSection(
     );
     verdicts.push(verdict);
     const fixNet = fixSizes[fixSizes.length - 1] - fixSizes[0];
+    const againFit =
+      off2 != null && again != null
+        ? rateOf(
+            off2.arm.cycles.slice(off2.skip),
+            again.steps
+              .map(st => st.hist.get(r.key)?.count ?? 0)
+              .slice(off2.skip),
+          )
+        : null;
     return [
-      `\`${r.name}\``,
+      r.name === '' ? `(unnamed ${r.type})` : `\`${r.name}\``,
       offFit == null ? '—' : signed(offFit.slope),
       onFit == null ? '—' : signed(onFit.slope),
+      ...(off2 != null
+        ? [againFit == null ? '—' : signed(againFit.slope)]
+        : []),
       `${r.netSize >= 0 ? '+' : ''}${formatBytes(r.netSize)}`,
       `${fixNet >= 0 ? '+' : ''}${formatBytes(fixNet)}`,
-      verdict,
+      verdict +
+        (off2 != null
+          ? abaNote(
+              verdict,
+              offFit?.slope ?? null,
+              onFit?.slope ?? null,
+              againFit?.slope ?? null,
+            )
+          : ''),
     ];
   });
   return {
@@ -415,6 +445,7 @@ async function classDeltaSection(
           'Class',
           `${names.off} Δcount/cycle`,
           `${names.on} Δcount/cycle`,
+          ...(off2 != null ? [`${names.off} again Δcount/cycle`] : []),
           `${names.off} Δ self size`,
           `${names.on} Δ self size`,
           'Verdict',
@@ -1230,6 +1261,7 @@ export async function abCompare({
             [skipOf('off'), skipOf('on')],
             classTop,
             setup != null ? undefined : {off: 'OFF', on: 'ON'},
+            off2 != null ? {arm: off2, skip: skipOf('off2')} : undefined,
           )
         : null;
     const runName = (dir: string) =>
