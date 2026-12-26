@@ -221,6 +221,13 @@ test('the third arm says whether the effect reverses', () => {
   assert.equal(abaNote('NO EFFECT', 10, 9, null), '');
 });
 
+test('a shrinking ON arm does not make a flat OFF-again arm reverse', () => {
+  const fix = '**FIX EFFECTIVE** (−100%)';
+  // r557's heap self KB (production-only): OFF +12.5, ON −406.8, OFF2 −2.1.
+  assert.match(abaNote(fix, 12.5, -406.8, -2.1), /does \*\*NOT\*\* reverse/);
+  assert.match(abaNote(fix, 12.5, -406.8, 11), /\*\*reverses\*\*/);
+});
+
 function reloadedRun(splits) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'split-'));
   const rungs = [0, 1, 2, 3, 4].map(index => ({

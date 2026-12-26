@@ -709,9 +709,12 @@ export function abaNote(
   if (off2 == null) {
     return '; the OFF-again arm has no rate (too few measured rungs), so reversal is unchecked';
   }
-  const gap = off - on;
+  // An ON arm that shrank is measured from no growth: against its negative
+  // rate, an OFF-again arm that stays flat would "come back" half the gap.
+  const onRate = Math.max(on, 0);
+  const gap = off - onRate;
   if (gap <= 0) return '';
-  return off2 - on >= 0.5 * gap
+  return off2 - onRate >= 0.5 * gap
     ? '; **reverses** in the OFF-again arm'
     : '; does **NOT** reverse in the OFF-again arm: drift, not the fix, is the likelier cause';
 }
