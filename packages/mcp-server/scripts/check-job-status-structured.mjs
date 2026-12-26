@@ -11,7 +11,9 @@
 /**
  * `memlab_job_status` returns a finished job's `structuredContent` with its
  * text (a call moved to a job kept only the text), and the wait note of a
- * `memlab_job_status` call does not name the job that call collects.
+ * `memlab_job_status` call does not name the job that call collects. A
+ * job's progress goes to stderr as `[<tool>] …` lines, which memlab-cli
+ * prints while it waits for the job.
  *
  *   npm run build-pkg && node scripts/check-job-status-structured.mjs
  *
@@ -34,6 +36,7 @@ const load = rel => import(pathToFileURL(path.join(dist, rel)).href);
 const {registerJobs, startJob} = await load('tools/jobs.js');
 const {waitNote} = await load('loop-stall.js');
 const {toolResult} = await load('utils.js');
+const {currentProgress} = await load('progress.js');
 const {z} = await import('zod');
 
 let shape;
@@ -84,4 +87,25 @@ test('the wait note skips the job being collected, not another one', async () =>
   assert.match(waitNote(stall) ?? '', new RegExp(`\`${job.id}\``));
   assert.equal(waitNote(stall, job.id), null);
   await handler(z.object(shape).parse({job_id: job.id, wait_s: 5}), {});
+});
+
+test("a job's progress reaches stderr as tool-labelled lines", async () => {
+  const lines = [];
+  const write = process.stderr.write;
+  process.stderr.write = (chunk, ...rest) => {
+    lines.push(String(chunk));
+    return write.call(process.stderr, chunk, ...rest);
+  };
+  try {
+    const job = startJob('memlab_fake_ladder', async () => {
+      currentProgress().phase(2, 5, 'rung 2 of 5');
+      currentProgress().note?.('loaded rung_02');
+      return toolResult('done', null);
+    });
+    await handler(z.object(shape).parse({job_id: job.id, wait_s: 5}), {});
+  } finally {
+    process.stderr.write = write;
+  }
+  assert.ok(lines.includes('[fake_ladder 2/5] rung 2 of 5\n'), lines.join(''));
+  assert.ok(lines.includes('[fake_ladder] loaded rung_02\n'), lines.join(''));
 });

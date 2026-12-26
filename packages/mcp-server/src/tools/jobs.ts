@@ -305,17 +305,22 @@ export function startJob(
   };
   writeLedger(ledger);
   const writeNotes = ledgerNoteWriter(ledger);
+  // The same `[<tool>] …` lines a foreground call writes: memlab-cli shows
+  // them while it polls, so a job it collects is not silent until it ends.
+  const label = tool.replace(/^memlab_/, '');
   const reporter: ProgressReporter = {
     phase: (step, total, message) => {
       job.phase = {step, total};
       job.stage = `${step}/${total} ${message.length > 48 ? `${message.slice(0, 47)}…` : message}`;
       job.notes.push(`[${elapsed(job)}] ${step}/${total} ${message}`);
       writeNotes(job.notes);
+      process.stderr.write(`[${label} ${step}/${total}] ${message}\n`);
     },
-    stage: label => {
-      job.stage = label;
-      job.notes.push(`[${elapsed(job)}] ${label}`);
+    stage: stage => {
+      job.stage = stage;
+      job.notes.push(`[${elapsed(job)}] ${stage}`);
       writeNotes(job.notes);
+      process.stderr.write(`[${label}] ${stage}\n`);
     },
     predict: ms => {
       // `ms` is the time left from now; the job's clock started earlier.
@@ -324,6 +329,7 @@ export function startJob(
     note: message => {
       job.notes.push(`[${elapsed(job)}] ${message}`);
       writeNotes(job.notes);
+      process.stderr.write(`[${label}] ${message}\n`);
     },
   };
   const record = (): void => {
