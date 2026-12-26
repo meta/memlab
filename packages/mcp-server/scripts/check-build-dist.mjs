@@ -83,6 +83,62 @@ test('missing build dependencies are named, with a link command that works', () 
   fs.rmSync(root, {recursive: true, force: true});
 });
 
+test('a checkout next to dev-setup-mcp.sh links the dependencies itself', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memlab-build-setup-'));
+  const pkg = path.join(root, 'packages', 'mcp-server');
+  fs.mkdirSync(path.join(pkg, 'scripts'), {recursive: true});
+  fs.copyFileSync(
+    path.join(here, 'build-dist.sh'),
+    path.join(pkg, 'scripts', 'build-dist.sh'),
+  );
+  fs.mkdirSync(path.join(root, 'scripts', 'fb-internal'), {recursive: true});
+  fs.copyFileSync(
+    path.join(here, '..', '..', '..', 'scripts', 'fb-internal', 'dev-setup-mcp.sh'),
+    path.join(root, 'scripts', 'fb-internal', 'dev-setup-mcp.sh'),
+  );
+  const install = path.join(root, 'install');
+  for (const dep of ['@types/node', 'zod', '@modelcontextprotocol/sdk'])
+    fs.mkdirSync(path.join(install, 'node_modules', dep), {recursive: true});
+  const env = {...process.env, MEMLAB_MCP_INSTALL_DIR: install};
+  delete env.MEMLAB_TSC;
+  const out = path.join(root, 'out');
+  const build = () =>
+    spawnSync(
+      'bash',
+      [path.join(pkg, 'scripts', 'build-dist.sh'), '--out', out],
+      {env, encoding: 'utf8'},
+    );
+
+  // The install dir lacks acorn and typescript: nothing is linked, and the
+  // build stops with the command to run, as before.
+  const lacking = build();
+  assert.equal(lacking.status, 1, lacking.stderr);
+  assert.match(lacking.stderr, /dev-setup-mcp\.sh could not link them/);
+  assert.match(
+    lacking.stderr,
+    /Not resolvable from .*: @types\/node zod @modelcontextprotocol\/sdk acorn typescript$/m,
+  );
+  assert.equal(fs.existsSync(path.join(pkg, 'node_modules', 'zod')), false);
+
+  fs.mkdirSync(path.join(install, 'node_modules', 'acorn'));
+  const tsc = path.join(install, 'node_modules', 'typescript', 'bin', 'tsc');
+  fs.mkdirSync(path.dirname(tsc), {recursive: true});
+  fs.writeFileSync(tsc, '#!/usr/bin/env node\nconsole.log("Version 0.0.0");\n');
+  fs.chmodSync(tsc, 0o755);
+  const linked = build();
+  assert.equal(linked.status, 0, linked.stdout + linked.stderr);
+  assert.match(linked.stderr, /linking them from /);
+  assert.match(linked.stdout, /using .*node_modules\/typescript\/bin\/tsc/);
+  for (const dep of ['typescript', '@types', 'zod', 'acorn'])
+    assert.ok(fs.lstatSync(path.join(pkg, 'node_modules', dep)).isSymbolicLink(), dep);
+
+  // Linked once, the next build finds them and runs no setup.
+  const again = build();
+  assert.equal(again.status, 0, again.stderr);
+  assert.doesNotMatch(again.stderr, /linking them/);
+  fs.rmSync(root, {recursive: true, force: true});
+});
+
 test('--out builds the same files elsewhere and leaves dist/ alone', () => {
   const script = path.join(here, 'build-dist.sh');
   const dist = path.join(here, '..', 'dist');

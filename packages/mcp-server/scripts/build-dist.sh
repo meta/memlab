@@ -83,10 +83,26 @@ resolvable() {
 INSTALL_DIR="${MEMLAB_MCP_INSTALL_DIR:-$HOME/.memlab-mcp}"
 BUILD_DEPS=(@types/node zod @modelcontextprotocol/sdk acorn)
 if [ -z "${MEMLAB_TSC:-}" ]; then BUILD_DEPS+=(typescript); fi
-missing=()
-for dep in "${BUILD_DEPS[@]}"; do
-  resolvable "$dep" || missing+=("$dep")
-done
+missing_deps() {
+  missing=()
+  for dep in "${BUILD_DEPS[@]}"; do
+    resolvable "$dep" || missing+=("$dep")
+  done
+}
+missing_deps
+# A fresh fbsource checkout has none of them. When the install dir does, link
+# them as dev-setup-mcp.sh does rather than stop with a command to paste; that
+# script refuses, linking nothing, when the install dir lacks one.
+DEV_SETUP="$PKG_DIR/../../scripts/fb-internal/dev-setup-mcp.sh"
+if [ ${#missing[@]} -gt 0 ] && [ -f "$DEV_SETUP" ] &&
+  [ -d "$INSTALL_DIR/node_modules" ]; then
+  echo "Not resolvable from $PKG_DIR: ${missing[*]}; linking them from $INSTALL_DIR ..." >&2
+  if MEMLAB_MCP_INSTALL_DIR="$INSTALL_DIR" bash "$DEV_SETUP" >&2; then
+    missing_deps
+  else
+    echo "dev-setup-mcp.sh could not link them." >&2
+  fi
+fi
 if [ ${#missing[@]} -gt 0 ]; then
   echo "Not resolvable from $PKG_DIR: ${missing[*]}" >&2
   echo "Install the dev dependencies (npm install)." >&2
