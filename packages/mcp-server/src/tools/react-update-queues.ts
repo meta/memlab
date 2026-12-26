@@ -334,6 +334,9 @@ function scanUpdateQueues(
   };
 }
 
+/** The longest pending chain a census walks. */
+const CENSUS_MAX_CHAIN = 100000;
+
 /**
  * Pending React update records per component (or setter) label, as the
  * `memlab_react_update_queues` table names them, with the queue holding the
@@ -344,7 +347,7 @@ export function updateQueueCensus(snapshot: IHeapSnapshot): {
   total: number;
   examples: Map<string, number>;
 } {
-  const scan = scanUpdateQueues(snapshot, 100000, 12);
+  const scan = scanUpdateQueues(snapshot, CENSUS_MAX_CHAIN, 12);
   const counts = new Map<string, number>();
   const examples = new Map<string, number>();
   for (const b of scan.ranked) {
@@ -352,6 +355,45 @@ export function updateQueueCensus(snapshot: IHeapSnapshot): {
     examples.set(b.component, b.example);
   }
   return {counts, total: scan.pendingRecords, examples};
+}
+
+/**
+ * The pending update records of every queue of the components (or setters)
+ * `components` names, as `updateQueueCensus` names them, by name.
+ */
+export function updateRecordIds(
+  snapshot: IHeapSnapshot,
+  components: ReadonlySet<string>,
+): Map<string, number[]> {
+  const out = new Map<string, number[]>();
+  if (components.size === 0) return out;
+  for (const r of scanUpdateQueues(snapshot, CENSUS_MAX_CHAIN, 12).reports) {
+    if (!components.has(r.component)) continue;
+    const queue = snapshot.getNodeById(r.queueId);
+    let cur: IHeapNode | null = null;
+    for (const edge of queue?.references ?? []) {
+      if (String(edge.name_or_index) === 'pending') {
+        cur = edge.toNode;
+        break;
+      }
+    }
+    const ids = out.get(r.component) ?? [];
+    const seen = new Set<number>();
+    // The walk `pendingChain` counts, with the same cap.
+    while (cur != null && !seen.has(cur.id) && seen.size < CENSUS_MAX_CHAIN) {
+      seen.add(cur.id);
+      ids.push(cur.id);
+      let next: IHeapNode | null = null;
+      for (const edge of cur.references) {
+        if (String(edge.name_or_index) !== 'next') continue;
+        next = edge.toNode.id > 3 ? edge.toNode : null;
+        break;
+      }
+      cur = next;
+    }
+    out.set(r.component, ids);
+  }
+  return out;
 }
 
 /**

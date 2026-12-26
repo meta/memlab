@@ -479,6 +479,31 @@ interface ChainRow {
   lengthCapped?: boolean;
 }
 
+function chainKey(owner: string, creator: string): string {
+  return `${owner} ⟵ ${creator}`;
+}
+
+/**
+ * The pending promises of every chain whose `chainRows` key is in `keys`,
+ * by key.
+ */
+export function chainMemberIds(
+  snapshot: IHeapSnapshot,
+  keys: ReadonlySet<string>,
+): Map<string, number[]> {
+  const out = new Map<string, number[]>();
+  if (keys.size === 0) return out;
+  const labeler = cachedPathLabeler(snapshot);
+  for (const c of promiseChains(snapshot)) {
+    const key = chainKey(labeler.labelOf(c.root), creatorOf(snapshot, c.head));
+    if (!keys.has(key)) continue;
+    const ids = out.get(key) ?? [];
+    for (const id of c.memberIds) ids.push(id);
+    out.set(key, ids);
+  }
+  return out;
+}
+
 /**
  * Chains by `<root owner> ⟵ <head creator>`: the root promise's owner path
  * label (what the app holds) and the first `.then` handler of the head (what
@@ -491,7 +516,7 @@ export function chainRows(snapshot: IHeapSnapshot): Map<string, ChainRow> {
   for (const c of promiseChains(snapshot)) {
     const owner = labeler.labelOf(c.root);
     const creator = creatorOf(snapshot, c.head);
-    const key = `${owner} ⟵ ${creator}`;
+    const key = chainKey(owner, creator);
     const ids = new NumericSet();
     for (const id of c.memberIds) ids.add(id);
     const retained = utils.aggregateDominatorMetrics(

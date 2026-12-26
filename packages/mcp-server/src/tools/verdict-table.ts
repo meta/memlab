@@ -71,10 +71,11 @@ import {
   clampKey,
   listenerCallbackName,
 } from './census-diff.js';
-import {updateQueueCensus} from './react-update-queues.js';
+import {updateQueueCensus, updateRecordIds} from './react-update-queues.js';
 import {
   type CollectionStat,
   collectionCensusFor,
+  collectionInstanceIds,
   reconcileModuleKeys,
 } from './collection-diff.js';
 import {
@@ -83,7 +84,7 @@ import {
   isPinned,
 } from './detached-dom.js';
 import {rungCycles} from './eval-across.js';
-import {chainRows, settleFor} from './pending-promises.js';
+import {chainMemberIds, chainRows, settleFor} from './pending-promises.js';
 import {
   buildHistogram,
   normalizeClassName,
@@ -516,6 +517,58 @@ export function uniqueRowPopulationName(
   if (used.has(name)) name = rowPopulationName(kind, `${label} [${key}]`);
   used.add(name);
   return name;
+}
+
+/**
+ * The instances of every row whose instances are knowable on `snapshot`:
+ * `rowNodeIds` for class, detached-element and listener rows, the
+ * collection objects of a collection row, the pending promises of a
+ * pending-chain row and the pending update records of an update row.
+ * `collections` is `snapshot`'s collection census; a row it lists whole is
+ * read from it, the others from one more pass over the collections.
+ */
+export function rowPopulationIds(
+  snapshot: IHeapSnapshot,
+  cands: readonly Candidate[],
+  collections: ReadonlyMap<string, CollectionStat> | null,
+): Map<Candidate, number[]> {
+  const out = rowNodeIds(snapshot, cands);
+  const ofKind = (kind: VerdictKind) => cands.filter(c => c.kind === kind);
+  // A row's census key may be its locator on this rung: `reconcileModuleKeys`
+  // renamed it to the module key another rung gave it.
+  const rescan = new Map<Candidate, string[]>();
+  for (const c of ofKind('collection')) {
+    const stat = collections?.get(c.key);
+    if (stat != null && stat.instances === stat.ids.length) {
+      out.set(
+        c,
+        stat.ids.map(i => i.id),
+      );
+    } else {
+      rescan.set(c, [c.key, ...(stat != null ? [stat.locator] : [])]);
+    }
+  }
+  if (rescan.size > 0) {
+    const ids = collectionInstanceIds(
+      snapshot,
+      new Set([...rescan.values()].flat()),
+    );
+    for (const [c, keys] of rescan) {
+      out.set(c, keys.map(k => ids.get(k)).find(v => v != null) ?? []);
+    }
+  }
+  const byKey = (
+    kind: VerdictKind,
+    idsOf: (keys: ReadonlySet<string>) => Map<string, number[]>,
+  ) => {
+    const rows = ofKind(kind);
+    if (rows.length === 0) return;
+    const ids = idsOf(new Set(rows.map(c => c.key)));
+    for (const c of rows) out.set(c, ids.get(c.key) ?? []);
+  };
+  byKey('pending', keys => chainMemberIds(snapshot, keys));
+  byKey('update', keys => updateRecordIds(snapshot, keys));
+  return out;
 }
 
 /**
@@ -1334,7 +1387,11 @@ export async function computeVerdictTable(
           // read that population on this rung (`population` / `from_result`).
           if (select == null) {
             const rungLabel = path.basename(last.label);
-            const idsOf = rowNodeIds(snap, cands);
+            const idsOf = rowPopulationIds(
+              snap,
+              cands,
+              censuses[censuses.length - 1]?.collections ?? null,
+            );
             const used = new Set<string>();
             cands.forEach((c, i) => {
               const ids = idsOf.get(c);
@@ -1685,15 +1742,34 @@ export function settleSkippedNote(t: VerdictTableResult): string | null {
 }
 
 /** One row as JSON, for `structuredContent.rows`. */
-/** The line naming the populations a table saved, with a call to read one. */
+/** Population names listed under the table; the rest are in the JSON. */
+const LISTED_POPULATIONS = 12;
+
+/**
+ * The line naming the populations a table saved, leak candidates first, with
+ * how to read one. Bold, not an italic note: the guardrail shortens a long
+ * italic paragraph it has printed before, and these names are data.
+ */
 export function savedPopulationsNote(
   populations: ReadonlyMap<VerdictRow, string>,
   lastPath: string,
 ): string {
-  const first = [...populations.values()][0];
+  const entries = [...populations];
+  const ordered = [
+    ...entries.filter(([r]) => r.candidate),
+    ...entries.filter(([r]) => !r.candidate),
+  ].map(([, name]) => name);
+  const listed = ordered.slice(0, LISTED_POPULATIONS);
+  const more = ordered.length - listed.length;
   return (
-    `_Saved ${formatNumber(populations.size)} row population(s) on \`${path.basename(lastPath)}\` as \`vt:<kind>:<key>\` (\`structuredContent.rows[].population\`), for this session: ` +
-    `pass one as \`population\` (e.g. \`${first}\`) to memlab_retainer_summary or memlab_trace_all, with \`snapshot\` set to that rung._`
+    `**Populations** (${formatNumber(populations.size)}, saved on \`${path.basename(lastPath)}\` for this session; pass one as \`population\` to memlab_retainer_summary, memlab_retainer_trace or memlab_trace_all, with \`snapshot\` set to that rung): ` +
+    listed
+      .map(n => (n.includes('`') ? `\`\` ${n} \`\`` : `\`${n}\``))
+      .join(', ') +
+    (more > 0
+      ? ` (+${formatNumber(more)} more in \`structuredContent.rows[].population\`)`
+      : '') +
+    '.'
   );
 }
 

@@ -370,28 +370,9 @@ export function censusCollections(
   const climbs = new Map<number, OwnerClimb>();
   const payloads = new Map<number, number>();
   snapshot.nodes.forEach((node: IHeapNode) => {
-    if (node.id <= 3) return;
-    if (!COLLECTION_CLASS_NAMES.has(node.name)) return;
-    const n = countEntries(node);
-    if (n == null || n === 0) return;
-    const named = collectionOwner(node, climbs);
-    if (named == null) return;
-    const sig = named.sig;
-    // A module-scope binding is keyed by its module too: `<context>.cache`
-    // in two modules is two collections, and merging them would credit one
-    // module with both modules' growth.
-    let moduleLabel: string | null = null;
-    // Only a module's TOP-LEVEL scope: a collection in a function or hook
-    // closure nested inside the module is one per call, and summing those
-    // instances under `<Module>.<var>` would flag owners accumulating as a
-    // module cache.
-    if (sig.startsWith('<context>.') && named.owner != null) {
-      const module =
-        cachedModuleScopes(snapshot).get(named.owner.id) ??
-        moduleOfScope(snapshot, named.owner, true);
-      if (module != null) moduleLabel = `${module}.${sig.slice(10)}`;
-    }
-    const key = moduleLabel ?? sig;
+    const row = collectionRowOf(snapshot, node, climbs);
+    if (row == null) return;
+    const {key, sig, moduleLabel, entries: n} = row;
     let s = out.get(key);
     if (!s) {
       s = {
@@ -416,6 +397,67 @@ export function censusCollections(
     s.bytes += estimateCollectionBytes(node, n, payloads);
     if (n > s.maxEntries) s.maxEntries = n;
     s.kinds.add(node.name);
+  });
+  return out;
+}
+
+/**
+ * The census row a non-empty collection belongs to: its key (`moduleLabel`
+ * else `sig`), or null for a node that is not one, is empty, or has no
+ * owner to name it by.
+ */
+function collectionRowOf(
+  snapshot: IHeapSnapshot,
+  node: IHeapNode,
+  climbs: Map<number, OwnerClimb>,
+): {
+  key: string;
+  sig: string;
+  moduleLabel: string | null;
+  entries: number;
+} | null {
+  if (node.id <= 3) return null;
+  if (!COLLECTION_CLASS_NAMES.has(node.name)) return null;
+  const n = countEntries(node);
+  if (n == null || n === 0) return null;
+  const named = collectionOwner(node, climbs);
+  if (named == null) return null;
+  const sig = named.sig;
+  // A module-scope binding is keyed by its module too: `<context>.cache`
+  // in two modules is two collections, and merging them would credit one
+  // module with both modules' growth.
+  let moduleLabel: string | null = null;
+  // Only a module's TOP-LEVEL scope: a collection in a function or hook
+  // closure nested inside the module is one per call, and summing those
+  // instances under `<Module>.<var>` would flag owners accumulating as a
+  // module cache.
+  if (sig.startsWith('<context>.') && named.owner != null) {
+    const module =
+      cachedModuleScopes(snapshot).get(named.owner.id) ??
+      moduleOfScope(snapshot, named.owner, true);
+    if (module != null) moduleLabel = `${module}.${sig.slice(10)}`;
+  }
+  return {key: moduleLabel ?? sig, sig, moduleLabel, entries: n};
+}
+
+/**
+ * The node ids of every instance of the collection rows `keys` names, in
+ * one pass over `snapshot`'s collections: the census keeps only the largest
+ * few of each row.
+ */
+export function collectionInstanceIds(
+  snapshot: IHeapSnapshot,
+  keys: ReadonlySet<string>,
+): Map<string, number[]> {
+  const out = new Map<string, number[]>();
+  if (keys.size === 0) return out;
+  const climbs = new Map<number, OwnerClimb>();
+  snapshot.nodes.forEach((node: IHeapNode) => {
+    const row = collectionRowOf(snapshot, node, climbs);
+    if (row == null || !keys.has(row.key)) return;
+    const ids = out.get(row.key) ?? [];
+    ids.push(node.id);
+    out.set(row.key, ids);
   });
   return out;
 }
