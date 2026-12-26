@@ -1160,19 +1160,25 @@ export function digestFor(
   const rowBudget =
     digestRows != null && ROW_TABLE_TOOLS.test(tool) ? digestRows : null;
   const out: string[] = [];
+  // Positions in `out` of table header rows: the source row before a
+  // separator.
+  const headers = new Set<number>();
   let dataRows = 0;
   let suppressed = 0;
-  for (const line of text.split('\n')) {
+  const source = text.split('\n');
+  for (const [i, line] of source.entries()) {
     if (!spec.re.test(line)) continue;
     const trimmed = line.trim();
+    if (TABLE_SEPARATOR.test((source[i + 1] ?? '').trim())) {
+      headers.add(out.length);
+    }
     // A markdown separator (`|---|---|`) is part of the table, not a row.
     // It must contain a RUN of dashes: a data row whose every cell is a
     // single `—`-less placeholder dash (`| - | - |`, which several of these
     // tools emit for "not measured") is made of the same characters and was
     // being classified as a separator — so it escaped the `digest_rows`
     // budget and was neither counted nor suppressed.
-    const isDataRow =
-      trimmed.startsWith('|') && !/^\|[\s:|-]*-{3,}[\s:|-]*\|$/.test(trimmed);
+    const isDataRow = trimmed.startsWith('|') && !TABLE_SEPARATOR.test(trimmed);
     if (rowBudget != null && isDataRow) {
       if (dataRows >= rowBudget) {
         suppressed++;
@@ -1207,12 +1213,54 @@ export function digestFor(
       suppressed++;
     }
   }
+  const kept = withoutEmptyHeadings(out, headers);
   if (suppressed > 0) {
-    out.push(
+    kept.push(
       `_… ${suppressed} more row(s) in \`${fileStem}.txt\` (\`digest_rows\`)._`,
     );
   }
-  return out;
+  return kept;
+}
+
+const TABLE_SEPARATOR = /^\|[\s:|-]*-{3,}[\s:|-]*\|$/;
+
+/**
+ * Lifted digest lines without what has nothing under it: a table whose
+ * header (`headers`, positions in `lines`) and separator were lifted with
+ * none of its rows, and a heading with no line under it before the next
+ * heading of its level or above. A section of only those printed as an empty
+ * heading in the battery digest.
+ */
+export function withoutEmptyHeadings(
+  lines: readonly string[],
+  headers: ReadonlySet<number>,
+): string[] {
+  const keep = lines.map(() => true);
+  for (let i = 0; i < lines.length;) {
+    if (!lines[i].startsWith('|')) {
+      i++;
+      continue;
+    }
+    let j = i;
+    let rows = false;
+    for (; j < lines.length && lines[j].startsWith('|'); j++) {
+      if (!headers.has(j) && !TABLE_SEPARATOR.test(lines[j])) rows = true;
+    }
+    if (!rows) keep.fill(false, i, j);
+    i = j;
+  }
+  const level = (l: string) => /^(#{1,6}) /.exec(l)?.[1].length ?? 0;
+  // Last line first, so a heading over only empty subheadings goes too.
+  const out: string[] = [];
+  for (const line of lines.filter((_, k) => keep[k]).reverse()) {
+    const h = level(line);
+    const next = out[out.length - 1];
+    if (h > 0 && (next == null || (level(next) > 0 && level(next) <= h))) {
+      continue;
+    }
+    out.push(line);
+  }
+  return out.reverse();
 }
 
 function textOf(result: unknown): string {
