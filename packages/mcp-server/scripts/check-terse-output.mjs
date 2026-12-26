@@ -158,6 +158,22 @@ test('a long verdict tail with no sentence end keeps its start', () => {
   assert.match(out, /\*\*Settle:\*\* held 1,234 of 5,678 objects .*…$/m);
 });
 
+test('a bold label keeps the start of a long first sentence, cut at a word', () => {
+  const sentence =
+    'TestbedLeakedPanelRecord +200/cycle, TestbedRegistryEntry +1/cycle, ' +
+    'TestbedPendingPayload +1/cycle and Detached HTMLDivElement +1/cycle.';
+  assert.ok(sentence.length > 120);
+  for (const label of ['**Held per cycle:**', '- **Suggested action:**']) {
+    const out = terseText(`## R\n\n${label} ${sentence} More after it.`);
+    const line = out.split('\n').pop();
+    assert.ok(
+      line.startsWith(`${label} TestbedLeakedPanelRecord +200/cycle,`),
+      line,
+    );
+    assert.match(line, /\S…$/);
+  }
+});
+
 test('a retainer chain survives whole, in its own block or after a bold label', () => {
   const hops = Array.from(
     {length: 8},

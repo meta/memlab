@@ -617,6 +617,7 @@ export function registerSettleCheck(server: McpServer): void {
             title,
             '',
             source,
+            '',
             settleHeapLine(busyTotal, settledTotal),
             '',
             !hasBaseline

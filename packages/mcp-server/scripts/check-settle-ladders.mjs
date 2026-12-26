@@ -42,6 +42,8 @@ const {settleVerdict, shapeWithSettle} = await load('ladder-shape.js');
 const {registerDetachedDom} = await load('tools/detached-dom.js');
 const {registerPendingPromises} = await load('tools/pending-promises.js');
 const {registerCensus} = await load('tools/census.js');
+const {registerSettleCheck} = await load('tools/settle-check.js');
+const {terseText} = await load('terse-output.js');
 const {settleDrainHeadlines} = await load('tools/analysis-battery.js');
 const {registerCollectionDiff, settleOfRun} = await load(
   'tools/collection-diff.js',
@@ -200,6 +202,26 @@ test('include_settle: false keeps the driven-only ladder', async () => {
   );
   assert.doesNotMatch(text, /settle/i);
   assert.match(text, /\| Detached HTMLDivElement[^\n]*\| STEP\s+\|$/m);
+});
+
+test('settle_check keeps its heap line in a terse session', async () => {
+  const handler = handlerOf(registerSettleCheck);
+  const text = textOf(
+    await handler({
+      run_dir: dir,
+      limit: 25,
+      min_growth: 100,
+      trace_held: false,
+      trace_sample: 40,
+    }),
+  );
+  const heap = text
+    .split('\n')
+    .find(l =>
+      /^Heap self size .*(reclaimed by settling|nothing reclaimed)/.test(l),
+    );
+  assert.ok(heap != null, text);
+  assert.ok(terseText(text).split('\n').includes(heap), terseText(text));
 });
 
 test('pending promises ladder reads the settle rung', async () => {

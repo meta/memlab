@@ -132,7 +132,9 @@ function cutVerdictTail(line: string): string {
   if (first != null && first.length <= VERDICT_TAIL_MAX) {
     return `${m[1]} ${first}`;
   }
-  if (first == null) {
+  // A label (`**Held per cycle:**`) introduces its content, so its tail is the
+  // answer, not an explanation: keep its start, as when there is no sentence.
+  if (first == null || /:\*\*$/.test(m[1])) {
     // No sentence to keep: keep the start of the tail, cut at a word, rather
     // than dropping numbers the verdict may carry there.
     const tail = rest.trim();
