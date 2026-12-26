@@ -811,29 +811,18 @@ export function nestedRowContainment(
   });
 }
 
-/**
- * `inside #k (NN%) · ` for a nested row, '' otherwise. A list that shows no
- * row numbers passes `by: 'id'` for `inside @id (NN%) · `, the containing
- * row's node id.
- */
+/** `inside #k (NN%) · ` for a nested row, '' otherwise. */
 export function insideMark(
   inside: {nearest: RowContainment} | null | undefined,
-  by: 'rank' | 'id' = 'rank',
 ): string {
   if (inside == null) return '';
-  const ref = by === 'id' ? `@${inside.nearest.id}` : `#${inside.nearest.rank}`;
-  return `inside ${ref} (${inside.nearest.pct}%) · `;
+  return `inside #${inside.nearest.rank} (${inside.nearest.pct}%) · `;
 }
 
 /** The note under a list with `n` rows marked `inside #k (NN%)`, or null. */
-export function nestedRowsNote(
-  n: number,
-  by: 'rank' | 'id' = 'rank',
-): string | null {
+export function nestedRowsNote(n: number): string | null {
   if (n <= 0) return null;
-  return by === 'id'
-    ? `_${n} row(s) marked \`inside @id (NN%)\` sit in the dominator subtree of the row with that ID and are NN% of its retained size: count them once, as part of that row._`
-    : `_${n} row(s) marked \`inside #k (NN%)\` sit in row k's dominator subtree and are NN% of its retained size: count them once, as part of row k._`;
+  return `_${n} row(s) marked \`inside #k (NN%)\` sit in row k's dominator subtree and are NN% of its retained size: count them once, as part of row k._`;
 }
 
 export type OutputMode = 'full' | 'count' | 'ids';

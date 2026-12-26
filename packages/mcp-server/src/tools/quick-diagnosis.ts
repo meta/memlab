@@ -148,6 +148,7 @@ export function registerQuickDiagnosis(server: McpServer): void {
         );
 
         const objHeaders = [
+          '#',
           'ID',
           'Name',
           'Type',
@@ -155,20 +156,18 @@ export function registerQuickDiagnosis(server: McpServer): void {
           'Held by',
           'Preview',
         ];
-        const objRightCols = new Set([3]);
+        const objRightCols = new Set([4]);
         const inside = nestedRowContainment(largest);
         const objRows = largest.map((n, i) => [
+          String(i + 1),
           `@${n.id}`,
           truncateNodeName(n.name, n.type, n.self_size, 50),
           n.type,
           formatBytes(n.retainedSize),
           heldByLabel(n, 40),
-          insideMark(inside[i], 'id') + getContentPreview(n, 40, 3),
+          insideMark(inside[i]) + getContentPreview(n, 40, 3),
         ]);
-        const nested = nestedRowsNote(
-          inside.filter(c => c != null).length,
-          'id',
-        );
+        const nested = nestedRowsNote(inside.filter(c => c != null).length);
         lines.push(
           `## Top ${objRows.length} Objects by Retained Size`,
           '',
@@ -384,9 +383,9 @@ export function registerQuickDiagnosis(server: McpServer): void {
           const compact: CompactRow[] = [
             ...largest.map((n, i) => ({
               kind: 'object',
-              key: `@${n.id} ${truncateNodeName(n.name, n.type, n.self_size, 50)}`,
+              key: `#${i + 1} @${n.id} ${truncateNodeName(n.name, n.type, n.self_size, 50)}`,
               bytes: formatBytes(n.retainedSize),
-              owner: insideMark(inside[i], 'id') + heldByLabel(n, 60),
+              owner: insideMark(inside[i]) + heldByLabel(n, 60),
               family: annotator?.note(n.name) ?? null,
             })),
             ...classSorted.map(v => ({

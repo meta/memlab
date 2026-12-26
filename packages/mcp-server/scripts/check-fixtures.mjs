@@ -1656,7 +1656,7 @@ await shapeCheck(
     });
     assert(/leak candidates/.test(coll), coll.slice(0, 600));
     const quick = await both('memlab_quick_diagnosis', {});
-    assert(/^\|object\|@\d+ /m.test(quick), quick.slice(0, 600));
+    assert(/^\|object\|#\d+ @\d+ /m.test(quick), quick.slice(0, 600));
     const sweep = await both('memlab_sweep', {});
     assert(/^\|§1 top retained\|@\d+ /m.test(sweep), sweep.slice(0, 800));
     // The added drill values still work.
