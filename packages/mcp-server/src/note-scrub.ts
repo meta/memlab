@@ -19,7 +19,8 @@ import {createHash} from 'crypto';
  * digit run. A hash is the same in every session, so two notes that quote the
  * same value still match. A long digit run or a phone number is replaced by
  * its digit count instead. Class names, edge names, code identifiers, counts
- * and diff numbers stay readable.
+ * and diff numbers stay readable, and so does a quoted code name inside
+ * backticks (`keptInCode`).
  *
  * The plugin's `run_record.py` applies the same rules to round write-ups;
  * `note-scrub-vectors.json` holds the cases both must agree on.
@@ -96,6 +97,30 @@ const RULES: ReadonlyArray<{kind: string; pattern: RegExp}> = [
 ];
 
 /**
+ * A quoted code name inside an inline code span (`class_name: "Foo"`), which
+ * the quote rules leave alone: one token of word characters, `$`, `.`, `:` or
+ * `-`, starting with a letter, `_` or `$`, at most 80 characters and with no
+ * run of 4 digits. It carries no more than the same name written bare, which
+ * already stays; the rules after the quote rules still see it, so an id or a
+ * token in it is still hashed. A phrase (anything with a space) or a quote
+ * outside a code span is hashed as before.
+ */
+const CODE_TOKEN = /^[A-Za-z_$][\w$.:-]{0,79}$/;
+
+function keptInCode(match: string, offset: number, whole: string): boolean {
+  const inner = match.slice(1, -1);
+  if (!CODE_TOKEN.test(inner) || /\d{4}/.test(inner)) return false;
+  const lineStart = whole.lastIndexOf('\n', offset - 1) + 1;
+  const ticks = whole.slice(lineStart, offset).split('`').length - 1;
+  if (ticks % 2 === 0) return false;
+  const end = offset + match.length;
+  const lineEnd = whole.indexOf('\n', end);
+  return whole
+    .slice(end, lineEnd === -1 ? whole.length : lineEnd)
+    .includes('`');
+}
+
+/**
  * Kinds replaced by their digit count, not a hash: a 9 to 12 digit value is
  * recovered from its hash by trying every one. So is an identifier carrying
  * such a run (`uid_100012345678`, or `ownerUserId_100012345678`, which reads
@@ -135,10 +160,14 @@ export function scrubNote(
   const replacements: string[] = [];
   let out = text.replace(CONTROL, '').replace(/\r\n?/g, '\n');
   for (const {kind, pattern} of RULES) {
-    out = out.replace(pattern, (match: string) => {
-      replacements.push(placeholder(kind, match));
-      return `\u0000${replacements.length - 1}\u0000`;
-    });
+    out = out.replace(
+      pattern,
+      (match: string, offset: number, whole: string) => {
+        if (kind === 'string' && keptInCode(match, offset, whole)) return match;
+        replacements.push(placeholder(kind, match));
+        return `\u0000${replacements.length - 1}\u0000`;
+      },
+    );
   }
   // eslint-disable-next-line no-control-regex -- the placeholder's delimiters
   out = out.replace(/\u0000(\d+)\u0000/g, (_, i: string) => replacements[+i]);

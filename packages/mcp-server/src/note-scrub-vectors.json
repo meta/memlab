@@ -160,6 +160,31 @@
       "name": "a phone number in parentheses is counted",
       "in": "call (650-555-0134) or (650.555.0134) today",
       "out": "call ((phone 10 digits)) or ((phone 10 digits)) today"
+    },
+    {
+      "name": "a quoted code name inside backticks stays",
+      "in": "`memlab_query_objects {class_name: \"ChatListItem\"}` and `gate: 'web_memlab_fixes_5'` returned it.",
+      "out": "`memlab_query_objects {class_name: \"ChatListItem\"}` and `gate: 'web_memlab_fixes_5'` returned it."
+    },
+    {
+      "name": "a quoted phrase inside backticks is still hashed",
+      "in": "`snapshot: \"my chat text\"` failed",
+      "out": "`snapshot: (string 5f4c7cfc58d1)` failed"
+    },
+    {
+      "name": "a quoted name outside backticks, or between two code spans, is still hashed",
+      "in": "the digest says \"UNTRUSTWORTHY\" while `a` \"Between\" `b` and a `\"Open\" with no closing backtick",
+      "out": "the digest says (string 141631231fd5) while `a` (string 03de775cb152) `b` and a `(string 3e52f04f92e0) with no closing backtick"
+    },
+    {
+      "name": "a quoted name with a run of 4 digits inside backticks is still hashed",
+      "in": "`user: \"user_88123\"` and `key: \"abc12345\"`",
+      "out": "`user: (string 451c31fd4823)` and `key: (string 168fa3b8be2d)`"
+    },
+    {
+      "name": "a token or URL quoted inside backticks is still hashed by its own rule",
+      "in": "`key: \"EAAGm0PX4ZCpsBAKZB2xQ\"` and `url: \"javascript:alert\"`",
+      "out": "`key: \"(token 343204a5f733)\"` and `url: \"(url 08288fa2bb52)\"`"
     }
   ]
 }
