@@ -335,20 +335,39 @@ export function readAbArmSpans(dir: string): AbArmSpan[] | null {
   return spans.length >= 2 ? spans : null;
 }
 
+/** run.json `ab.aborted.arm` when that arm has no record, so never drove. */
+export function readAbArmNotDriven(dir: string): string | null {
+  try {
+    const ab = (
+      JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8')) as {
+        ab?: {aborted?: {arm?: unknown}} & Record<string, unknown>;
+      }
+    ).ab;
+    const arm = ab?.aborted?.arm;
+    return typeof arm === 'string' && ab?.[arm] == null ? arm : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The samples of each arm, or null when a sample has no `cycles`. The runner
  * counts cycles across arms, so an arm owns the samples up to its end count;
  * at exactly that count a reload (a new document) is the next arm starting,
- * and anything before it (the arm's own settle) is still this arm's.
+ * and anything before it (the arm's own settle) is still this arm's. After
+ * the last recorded arm there is no next arm to start, so the samples from
+ * such a reload on (an arm aborted before it drove, reloading while it was
+ * armed) are `after`, which belong to no arm.
  */
 export function samplesByArm(
   samples: readonly Sample[],
   arms: readonly AbArmSpan[],
-): Sample[][] | null {
+): {byArm: Sample[][]; after: Sample[]} | null {
   if (samples.length === 0 || samples.some(s => s.cycles == null)) {
     return null;
   }
-  const out: Sample[][] = arms.map(() => []);
+  const byArm: Sample[][] = arms.map(() => []);
+  const after: Sample[] = [];
   const last = arms.length - 1;
   let k = 0;
   let prev: Sample | null = null;
@@ -356,17 +375,17 @@ export function samplesByArm(
     const c = s.cycles as number;
     while (k < last && c > arms[k].endCycles) k++;
     if (
-      k < last &&
+      k <= last &&
       prev != null &&
-      c === arms[k].endCycles &&
+      c === arms[Math.min(k, last)].endCycles &&
       s.doc !== prev.doc
     ) {
       k++;
     }
-    out[k].push(s);
+    (k > last ? after : byArm[k]).push(s);
     prev = s;
   }
-  return out;
+  return {byArm, after};
 }
 
 const RATIO_FLOOR = 0.5;
@@ -531,11 +550,16 @@ function armSection(
           'Long tasks ms/min',
           'Error screen',
         ],
-        arms.map((arm, i) => {
-          const a = overall(activityByLabel(split[i]));
+        [
+          ...arms.map((arm, i) => ({...arm, own: split.byArm[i]})),
+          ...(split.after.length > 0
+            ? [{label: '(no arm)', cycles: 0, own: split.after}]
+            : []),
+        ].map(({label, cycles, own}) => {
+          const a = overall(activityByLabel(own));
           return [
-            arm.label,
-            String(arm.cycles),
+            label,
+            String(cycles),
             `${fmt(a.seconds)}s`,
             fmt(perMin(a, 'requests')),
             fmt(perMin(a, 'resources')),
@@ -550,6 +574,14 @@ function armSection(
       ),
       '',
     );
+    if (split.after.length > 0) {
+      const lastArm = arms[arms.length - 1].name;
+      const notDriven = readAbArmNotDriven(dir);
+      lines.push(
+        `_(no arm): the samples from the first reload after arm ${lastArm}'s last cycle on, ${notDriven != null ? `while arm ${notDriven} was being armed; it was aborted before it drove (run.json \`ab.aborted\`)` : 'which no recorded arm drove'}. They are not arm ${lastArm}'s._`,
+        '',
+      );
+    }
   }
   const rungs = readRungs(dir);
   const perArm = arms.map(arm => {
@@ -589,7 +621,7 @@ function armSection(
 export function registerActivityReport(server: McpServer): void {
   server.tool(
     'memlab_activity_report',
-    'Work without retention: per combo (or per sample tag), the request rate, resource errors, unhandled rejections, long-task time and time spent on an error screen, from the samples a round took between rungs (`samples.jsonl`). Rows are ranked by how far their rates sit above the idle control round (`baseline_run_dir`, or a sibling directory named `*idle*`), or above the round as a whole when there is none. An idle control that took no samples is read from its run.json per-rung request windows, for resources per minute only. A request loop or a stuck error fallback leaves the heap flat, so `memlab_leak_report` never shows it; this does. When the samples carry a `work` dict (cumulative call counts by name, e.g. storage reads per store or listeners added per event type) and a `cycles` count, a "Work counters" table ranks each label\'s counters per cycle and per minute against the idle control, and flags paired counters left apart every cycle (`x.add…` over `x.remove…`, `.set` over `.clear`, `.observe` over `.disconnect`). Also lists the most-requested paths with their HTTP statuses from the per-rung request windows in run.json. On an A/B round (run.json `ab`), a "By A/B arm" section gives each arm\'s rates (its samples up to its last cycle, and its settle) and its most-requested paths from its own rungs, so a request storm in one arm is not averaged into the other.',
+    'Work without retention: per combo (or per sample tag), the request rate, resource errors, unhandled rejections, long-task time and time spent on an error screen, from the samples a round took between rungs (`samples.jsonl`). Rows are ranked by how far their rates sit above the idle control round (`baseline_run_dir`, or a sibling directory named `*idle*`), or above the round as a whole when there is none. An idle control that took no samples is read from its run.json per-rung request windows, for resources per minute only. A request loop or a stuck error fallback leaves the heap flat, so `memlab_leak_report` never shows it; this does. When the samples carry a `work` dict (cumulative call counts by name, e.g. storage reads per store or listeners added per event type) and a `cycles` count, a "Work counters" table ranks each label\'s counters per cycle and per minute against the idle control, and flags paired counters left apart every cycle (`x.add…` over `x.remove…`, `.set` over `.clear`, `.observe` over `.disconnect`). Also lists the most-requested paths with their HTTP statuses from the per-rung request windows in run.json. On an A/B round (run.json `ab`), a "By A/B arm" section gives each arm\'s rates (its samples up to its last cycle, and its settle) and its most-requested paths from its own rungs, so a request storm in one arm is not averaged into the other. Samples from a reload after the last recorded arm (an arm aborted before it drove) are a "(no arm)" row.',
     {
       run_dir: z
         .string()

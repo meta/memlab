@@ -505,13 +505,14 @@ test('samples split by arm: settle stays with its arm, the reload starts the nex
     readAbArmSpans(round),
   );
   assert.deepEqual(
-    split.map(arm => arm.map(s => s.t)),
+    split.byArm.map(arm => arm.map(s => s.t)),
     [
       [0, 60, 120],
       [130, 190],
       [200, 260],
     ],
   );
+  assert.deepEqual(split.after, []);
   assert.equal(
     samplesByArm(parseSamples(jsonl([{t: 0, xhr: 1}])), readAbArmSpans(round)),
     null,
@@ -535,6 +536,65 @@ test('the report splits rates and request paths by arm on an A/B round', async (
   const poll = section.split('\n').find(l => l.startsWith('| /api/poll')) ?? '';
   assert.match(poll, /8290\s+\|\s+12\s+\|\s+3900/);
   fs.rmSync(root, {recursive: true, force: true});
+});
+
+// The third arm is aborted while it is armed: ON's settle (same document)
+// stays ON, and the reloads that follow are no arm's.
+const abortedSamples = [
+  ...abSamples.slice(0, 5),
+  {t: 250, tag: 'settle', cycles: 20, xhr: 6, time_origin: 2},
+  {t: 260, tag: 'settle', cycles: 20, xhr: 0, time_origin: 3},
+  {t: 270, tag: 'settle', cycles: 20, xhr: 0, time_origin: 4},
+  {t: 790, tag: 'settle', cycles: 20, xhr: 900, time_origin: 4},
+];
+
+function abortedRound(aborted) {
+  const {root, round} = abRound(abortedSamples);
+  const file = path.join(round, 'run.json');
+  const run = JSON.parse(fs.readFileSync(file, 'utf8'));
+  delete run.ab.off2;
+  if (aborted) {
+    run.ab.aborted = {arm: 'off2', reason: 'could not set it'};
+  }
+  fs.writeFileSync(file, JSON.stringify(run));
+  return {root, round};
+}
+
+test('samples after the last arm on a new document belong to no arm', async () => {
+  let handler;
+  registerActivityReport({tool: (...args) => (handler = args.at(-1))});
+  for (const aborted of [true, false]) {
+    const {root, round} = abortedRound(aborted);
+    const split = samplesByArm(
+      parseSamples(jsonl(abortedSamples)),
+      readAbArmSpans(round),
+    );
+    assert.deepEqual(
+      split.byArm.map(arm => arm.map(s => s.t)),
+      [
+        [0, 60, 120],
+        [130, 190, 250],
+      ],
+    );
+    assert.deepEqual(
+      split.after.map(s => s.t),
+      [260, 270, 790],
+    );
+    const text = (await handler({run_dir: round, limit: 10})).content[0].text;
+    const section = text.slice(text.indexOf('### By A/B arm'));
+    const row = name =>
+      section.split('\n').find(l => l.startsWith(`| ${name}`)) ?? '';
+    // ON is its own 120 s, not the 640 s up to the end of the round.
+    assert.match(row('on (fix_gate'), /\|\s+120s\s+\|/);
+    assert.match(row('(no arm)'), /^\| \(no arm\)\s+\|\s+0\s+\|\s+520s\s+\|/);
+    assert.match(
+      section,
+      aborted
+        ? /_\(no arm\): the samples from the first reload after arm on's last cycle on, while arm off2 was being armed; it was aborted before it drove/
+        : /_\(no arm\): .* which no recorded arm drove\. They are not arm on's\._/,
+    );
+    fs.rmSync(root, {recursive: true, force: true});
+  }
 });
 
 test('a single-arm round has no arm section', async () => {
