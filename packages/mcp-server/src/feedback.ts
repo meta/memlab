@@ -17,6 +17,11 @@
  * it calls ends with a one-line pointer to it.
  */
 
+import {createHash} from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+
 /** Characters of feedback text kept, after scrubbing. */
 export const MAX_FEEDBACK_CHARS = 32000;
 
@@ -153,4 +158,70 @@ export function withFeedbackPointer(
     ...r,
     content: [...r.content, {type: 'text', text: `_${FEEDBACK_POINTER}_`}],
   };
+}
+
+/** Names the directory of host-local feedback copies (tests, other homes). */
+export const FEEDBACK_LOCAL_DIR_ENV = 'MEMLAB_FEEDBACK_LOCAL_DIR';
+
+/**
+ * Where the unhashed copy of each submission stays on this host:
+ * `MEMLAB_FEEDBACK_LOCAL_DIR`, else `~/.memlab-mcp/feedback-local`. Nothing
+ * uploads it, and no record names it.
+ */
+export function feedbackLocalDir(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const named = env[FEEDBACK_LOCAL_DIR_ENV];
+  return named != null && named !== ''
+    ? named
+    : path.join(os.homedir(), '.memlab-mcp', 'feedback-local');
+}
+
+/**
+ * A local copy's file name: the UTC time, then the first 16 hex of the
+ * sha256 of the record's scrubbed text, so a triager on this host finds the
+ * copy of a record by hashing its `text`. `run_record.py` names its copies
+ * the same way.
+ */
+export function feedbackLocalName(
+  recordText: string,
+  now: Date = new Date(),
+): string {
+  const stamp = now.toISOString().replace(/[-:]/g, '').slice(0, 15);
+  const hash = createHash('sha256')
+    .update(recordText)
+    .digest('hex')
+    .slice(0, 16);
+  return `${stamp}Z-${hash}.md`;
+}
+
+/**
+ * Write `text`, unscrubbed, as an owner-only file (0600, in a 0700
+ * directory) named for its record; returns its path. Throws when it cannot.
+ */
+export function writeFeedbackLocalCopy(
+  text: string,
+  recordText: string,
+  dir: string = feedbackLocalDir(),
+): string {
+  fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+  fs.chmodSync(dir, 0o700);
+  const name = feedbackLocalName(recordText);
+  const body =
+    '<!-- memlab feedback: the host-local, unhashed copy. Never uploaded. Its record holds the scrubbed text; this file name ends in the first 16 hex of sha256(that text). -->\n\n' +
+    text;
+  for (let n = 1; ; n++) {
+    const file = path.join(
+      dir,
+      n === 1 ? name : name.replace(/\.md$/, `-${n}.md`),
+    );
+    try {
+      fs.writeFileSync(file, body, {flag: 'wx', mode: 0o600});
+      return file;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST' || n >= 100) {
+        throw err;
+      }
+    }
+  }
 }

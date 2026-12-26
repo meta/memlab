@@ -20,6 +20,7 @@ import {
   MAX_FEEDBACK_CHARS,
   noteFeedbackSubmitted,
   unknownAreas,
+  writeFeedbackLocalCopy,
 } from '../feedback.js';
 import {
   feedbackStatusCommand,
@@ -61,7 +62,7 @@ function roundDirOf(dir: string): string {
 export function registerMemlabFeedback(server: McpServer): void {
   server.tool(
     'memlab_feedback',
-    `Before you finish a session that used memlab: send your suggestions for improving memlab (the MCP server, its skills/plugin, the leak-hunt harness). They are recorded with the session's records and reach the leak-hunt runs app; each call is one more submission, never a replacement. \`memlab_feedback({prompt: true})\` returns what to cover and records nothing. The text is scrubbed before it leaves the host: URLs, email addresses, quoted strings and long ids become short hashes, so name tools, classes and counts, never page content. What to cover: "${FEEDBACK_PROMPT}"`,
+    `Before you finish a session that used memlab: send your suggestions for improving memlab (the MCP server, its skills/plugin, the leak-hunt harness). They are recorded with the session's records and reach the leak-hunt runs app; each call is one more submission, never a replacement. \`memlab_feedback({prompt: true})\` returns what to cover and records nothing. The text is scrubbed before it leaves the host: URLs, email addresses, quoted strings and long ids become short hashes, so name tools, classes and counts, never page content. The unhashed text is kept only on this host, owner-only, at the path the answer names (\`~/.memlab-mcp/feedback-local/\`), for triage there. What to cover: "${FEEDBACK_PROMPT}"`,
     {
       prompt: z
         .boolean()
@@ -187,6 +188,16 @@ export function registerMemlabFeedback(server: McpServer): void {
         if (note.truncated) {
           lines.push(
             `Cut to ${MAX_FEEDBACK_CHARS.toLocaleString('en-US')} characters.`,
+          );
+        }
+        try {
+          const local = writeFeedbackLocalCopy(text, note.text);
+          lines.push(
+            `The unhashed text stays on this host only (owner-only, never uploaded, not named in any record): ${local}`,
+          );
+        } catch (err) {
+          lines.push(
+            `The host-local unhashed copy was not written: ${err instanceof Error ? err.message : String(err)}.`,
           );
         }
         return toolResult(lines.join('\n'), null);

@@ -20,6 +20,7 @@
  */
 import './test-isolation.mjs';
 import assert from 'assert/strict';
+import {createHash} from 'crypto';
 import fs from 'fs';
 import {beforeEach, test} from 'node:test';
 import os from 'os';
@@ -248,6 +249,62 @@ test('with recording off nothing is written and the reply says so', async () => 
   const r = await call('memlab_feedback', {text: '- x'});
   assert.equal(r.isError, false);
   assert.match(r.text, /Recording is off/);
+  assert.doesNotMatch(r.text, /unhashed/);
+});
+
+test('the unhashed text stays on this host, owner-only, and no record names it', async () => {
+  const text =
+    '- `memlab_round_digest` says "no gate state" although gate_state.json is there.';
+  const r = await call('memlab_feedback', {text});
+  assert.equal(r.isError, false, r.text);
+  const local = /never uploaded, not named in any record\): (\S+)$/m.exec(
+    r.text,
+  )?.[1];
+  assert.ok(local != null, r.text);
+  const dir = path.join(os.homedir(), '.memlab-mcp', 'feedback-local');
+  assert.equal(path.dirname(local), dir);
+  assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(local).mode & 0o777, 0o600);
+  const body = fs.readFileSync(local, 'utf8');
+  assert.ok(body.endsWith(text), body);
+  assert.match(body, /Never uploaded/);
+  const [rec] = records();
+  assert.doesNotMatch(rec.data.text, /no gate state/);
+  const hash = createHash('sha256')
+    .update(rec.data.text)
+    .digest('hex')
+    .slice(0, 16);
+  assert.ok(path.basename(local).endsWith(`-${hash}.md`), local);
+  // Neither the path nor the directory is in any record of the file.
+  const all = fs.readFileSync(file, 'utf8');
+  assert.doesNotMatch(all, /feedback-local/);
+  assert.ok(!all.includes(path.basename(local)));
+  // The same text again gets a file of its own.
+  const again = await call('memlab_feedback', {text});
+  const second = /never uploaded, not named in any record\): (\S+)$/m.exec(
+    again.text,
+  )?.[1];
+  assert.ok(second != null && second !== local, again.text);
+});
+
+test('MEMLAB_FEEDBACK_LOCAL_DIR names the directory; a failed copy still records', async () => {
+  const dir = path.join(tmp(), 'local');
+  process.env[feedback.FEEDBACK_LOCAL_DIR_ENV] = dir;
+  try {
+    const r = await call('memlab_feedback', {text: '- one'});
+    assert.ok(r.text.includes(`: ${dir}${path.sep}`), r.text);
+    fs.rmSync(dir, {recursive: true, force: true});
+    fs.writeFileSync(dir, 'not a directory');
+    const failed = await call('memlab_feedback', {text: '- two'});
+    assert.equal(failed.isError, false, failed.text);
+    assert.match(failed.text, /host-local unhashed copy was not written/);
+    assert.deepEqual(
+      records().map(x => x.data.text),
+      ['- one', '- two'],
+    );
+  } finally {
+    delete process.env[feedback.FEEDBACK_LOCAL_DIR_ENV];
+  }
 });
 
 test('the pointer ends the first final-step answer once, until feedback is submitted', async () => {
