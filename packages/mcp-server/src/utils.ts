@@ -184,12 +184,7 @@ export function truncateNodeName(
     return `${head.slice(0, maxLen)}… (+${formatNumber(Math.max(0, name.length - maxLen))} chars)`;
   }
 
-  const isDomLike =
-    name.includes('class="') ||
-    name.includes('aria-') ||
-    name.startsWith('<') ||
-    name.startsWith('Detached <');
-  if (isDomLike) {
+  if (isDomLikeName(name)) {
     if (aggressiveDom) return truncateDomToTag(name);
     if (name.length > maxLen) {
       let processed = preferUsefulAttributes(name, maxLen);
@@ -203,6 +198,41 @@ export function truncateNodeName(
   const abbreviated = abbreviateBlinkTypeName(name);
   if (abbreviated.length <= maxLen) return abbreviated;
   return `${abbreviated.slice(0, maxLen)}…`;
+}
+
+function isDomLikeName(name: string): boolean {
+  return (
+    name.includes('class="') ||
+    name.includes('aria-') ||
+    name.startsWith('<') ||
+    name.startsWith('Detached <')
+  );
+}
+
+/**
+ * A node name on a retainer path line. A long class, closure or Blink name
+ * loses its middle, as an edge name does (`capEdgeName`): two long names on
+ * one path share their start and differ at their end. A string keeps its head
+ * (its content) and a DOM name its useful attributes, as `truncateNodeName`
+ * gives them.
+ */
+export function pathNodeName(
+  name: string,
+  type: string,
+  selfSize: number,
+  defaultLen = 80,
+): string {
+  const maxLen = getSessionConfig().maxNameLength ?? defaultLen;
+  if (
+    maxLen < 5 ||
+    type === 'string' ||
+    type === 'concatenated string' ||
+    type === 'sliced string' ||
+    isDomLikeName(name)
+  ) {
+    return truncateNodeName(name, type, selfSize, defaultLen);
+  }
+  return capEdgeName(abbreviateBlinkTypeName(name), maxLen);
 }
 
 export function serializeNodeSummary(node: IHeapNode): NodeSummary {
@@ -2170,6 +2200,12 @@ function formatEdgeLabel(name: string, tag?: string): string {
   return trimmed + suffix; // synthetic edge (e.g. "[entry]", "<symbol>")
 }
 
+function pathNodeInline(s: RetainerTreeStep): string {
+  const name =
+    s.selfSize != null ? pathNodeName(s.name, s.type, s.selfSize) : s.name;
+  return `@${s.id} ${name} (${s.type})`;
+}
+
 function retainerMarker(
   i: number,
   len: number,
@@ -2212,7 +2248,7 @@ function formatRetainerLadder(
       showSizes && s.retainedSize != null
         ? `  — ${formatBytes(s.retainedSize)}`
         : '';
-    const nodeStr = formatNodeInline(s.id, s.name, s.type, s.selfSize);
+    const nodeStr = pathNodeInline(s);
     const repeat =
       s.repeatCount && s.repeatCount > 1
         ? `  ×${s.repeatCount} (chain of identical hops)`
@@ -2273,7 +2309,7 @@ export function formatRetainerTree(
       showSizes && s.retainedSize != null
         ? `  — ${formatBytes(s.retainedSize)}`
         : '';
-    const nodeStr = formatNodeInline(s.id, s.name, s.type, s.selfSize);
+    const nodeStr = pathNodeInline(s);
     const repeat =
       s.repeatCount && s.repeatCount > 1
         ? `  ×${s.repeatCount} (chain of identical hops)`

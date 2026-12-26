@@ -33,6 +33,7 @@ import {
   formatBytes,
   formatNumber,
   formatNodeInline,
+  pathNodeName,
   truncateNodeName,
   capPathMiddle,
   collapsePeriodicRuns,
@@ -275,7 +276,7 @@ function compactNodeName(n: IHeapNode): string {
   const name =
     n.name === ''
       ? `(anonymous ${n.type})`
-      : truncateNodeName(n.name, n.type, n.self_size, 40);
+      : pathNodeName(n.name, n.type, n.self_size, 40);
   const original = originalClosureName(n);
   return original != null ? `${name} (${original})` : name;
 }
@@ -535,7 +536,7 @@ function branchData(b: RetainerBranch): Record<string, unknown> {
 }
 
 function nodeLabel(n: IHeapNode): string {
-  return `@${n.id} ${truncateNodeName(n.name, n.type, n.self_size, 60)} (${n.type})`;
+  return `@${n.id} ${pathNodeName(n.name, n.type, n.self_size, 60)} (${n.type})`;
 }
 
 /** Branches a limit stopped before they reached a root. */

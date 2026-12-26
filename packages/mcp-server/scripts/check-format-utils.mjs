@@ -39,6 +39,8 @@ const {
   markdownTable,
   queryNodes,
   formatQueryNodesResult,
+  formatRetainerTree,
+  pathNodeName,
 } = await import(pathToFileURL(built).href);
 
 test('formatBytes: binary steps with one decimal, and N/A for non-sizes', () => {
@@ -123,6 +125,39 @@ test('collapseRepeatedRuns: a different type breaks the run', () => {
     step('X'),
   ];
   assert.deepEqual(collapseRepeatedRuns(steps), steps);
+});
+
+test('pathNodeName: a long class name loses its middle; a string keeps its head', () => {
+  const long = `ModuleRegistry_${'x'.repeat(100)}_TailThatDiffers`;
+  const clipped = pathNodeName(long, 'object', 0, 40);
+  assert.equal(clipped.length, 40);
+  assert.ok(clipped.startsWith('ModuleRegistry_'), clipped);
+  assert.ok(clipped.endsWith('_TailThatDiffers'), clipped);
+  assert.ok(clipped.includes('…'), clipped);
+  assert.equal(pathNodeName('Short', 'object', 0, 40), 'Short');
+  const text = `head ${'y'.repeat(200)} tail`;
+  const str = pathNodeName(text, 'string', 0, 40);
+  assert.ok(str.startsWith('head y'), str);
+  assert.match(str, /… \(\+\d+ chars\)$/);
+});
+
+test('formatRetainerTree: a long node name on a path keeps its end', () => {
+  const tail = 'Handler_EndsHere';
+  const steps = [
+    {id: 1, name: 'Window', type: 'object', selfSize: 10},
+    {
+      id: 2,
+      name: `Registry${'Z'.repeat(150)}${tail}`,
+      type: 'closure',
+      selfSize: 10,
+      edgeName: 'registry',
+    },
+  ];
+  const out = formatRetainerTree(steps);
+  const line = out.split('\n')[1];
+  assert.ok(line.includes(`${tail} (closure)`), line);
+  assert.ok(line.includes('Registry'), line);
+  assert.ok(line.includes('…'), line);
 });
 
 test('markdownTable: pads every column and right-aligns the ones asked for', () => {
