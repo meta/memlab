@@ -182,9 +182,24 @@
       "out": "`user: (string 451c31fd4823)` and `key: (string 168fa3b8be2d)`"
     },
     {
-      "name": "a token or URL quoted inside backticks is still hashed by its own rule",
+      "name": "a token quoted inside backticks is still hashed by its own rule, and a quoted URL as a string",
       "in": "`key: \"EAAGm0PX4ZCpsBAKZB2xQ\"` and `url: \"javascript:alert\"`",
-      "out": "`key: \"(token 343204a5f733)\"` and `url: \"(url 08288fa2bb52)\"`"
+      "out": "`key: \"(token 343204a5f733)\"` and `url: (string 74d8651f37d0)`"
+    },
+    {
+      "name": "a quoted name or password inside backticks is hashed",
+      "in": "`user: \"Alice\"`, `login: \"john.smith\"` and `password: 'hunter2'` were in the heap.",
+      "out": "`user: (string 1ea1f9a444bb)`, `login: (string 108454812d00)` and `password: (string 710d7bffec6b)` were in the heap."
+    },
+    {
+      "name": "a plain word, a kebab-case name, a port or a flag with a plain value inside backticks is hashed",
+      "in": "`verdict: \"UNTRUSTWORTHY\"`, `combo: \"wa-info-drawer\"`, `arg: \"--port=9222\"` and `arg: \"--password=hunter2\"` were seen.",
+      "out": "`verdict: (string 141631231fd5)`, `combo: (string cfb44fdb3446)`, `arg: (string 4691d5a5c79c)` and `arg: (string 9ff2a305e3d6)` were seen."
+    },
+    {
+      "name": "snake_case, camelCase, dotted, file and flag names inside backticks stay",
+      "in": "`tool: \"memlab_round_digest\"`, `key: \"run_dir\"`, `edge: \"retainerTrace\"`, `class: \"FiberNode\"`, `path: \"runState.retainerTrace\"`, `file: \"run_record.py\"`, `src: \"lib/feedbackItems.ts\"`, `arg: \"--skip-smoke\"` and `arg: \"--round=run_dir\"` stay.",
+      "out": "`tool: \"memlab_round_digest\"`, `key: \"run_dir\"`, `edge: \"retainerTrace\"`, `class: \"FiberNode\"`, `path: \"runState.retainerTrace\"`, `file: \"run_record.py\"`, `src: \"lib/feedbackItems.ts\"`, `arg: \"--skip-smoke\"` and `arg: \"--round=run_dir\"` stay."
     }
   ]
 }

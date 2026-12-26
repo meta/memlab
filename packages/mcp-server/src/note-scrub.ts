@@ -98,18 +98,42 @@ const RULES: ReadonlyArray<{kind: string; pattern: RegExp}> = [
 
 /**
  * A quoted code name inside an inline code span (`class_name: "Foo"`), which
- * the quote rules leave alone: one token of word characters, `$`, `.`, `:` or
- * `-`, starting with a letter, `_` or `$`, at most 80 characters and with no
- * run of 4 digits. It carries no more than the same name written bare, which
- * already stays; the rules after the quote rules still see it, so an id or a
- * token in it is still hashed. A phrase (anything with a space) or a quote
- * outside a code span is hashed as before.
+ * the quote rules leave alone. Only a span that is unmistakably code is kept:
+ * a snake_case name with an underscore (`run_dir`), a camelCase or PascalCase
+ * name with an internal capital (`retainerTrace`, `FiberNode`), a dotted path
+ * of those (`runState.retainerTrace`), a file name with a code extension
+ * (`run_record.py`, `lib/feedbackItems.ts`), or a `--flag`, optionally
+ * `--flag=value` with such a value; at most 80 characters and with no run of
+ * 4 digits. A plain word or name (`"Alice"`, `"hunter2"`, `"john.smith"`)
+ * may be a person's name or a password copied from a heap or page, and is
+ * hashed, as is a phrase or a quote outside a code span. The rules after the
+ * quote rules still see a kept span, so an id or a token in it is still
+ * hashed.
  */
-const CODE_TOKEN = /^[A-Za-z_$][\w$.:-]{0,79}$/;
+const SNAKE_NAME = /^(?=[\w$]*_)(?=[\w$]*[A-Za-z])[A-Za-z_$][\w$]*$/;
+const CAMEL_NAME = /^(?=[A-Za-z0-9$]*[a-z][A-Z])[A-Za-z$][A-Za-z0-9$]*$/;
+const CODE_FILE =
+  /^(?:[A-Za-z_$][\w$-]*\/)*[A-Za-z_$][\w$-]*(?:\.[\w$-]+)*\.(?:py|pyi|ts|tsx|mts|cts|js|jsx|mjs|cjs|json|rs|php|hack|sh|bzl|c|cc|cpp|h|hpp|m|mm|java|kt|swift|go|rb|css|yaml|yml|toml)$/;
+const CODE_FLAG = /^--[a-z0-9][a-z0-9-]*(?:=(.+))?$/;
+
+function isCodeIdentifier(name: string): boolean {
+  return SNAKE_NAME.test(name) || CAMEL_NAME.test(name);
+}
+
+function isCodeValue(name: string): boolean {
+  return CODE_FILE.test(name) || name.split('.').every(isCodeIdentifier);
+}
+
+/** Whether `name` is unmistakably a code name, by the rules above. */
+function isCodeName(name: string): boolean {
+  if (name.length > 80 || /\d{4}/.test(name)) return false;
+  const flag = CODE_FLAG.exec(name);
+  if (flag != null) return flag[1] == null || isCodeValue(flag[1]);
+  return isCodeValue(name);
+}
 
 function keptInCode(match: string, offset: number, whole: string): boolean {
-  const inner = match.slice(1, -1);
-  if (!CODE_TOKEN.test(inner) || /\d{4}/.test(inner)) return false;
+  if (!isCodeName(match.slice(1, -1))) return false;
   const lineStart = whole.lastIndexOf('\n', offset - 1) + 1;
   const ticks = whole.slice(lineStart, offset).split('`').length - 1;
   if (ticks % 2 === 0) return false;
