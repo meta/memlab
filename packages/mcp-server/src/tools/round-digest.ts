@@ -916,6 +916,19 @@ function sweepVerdict(dir: string, m: RunManifest): string {
   }
 }
 
+/**
+ * The round's app_delta: one per arm when any arm's artifact budget has one
+ * (an A/B round), else the single budget's.
+ */
+export function roundAppDelta(dir: string): string | null {
+  const off = appDeltaOf(dir, 'memlab_artifact_budget.off');
+  const on = appDeltaOf(dir, 'memlab_artifact_budget.on');
+  const off2 = appDeltaOf(dir, 'memlab_artifact_budget.off2');
+  return off != null || on != null || off2 != null
+    ? `off ${off ?? 'n/a'}, on ${on ?? 'n/a'}${off2 != null ? `, off again ${off2}` : ''}`
+    : appDeltaOf(dir, 'memlab_artifact_budget');
+}
+
 function roundFacts(dir: string, m: RunManifest): RoundFacts {
   const audit = withStanding(dir, m, auditManifest(m, readGateState(dir)));
   const rungs = m.rungs ?? [];
@@ -928,14 +941,7 @@ function roundFacts(dir: string, m: RunManifest): RoundFacts {
       : m.ab?.off?.prop != null
         ? `\`${m.ab.off.prop}\``
         : null;
-  // An A/B round has one artifact budget per arm.
-  const off = appDeltaOf(dir, 'memlab_artifact_budget.off');
-  const on = appDeltaOf(dir, 'memlab_artifact_budget.on');
-  const off2 = appDeltaOf(dir, 'memlab_artifact_budget.off2');
-  const appDelta =
-    off != null || on != null
-      ? `off ${off ?? 'n/a'}, on ${on ?? 'n/a'}${off2 != null ? `, off again ${off2}` : ''}`
-      : appDeltaOf(dir, 'memlab_artifact_budget');
+  const appDelta = roundAppDelta(dir);
   const detachedMatch =
     /\*\*([\d,]+) detached node\(s\) at the baseline, ([\d,]+) here \(([^)]+)\)\.\*\*/.exec(
       readToolOutput(dir, 'memlab_detached_dom.dominator') ?? '',

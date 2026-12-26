@@ -1302,6 +1302,28 @@ export function digestFor(
 const TABLE_SEPARATOR = /^\|[\s:|-]*-{3,}[\s:|-]*\|$/;
 
 /**
+ * The battery headline of an A/B round's app_delta, from each arm's
+ * `**app_delta: …**` line: one figure per arm, `n/a` for an arm with none,
+ * and null when no arm has one. `off2` is undefined for a round with no
+ * third arm.
+ */
+export function abAppDeltaLine(
+  off: string | null,
+  on: string | null,
+  off2?: string | null,
+): string | null {
+  if (off == null && on == null && off2 == null) return null;
+  const strip = (l: string | null) =>
+    l == null
+      ? 'n/a'
+      : l
+          .replace(/^\*\*app_delta:\s*/, '')
+          .replace(/\*\*/g, '')
+          .replace(/\.$/, '');
+  return `**app_delta: OFF ${strip(off)}; ON ${strip(on)}${off2 !== undefined ? `; OFF again ${strip(off2)}` : ''}**`;
+}
+
+/**
  * Lifted digest lines without what has nothing under it: a table whose
  * header (`headers`, positions in `lines`) and separator were lifted with
  * none of its rows, and a heading with no line under it before the next
@@ -2318,21 +2340,16 @@ export function registerAnalysisBattery(server: McpServer): void {
             return m ? m[0] : null;
           };
           // An A/B round has one per arm, and either alone misdescribes it.
-          const appDeltaLine = (() => {
-            if (ab == null) return appDeltaOf('memlab_artifact_budget');
-            const off = appDeltaOf('memlab_artifact_budget.off');
-            const on = appDeltaOf('memlab_artifact_budget.on');
-            const off2 = appDeltaOf('memlab_artifact_budget.off2');
-            if (off == null && on == null) return null;
-            const strip = (l: string | null) =>
-              l == null
-                ? 'n/a'
-                : l
-                    .replace(/^\*\*app_delta:\s*/, '')
-                    .replace(/\*\*/g, '')
-                    .replace(/\.$/, '');
-            return `**app_delta: OFF ${strip(off)}; ON ${strip(on)}${ab.off2 != null ? `; OFF again ${strip(off2)}` : ''}**`;
-          })();
+          const appDeltaLine =
+            ab == null
+              ? appDeltaOf('memlab_artifact_budget')
+              : abAppDeltaLine(
+                  appDeltaOf('memlab_artifact_budget.off'),
+                  appDeltaOf('memlab_artifact_budget.on'),
+                  ab.off2 != null
+                    ? appDeltaOf('memlab_artifact_budget.off2')
+                    : undefined,
+                );
 
           const slowest = slowestLine(tracked.timings);
           const lines: string[] = [
