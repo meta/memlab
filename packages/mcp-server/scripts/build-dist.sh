@@ -106,7 +106,11 @@ fi
 if [ ${#missing[@]} -gt 0 ]; then
   echo "Not resolvable from $PKG_DIR: ${missing[*]}" >&2
   echo "Install the dev dependencies (npm install)." >&2
-  if [ -d "$INSTALL_DIR/node_modules" ]; then
+  linkable=1
+  for dep in "${missing[@]}"; do
+    [ -e "$INSTALL_DIR/node_modules/$dep" ] || linkable=0
+  done
+  if [ -d "$INSTALL_DIR/node_modules" ] && [ "$linkable" = 1 ]; then
     echo "Or link them from $INSTALL_DIR, which has them:" >&2
     echo "  mkdir -p '$PKG_DIR/node_modules' && for d in ${missing[*]%%/*}; do ln -sfn \"$INSTALL_DIR/node_modules/\$d\" \"$PKG_DIR/node_modules/\$d\"; done" >&2
   fi
