@@ -39,6 +39,8 @@ const {
   activityFromRungWindows,
   registerActivityReport,
   workNets,
+  readAbArmSpans,
+  samplesByArm,
 } = await import(pathToFileURL(built).href);
 
 const jsonl = rows => rows.map(r => JSON.stringify(r)).join('\n');
@@ -400,4 +402,150 @@ test('removes in an interval without cycles still undo the adds', () => {
     parseSamples(rows.map(r => JSON.stringify(r)).join('\n')),
   );
   assert.deepEqual(workNets(acts), []);
+});
+
+function abRound(samples) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'activity-ab-'));
+  const round = path.join(root, 'r9');
+  fs.mkdirSync(round);
+  fs.writeFileSync(path.join(round, 'samples.jsonl'), jsonl(samples));
+  fs.writeFileSync(
+    path.join(round, 'run.json'),
+    JSON.stringify({
+      ab: {
+        off: {
+          prop: 'fix_gate',
+          value: false,
+          rungs: [0, 1],
+          cycles: 10,
+          cycles_at_phase_end: 10,
+        },
+        on: {
+          prop: 'fix_gate',
+          value: true,
+          rungs: [2, 3],
+          cycles: 10,
+          cycles_at_phase_end: 20,
+        },
+        off2: {
+          prop: 'fix_gate',
+          value: false,
+          rungs: [4],
+          cycles: 10,
+          cycles_at_phase_end: 30,
+        },
+        order: 'ABA',
+      },
+      rungs: [
+        {
+          index: 0,
+          requests: {
+            top: [{path: '/api/poll', count: 4000, status: {200: 4000}}],
+          },
+        },
+        {
+          index: 1,
+          requests: {
+            top: [{path: '/api/poll', count: 4290, status: {200: 4290}}],
+          },
+        },
+        {
+          index: 2,
+          requests: {top: [{path: '/api/poll', count: 12, status: {200: 12}}]},
+        },
+        {
+          index: 3,
+          requests: {top: [{path: '/api/send', count: 5, status: {200: 5}}]},
+        },
+        {
+          index: 4,
+          requests: {
+            top: [{path: '/api/poll', count: 3900, status: {200: 3900}}],
+          },
+        },
+      ],
+    }),
+  );
+  return {root, round};
+}
+
+// A storm in both OFF arms, none in ON. The OFF arm's settle (same document,
+// cycles at its end) stays OFF; the reload at that count starts ON.
+const abSamples = [
+  {t: 0, tag: 'chat', cycles: 0, xhr: 0, time_origin: 1},
+  {t: 60, tag: 'chat', cycles: 10, xhr: 2400, time_origin: 1},
+  {t: 120, tag: 'settle', cycles: 10, xhr: 4800, time_origin: 1},
+  {t: 130, tag: 'settle', cycles: 10, xhr: 0, time_origin: 2},
+  {t: 190, tag: 'chat', cycles: 20, xhr: 6, time_origin: 2},
+  {t: 200, tag: 'chat', cycles: 20, xhr: 0, time_origin: 3},
+  {t: 260, tag: 'chat', cycles: 30, xhr: 2400, time_origin: 3},
+];
+
+test('an A/B round reads its arms from run.json in driving order', () => {
+  const {root, round} = abRound(abSamples);
+  const arms = readAbArmSpans(round);
+  assert.deepEqual(
+    arms.map(a => [a.name, a.endCycles, a.rungs.length]),
+    [
+      ['off', 10, 2],
+      ['on', 20, 2],
+      ['off2', 30, 1],
+    ],
+  );
+  assert.equal(arms[0].label, 'off (fix_gate=false)');
+  fs.writeFileSync(path.join(round, 'run.json'), JSON.stringify({rungs: []}));
+  assert.equal(readAbArmSpans(round), null);
+  fs.rmSync(root, {recursive: true, force: true});
+});
+
+test('samples split by arm: settle stays with its arm, the reload starts the next', () => {
+  const {root, round} = abRound(abSamples);
+  const split = samplesByArm(
+    parseSamples(jsonl(abSamples)),
+    readAbArmSpans(round),
+  );
+  assert.deepEqual(
+    split.map(arm => arm.map(s => s.t)),
+    [
+      [0, 60, 120],
+      [130, 190],
+      [200, 260],
+    ],
+  );
+  assert.equal(
+    samplesByArm(parseSamples(jsonl([{t: 0, xhr: 1}])), readAbArmSpans(round)),
+    null,
+  );
+  fs.rmSync(root, {recursive: true, force: true});
+});
+
+test('the report splits rates and request paths by arm on an A/B round', async () => {
+  let handler;
+  registerActivityReport({tool: (...args) => (handler = args.at(-1))});
+  const {root, round} = abRound(abSamples);
+  const text = (await handler({run_dir: round, limit: 10})).content[0].text;
+  const section = text.slice(text.indexOf('### By A/B arm'));
+  assert.ok(text.includes('### By A/B arm'), text);
+  const row = name =>
+    section.split('\n').find(l => l.startsWith(`| ${name} (fix_gate`)) ?? '';
+  // OFF: 4800 requests over 120 s; ON: 6 over 60 s.
+  assert.match(row('off'), /\|\s+2400\s+\|/);
+  assert.match(row('on'), /\|\s+6\.0\s+\|/);
+  assert.match(row('off2'), /\|\s+2400\s+\|/);
+  const poll = section.split('\n').find(l => l.startsWith('| /api/poll')) ?? '';
+  assert.match(poll, /8290\s+\|\s+12\s+\|\s+3900/);
+  fs.rmSync(root, {recursive: true, force: true});
+});
+
+test('a single-arm round has no arm section', async () => {
+  let handler;
+  registerActivityReport({tool: (...args) => (handler = args.at(-1))});
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'activity-one-'));
+  const round = path.join(root, 'r1');
+  fs.mkdirSync(round);
+  fs.writeFileSync(path.join(round, 'samples.jsonl'), jsonl(abSamples));
+  fs.writeFileSync(path.join(round, 'run.json'), JSON.stringify({rungs: []}));
+  const text = (await handler({run_dir: round, limit: 10})).content[0].text;
+  assert.doesNotMatch(text, /By A\/B arm/);
+  fs.rmSync(root, {recursive: true, force: true});
 });
