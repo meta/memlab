@@ -57,6 +57,28 @@ test('a table with rows keeps its header', () => {
   ]);
 });
 
+test('a lifted header with no rows is dropped when the next table follows it', () => {
+  // Table A's rows start with a backtick and are not lifted, so its header
+  // lands right above table B's header in the lifted lines.
+  const text = [
+    '| Component | Queues | Records |',
+    '|---|---:|---:|',
+    '| `Composer` | 3 | 120 |',
+    '',
+    '| Hook | Queues |',
+    '|---|---:|',
+    '| useState | 2 |',
+  ].join('\n');
+  assert.deepEqual(digestFor('memlab_react_update_queues', text), [
+    '| Hook | Queues |',
+    '| useState | 2 |',
+  ]);
+  assert.deepEqual(
+    withoutEmptyHeadings(['| a |', '| b |', '| b1 |'], new Set([0, 1])),
+    ['| b |', '| b1 |'],
+  );
+});
+
 test('a header whose rows were all cut by digest_rows leaves the count', () => {
   const text = [
     '| Component | Queues |',

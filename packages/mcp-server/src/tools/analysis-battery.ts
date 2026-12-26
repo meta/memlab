@@ -1318,10 +1318,15 @@ export function withoutEmptyHeadings(
       i++;
       continue;
     }
-    let j = i;
+    // One table runs to the next header: two source tables whose separators
+    // and unlifted rows fell away sit next to each other in `lines`.
+    let j = i + 1;
+    while (j < lines.length && lines[j].startsWith('|') && !headers.has(j)) {
+      j++;
+    }
     let rows = false;
-    for (; j < lines.length && lines[j].startsWith('|'); j++) {
-      if (!headers.has(j) && !TABLE_SEPARATOR.test(lines[j])) rows = true;
+    for (let k = i; k < j; k++) {
+      if (!headers.has(k) && !TABLE_SEPARATOR.test(lines[k])) rows = true;
     }
     if (!rows) keep.fill(false, i, j);
     i = j;
