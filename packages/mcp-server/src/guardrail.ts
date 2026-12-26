@@ -74,7 +74,7 @@ import {
 import {errorResult, toolResult} from './utils.js';
 import {markdownToJson, rowsFormatParam, terseText} from './terse-output.js';
 import {getRegisteredTool, recordToolHandler} from './tool-registry.js';
-import {translateAliases} from './param-aliases.js';
+import {ROUND_PARAM, translateAliases} from './param-aliases.js';
 import {noteRunJsonRead} from './run-manifest.js';
 import {
   spannedIsolates,
@@ -694,6 +694,11 @@ export function installAnalysisGuardrail(server: McpServer): void {
       // `timeout_ms` the shape does not name never reaches the budget below.
       if (shape != null && !('timeout_ms' in shape)) {
         shape.timeout_ms = timeoutParam();
+      }
+      // One way to name a round on every tool that reads one; the request
+      // handler reads it as `run_dir` (param-aliases.ts).
+      if (shape != null && 'run_dir' in shape && !('round' in shape)) {
+        shape.round = ROUND_PARAM;
       }
       // Declared here for every typed-rows tool, so the list below and the
       // tools' schemas cannot drift apart.

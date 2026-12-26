@@ -8,7 +8,94 @@
  * @oncall memory_lab
  */
 
+import path from 'path';
+import {z} from 'zod';
+import {lookupRoundName} from './round-index.js';
 import {resolveRungSelectors, type RungSelector} from './rung-select.js';
+
+/**
+ * `round`, added by the guardrail to every tool that takes `run_dir` and has
+ * no `round` of its own: only `memlab_round_digest` took a round name, so a
+ * ladder tool on a round known by name needed its run directory spelled out.
+ */
+export const ROUND_PARAM = z
+  .string()
+  .optional()
+  .describe(
+    'A round by name (`r82`, or `<app>/r82` when two apps have one), looked up in the round index and read as `run_dir` (its run directory when this host has it); combines with `segment`. A name several indexed rounds share is refused. `run_dir` takes a bare round name the same way.',
+  );
+
+/** Tools that read a round through `run_dir`, declared or aliased. */
+function readsRound(shape: Record<string, unknown>): boolean {
+  return (
+    'run_dir' in shape ||
+    'run_json' in shape ||
+    'paths' in shape ||
+    'snapshot' in shape ||
+    ('baseline' in shape && 'target' in shape)
+  );
+}
+
+/**
+ * Read `round` (on a tool that has no `round` of its own) and a bare round
+ * name in `run_dir` as the round's run directory. Returns a refusal for a
+ * name the index does not resolve to one round, or for `round` and
+ * `run_dir` naming two different rounds.
+ */
+function resolveRoundRefs(
+  out: Record<string, unknown>,
+  shape: Record<string, unknown>,
+  notes: string[],
+): {error: string} | null {
+  // A tool with a `round` of its own resolves names itself.
+  if ('round' in shape && shape.round !== ROUND_PARAM) return null;
+  if (!readsRound(shape)) return null;
+  if ('round' in out) {
+    const ref = out.round;
+    if (typeof ref !== 'string' || ref.trim() === '') {
+      return {
+        error: '`round` takes a round name (`r82`, `<app>/r82`) or a path.',
+      };
+    }
+    const hit = lookupRoundName(ref);
+    if (hit != null && 'error' in hit) {
+      return {error: `\`round\`: ${hit.error}`};
+    }
+    const fromRound = hit?.dir ?? ref;
+    delete out.round;
+    if (typeof out.run_dir === 'string' && out.run_dir !== '') {
+      const other = lookupRoundName(out.run_dir);
+      if (other != null && 'error' in other) {
+        return {error: `\`run_dir\`: ${other.error}`};
+      }
+      if (path.resolve(other?.dir ?? out.run_dir) !== path.resolve(fromRound)) {
+        return {
+          error: `\`round\` (${JSON.stringify(ref)}) and \`run_dir\` (${JSON.stringify(out.run_dir)}) name two different rounds. Pass one.`,
+        };
+      }
+    }
+    out.run_dir = fromRound;
+    notes.push(
+      `\`round: ${JSON.stringify(ref)}\` as \`run_dir: ${fromRound}\``,
+    );
+    return null;
+  }
+  if (typeof out.run_dir === 'string' && out.run_dir !== '') {
+    const ref = out.run_dir;
+    const hit = lookupRoundName(ref);
+    if (hit == null) return null;
+    // A name the index does not know is left to the tool, which says what
+    // it could not read.
+    if ('error' in hit) {
+      return hit.reason === 'ambiguous'
+        ? {error: `\`run_dir\`: ${hit.error}`}
+        : null;
+    }
+    out.run_dir = hit.dir;
+    notes.push(`\`run_dir: ${JSON.stringify(ref)}\` as \`${hit.dir}\``);
+  }
+  return null;
+}
 
 /**
  * Parameter names that mean another parameter: `{alias: canonicals}`, read as
@@ -108,6 +195,8 @@ function pickRungs(
 /**
  * Read aliased parameters as the ones they mean, so one vocabulary works on
  * every tool:
+ * - `round` (a round name looked up in the round index) as `run_dir`, and a
+ *   bare round name in `run_dir` as that round's directory;
  * - names in `PARAM_ALIASES` and `SHAPE_ALIASES` (`before` as `baseline`,
  *   `node_id` as `node_ids: [id]`, `snapshot` as `paths: [snapshot]`);
  * - `baseline` + `target` (or `before` + `after`) as `paths: [b, t]` on a
@@ -130,6 +219,8 @@ export function translateAliases(
   }
   const out = {...(args as Record<string, unknown>)};
   const notes: string[] = [];
+  const roundRefusal = resolveRoundRefs(out, shape, notes);
+  if (roundRefusal != null) return roundRefusal;
   const conflict = (alias: string, canon: string) => ({
     error: `\`${alias}\` means \`${canon}\` here, and the two were given different values (${show(out[alias])} and ${show(out[canon])}). Pass one.`,
   });

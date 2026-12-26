@@ -123,6 +123,33 @@ export function resolveRoundDir(ref: string): string {
 }
 
 /**
+ * The run directory a round name means to a tool that reads the round: the
+ * directory it was published from when this host can read it (the snapshots
+ * are there; the index keeps only small files), else its index entry. Null when
+ * `ref` is an existing path or not a round name; a refusal when the index has
+ * no round of that name or several.
+ */
+export function lookupRoundName(
+  ref: string,
+): {dir: string} | {error: string; reason: 'missing' | 'ambiguous'} | null {
+  if (fs.existsSync(ref) || !ROUND_NAME.test(ref)) return null;
+  let dir: string;
+  try {
+    dir = resolveRoundDir(ref);
+  } catch (e: unknown) {
+    return {
+      error: e instanceof Error ? e.message : String(e),
+      reason: indexedRounds(ref).length > 1 ? 'ambiguous' : 'missing',
+    };
+  }
+  const origin = publishedFrom(dir);
+  if (origin != null && fs.existsSync(path.join(origin.runDir, 'run.json'))) {
+    return {dir: origin.runDir};
+  }
+  return {dir};
+}
+
+/**
  * For an index entry, the run directory the round was published from and its
  * host: where a tool that needs the snapshots has to run. Null otherwise.
  */
