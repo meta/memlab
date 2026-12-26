@@ -36,7 +36,7 @@ if (!fs.existsSync(path.join(dist, 'run-manifest.js'))) {
 const {loadRunManifest, ladderSegments, settleRungForSegment} = await import(
   pathToFileURL(path.join(dist, 'run-manifest.js')).href
 );
-const {registerSettleCheck, segmentSettlePlan} = await import(
+const {registerSettleCheck, segmentSettlePlan, settleHeapLine} = await import(
   pathToFileURL(path.join(dist, 'tools', 'settle-check.js')).href
 );
 
@@ -73,6 +73,18 @@ function abRun({offSettle}) {
   fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify(run));
   return dir;
 }
+
+test('the heap line states what settling reclaimed without a sign', () => {
+  const drop = settleHeapLine(10 * 1024 * 1024, 4 * 1024 * 1024);
+  assert.match(drop, /\(6(\.0)? MB reclaimed by settling\)\.$/);
+  assert.doesNotMatch(drop, /[−+-]\d/);
+  const grew = settleHeapLine(4 * 1024 * 1024, 5 * 1024 * 1024);
+  assert.match(
+    grew,
+    /\(grew 1(\.0)? MB while settling; nothing reclaimed\)\.$/,
+  );
+  assert.doesNotMatch(grew, /reclaimed by settling/);
+});
 
 test('each arm is settled against a rung from its own isolate', () => {
   const dir = abRun({offSettle: true});

@@ -617,7 +617,7 @@ export function registerSettleCheck(server: McpServer): void {
             title,
             '',
             source,
-            `Heap self size ${formatBytes(busyTotal)} → ${formatBytes(settledTotal)} (${settledTotal <= busyTotal ? '−' : '+'}${formatBytes(Math.abs(busyTotal - settledTotal))} reclaimed by settling).`,
+            settleHeapLine(busyTotal, settledTotal),
             '',
             !hasBaseline
               ? `**No baseline given, so this ranks reclamation, not leaks.** ${drained.length} class(es) came back almost entirely (in-flight work) and ${held.length} stayed — but "stayed" here includes every large standing population that was never part of the burst, because without a pre-activity rung there is no growth to measure the reclamation against. Supply one to turn this into a leak verdict: pass \`baseline_handle\`, or use a \`run_dir\` whose round has more than one driven rung (the first is taken as the baseline).`
@@ -997,6 +997,20 @@ export function registerSettleCheck(server: McpServer): void {
       }
     },
   );
+}
+
+/**
+ * The heap's self size before and after settling, and what settling
+ * reclaimed: an unsigned amount, or the growth when it reclaimed nothing.
+ */
+export function settleHeapLine(
+  busyTotal: number,
+  settledTotal: number,
+): string {
+  const sizes = `Heap self size ${formatBytes(busyTotal)} → ${formatBytes(settledTotal)}`;
+  return settledTotal <= busyTotal
+    ? `${sizes} (${formatBytes(busyTotal - settledTotal)} reclaimed by settling).`
+    : `${sizes} (grew ${formatBytes(settledTotal - busyTotal)} while settling; nothing reclaimed).`;
 }
 
 function totalSelfSize(hist: Map<string, ClassStats>): number {
