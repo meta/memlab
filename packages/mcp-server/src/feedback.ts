@@ -215,13 +215,31 @@ export function writeFeedbackLocalCopy(
       dir,
       n === 1 ? name : name.replace(/\.md$/, `-${n}.md`),
     );
+    let fd: number;
     try {
-      fs.writeFileSync(file, body, {flag: 'wx', mode: 0o600});
-      return file;
+      fd = fs.openSync(file, 'wx', 0o600);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST' || n >= 100) {
         throw err;
       }
+      continue;
+    }
+    try {
+      fs.writeFileSync(fd, body);
+      fs.closeSync(fd);
+      return file;
+    } catch (err) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // A cleanup error must not mask the original failure.
+      }
+      try {
+        fs.unlinkSync(file);
+      } catch {
+        // Removing the partial file is best effort.
+      }
+      throw err;
     }
   }
 }
