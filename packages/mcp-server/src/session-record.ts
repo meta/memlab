@@ -448,14 +448,17 @@ export async function withToolCallRecord<T>(
   }
   const started = Date.now();
   let isError = true;
+  let head: Record<string, unknown> = {};
   try {
     const result = await call();
     isError = (result as {isError?: unknown} | null)?.isError === true;
+    head = answerHeadFields(result, isError);
     return result;
   } finally {
     noteRecord(tool, 'tool_call', {
       ms: Date.now() - started,
       is_error: isError,
+      ...head,
       ...evalCallFields(tool, params),
       // `extra` describes the answer (a spanning caveat); a failed call has none.
       ...(isError ? {} : extra),
@@ -464,6 +467,46 @@ export async function withToolCallRecord<T>(
 }
 
 const EVAL_TOOLS = new Set(['memlab_eval', 'memlab_eval_across']);
+
+const ANSWER_HEAD_MAX_CHARS = 200;
+
+/**
+ * `answer_head` (`warning` or `error`) and `answer_head_id` for an answer
+ * that is an error or opens with a `⚠` line, so a later analysis can count
+ * which refusal or warning fires, for which model, and what the agent called
+ * next. The id is 12 hex of the first line's shape: quoted strings, paths and
+ * numbers are replaced before hashing, so one refusal keeps one id whatever
+ * it names, and no answer text is recorded. Empty for any other answer.
+ */
+export function answerHeadFields(
+  result: unknown,
+  isError: boolean,
+): Record<string, unknown> {
+  const content = (result as {content?: unknown} | null)?.content;
+  const first = Array.isArray(content)
+    ? (content as Array<{type?: unknown; text?: unknown}>).find(
+        c => c?.type === 'text' && typeof c.text === 'string',
+      )
+    : undefined;
+  const text = typeof first?.text === 'string' ? first.text : '';
+  const line =
+    text
+      .split('\n')
+      .map(l => l.trim())
+      .find(l => l !== '') ?? '';
+  const warning = line.startsWith('⚠');
+  if (!isError && !warning) return {};
+  const shape = line
+    .replace(/"[^"]*"|'[^']*'/g, '"…"')
+    .replace(/(?:~|\.{1,2})?(?:\/[^\s/`]+)+\/?/g, '/…')
+    .replace(/\d+(?:[.,]\d+)*/g, '#')
+    .replace(/\s+/g, ' ')
+    .slice(0, ANSWER_HEAD_MAX_CHARS);
+  return {
+    answer_head: warning ? 'warning' : 'error',
+    answer_head_id: shortHash(shape),
+  };
+}
 
 /**
  * `code_hash`, `code_head` and `code_chars` of an eval call's code (its
