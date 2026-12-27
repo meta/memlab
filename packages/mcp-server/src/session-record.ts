@@ -15,6 +15,8 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
+import {currentAgent} from './agent-attribution.js';
+import type {RecordAgent} from './agent-attribution.js';
 import {analysisBackend, noteAnalysisBackend} from './analysis-backend.js';
 import type {AnalysisBackend} from './analysis-backend.js';
 import {evalCodeFields} from './code-hash.js';
@@ -87,6 +89,8 @@ export interface SessionRecord {
   server_version: string;
   /** How the client reached the server (`analysis-backend.ts`). */
   analysis_backend?: AnalysisBackend;
+  /** Who drives the server: runtime, model, effort, harness profile (`agent-attribution.ts`). */
+  agent: RecordAgent;
   round?: RecordRound;
   data: Record<string, unknown>;
 }
@@ -185,6 +189,7 @@ export function noteRecord(
     at: new Date().toISOString(),
     server_version: SERVER_VERSION,
     ...(backend != null ? {analysis_backend: backend} : {}),
+    agent: currentAgent(),
     ...(round != null ? {round} : {}),
     data,
   };
