@@ -238,6 +238,59 @@ test('two rounds are judged per class, with a verdict line and a test-plan table
   );
 });
 
+test('two rounds: a control round that did not reproduce the leak gets no FIX EFFECTIVE', async () => {
+  // The previous test's snapshots, with in-page metrics per rung: `noisy` is
+  // r557's production-only heap (+12.5 per cycle at r² 0.02 over the steady
+  // rungs), `clean` a leak the fix stops. New snapshots here would hold the
+  // parsed rungs before them and take minutes.
+  const withMetrics = (from, noisy, clean) => ({
+    rungs: CYCLES.map((cycles, index) => {
+      const file = path.join(root, from, `rung_0${index}.heapsnapshot`);
+      assert.ok(fs.existsSync(file), `${file} is written by the test above`);
+      return {
+        index,
+        path: file,
+        cycles,
+        post_gc_heap_mb: 50,
+        metrics: {noisy: noisy[index], clean: clean[index]},
+      };
+    }),
+  });
+  const control = writeRound(
+    'floor-control',
+    withMetrics(
+      'e2e-control',
+      [100000, 100505, 99115, 100755],
+      [60, 110, 160, 210],
+    ),
+  ).dir;
+  const fix = writeRound('floor-fix', {
+    gating_verified: {fix_gate: true, other_gate: true},
+    ...withMetrics('e2e-fix', [101000, 97000, 93000, 89000], [60, 60, 60, 60]),
+  }).dir;
+  const res = await abCompare({
+    control_run_dir: control,
+    fix_run_dir: fix,
+    gate: 'fix_gate',
+    totals: true,
+    top_classes: 0,
+  });
+  const text = res.content.map(c => c.text).join('\n');
+  assert.ok(!res.isError, text);
+  const rowsOf = name =>
+    text.split('\n').filter(l => l.startsWith(`| rung metric: ${name} `));
+  const [noisy, noisyPlan] = rowsOf('noisy');
+  assert.match(
+    noisy,
+    /CANNOT JUDGE \(the leak did not reproduce in the OFF arm: r² 0\.02, slope \+12\.500 \[-1098\.876, \+1123\.876\]\)/,
+    text,
+  );
+  assert.match(noisyPlan, /\| CANNOT JUDGE\s*\|$/, text);
+  const [clean, cleanPlan] = rowsOf('clean');
+  assert.match(clean, /FIX EFFECTIVE/, text);
+  assert.match(cleanPlan, /\| FIX EFFECTIVE\s*\|$/, text);
+});
+
 test('a gate value recognized in one run only is a setup issue', () => {
   const control = writeRound('half-control', {
     gating_verified: {fix_gate: true},

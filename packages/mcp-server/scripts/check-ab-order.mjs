@@ -10,7 +10,7 @@
 
 /**
  * Unit tests for OFF → ON → OFF rounds (tools/ab-compare.ts `readArms`,
- * `abaNote`, the per-arm warm-up skip `resolveSkip`; run-manifest.ts `settleRungForSegment`), and for the battery on
+ * `abaNote`, `abVerdict`'s OFF-arm floor, the per-arm warm-up skip `resolveSkip`; run-manifest.ts `settleRungForSegment`), and for the battery on
  * split rounds (tools/analysis-battery.ts `batterySegment`, `batteryRungs`,
  * `segmentPlan`).
  *
@@ -42,7 +42,11 @@ const {
   rungMetricNames,
   abVerdict,
   ceilingReason,
+  OFF_FIT_MIN_R2,
 } = await import(pathToFileURL(path.join(dist, 'tools', 'ab-compare.js')).href);
+const {fitSlope} = await import(
+  pathToFileURL(path.join(dist, 'slope-stats.js')).href
+);
 const {loadRunManifest, ladderSegments, settleRungForSegment} = await import(
   pathToFileURL(path.join(dist, 'run-manifest.js')).href
 );
@@ -228,6 +232,41 @@ test('a shrinking ON arm does not make a flat OFF-again arm reverse', () => {
   assert.match(abaNote(fix, 12.5, -406.8, 11), /\*\*reverses\*\*/);
 });
 
+test('FIX EFFECTIVE needs an OFF arm that reproduced the leak', () => {
+  assert.equal(OFF_FIT_MIN_R2, 0.5);
+  // r557's heap self KB (production-only): OFF +12.5/cycle at r² 0.02, ON
+  // −406.8, OFF again −2.1. It read FIX EFFECTIVE.
+  const r557 = fitSlope([0, 10, 20, 30], [100978, 99147, 99272, 101353]);
+  assert.equal(r557.r2.toFixed(2), '0.02');
+  const v = abVerdict(r557, -406.8, null);
+  assert.equal(
+    v,
+    'CANNOT JUDGE (the leak did not reproduce in the OFF arm: r² 0.02, slope +12.500 [-253.658, +278.658])',
+  );
+  assert.equal(abaNote(v, r557.slope, -406.8, -2.1), '');
+
+  // A clean OFF leak is still credited, in full or in part.
+  const leak = fitSlope([0, 10, 20, 30], [60, 111, 159, 212]);
+  assert.match(abVerdict(leak, 0, null), /^\*\*FIX EFFECTIVE\*\* \(−100%/);
+  assert.match(abVerdict(leak, 0.5, null), /^\*\*FIX EFFECTIVE\*\* \(−90%\)/);
+  assert.match(abVerdict(leak, 2.5, null), /^PARTIAL \(−50%\)/);
+  assert.equal(abVerdict(leak, 4.5, null), 'NO EFFECT');
+
+  // r² 0.92, but three points leave an interval from −2.7 to +4.7.
+  const wide = fitSlope([0, 10, 20], [0, 5, 20]);
+  assert.ok(wide.r2 >= OFF_FIT_MIN_R2 && wide.lo < 0);
+  assert.equal(
+    abVerdict(wide, 0, null),
+    'CANNOT JUDGE (the leak did not reproduce in the OFF arm: r² 0.92, slope +1.000 [-2.668, +4.668])',
+  );
+
+  // Two points fit exactly and have no interval to show anything.
+  assert.equal(
+    abVerdict(fitSlope([0, 30], [60, 210]), 0, null),
+    'CANNOT JUDGE (the leak did not reproduce in the OFF arm: r² 1.00, slope +5.000 [no interval from 2 points])',
+  );
+});
+
 function reloadedRun(splits) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'split-'));
   const rungs = [0, 1, 2, 3, 4].map(index => ({
@@ -384,7 +423,8 @@ test('the in-page rung metrics of every arm become A/B rows', () => {
     arms[0].rungMetrics.map(m => m.beforeunload),
     [29, 1563, 2094],
   );
-  assert.match(abVerdict(25.8, 0, null), /FIX EFFECTIVE/);
+  const clean = fitSlope([0, 40, 80], [29, 1061, 2093]);
+  assert.match(abVerdict(clean, 0, null), /FIX EFFECTIVE/);
 });
 
 test('a counter pinned at a cap in one arm and reaching it in the other is not judged', () => {

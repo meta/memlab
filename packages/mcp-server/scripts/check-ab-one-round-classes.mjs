@@ -170,6 +170,51 @@ test('an ABA round: the class table has an OFF-again column and names unnamed cl
   assert.doesNotMatch(text, /^\| `` /m);
 });
 
+test('an ABA round: an OFF arm that did not reproduce gets no verdict and no reversal', async () => {
+  // The same rungs, with two in-page metrics per rung: `noisy` is r557's
+  // production-only heap (OFF +12.5/cycle at r² 0.02 over the steady rungs,
+  // ON falling, OFF again flat), `clean` a leak the fix stops.
+  const noisy = [
+    [100000, 100505, 99115, 100755],
+    [101000, 97000, 93000, 89000],
+    [90000, 90010, 89990, 90000],
+  ];
+  const clean = [
+    [60, 110, 160, 210],
+    [60, 60, 60, 60],
+    [60, 110, 160, 210],
+  ];
+  const metricDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-off-floor-'));
+  after(() => fs.rmSync(metricDir, {recursive: true, force: true}));
+  const raw = JSON.parse(
+    fs.readFileSync(path.join(abaDir, 'run.json'), 'utf8'),
+  );
+  raw.rungs = raw.rungs.map((r, i) => ({
+    ...r,
+    metrics: {
+      noisy: noisy[Math.floor(i / 4)][i % 4],
+      clean: clean[Math.floor(i / 4)][i % 4],
+    },
+  }));
+  fs.writeFileSync(path.join(metricDir, 'run.json'), JSON.stringify(raw));
+  const res = await abCompare({run_dir: metricDir, totals: true});
+  const text = textOf(res);
+  assert.ok(!res.isError, text);
+  const rowOf = name =>
+    text.split('\n').find(l => l.startsWith(`| rung metric: ${name} `)) ?? '';
+  assert.match(
+    rowOf('noisy'),
+    /CANNOT JUDGE \(the leak did not reproduce in the OFF arm: r² 0\.02, slope \+12\.500 \[-1098\.876, \+1123\.876\]\)/,
+    text,
+  );
+  assert.doesNotMatch(rowOf('noisy'), /FIX EFFECTIVE|reverse/, text);
+  assert.match(
+    rowOf('clean'),
+    /FIX EFFECTIVE.*\*\*reverses\*\* in the OFF-again arm/,
+    text,
+  );
+});
+
 test('a two-arm round has no OFF-again class column', async () => {
   const text = textOf(
     await abCompare({run_dir: dir, totals: true, top_classes: 5}),

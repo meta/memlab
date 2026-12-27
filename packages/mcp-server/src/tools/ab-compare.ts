@@ -19,7 +19,9 @@ import {
   withSnapshotAt,
   residentFirst,
 } from '../snapshot-borrow.js';
-import {linearFit, probeRung} from './ladder-probe.js';
+import {probeRung} from './ladder-probe.js';
+import {fitSlope} from '../slope-stats.js';
+import type {SlopeFit} from '../slope-stats.js';
 import {BUILTIN, countOne} from './census.js';
 import {cachedDevReach} from './dev-artifacts.js';
 import type {IHeapSnapshot} from '@memlab/core';
@@ -399,7 +401,7 @@ async function classDeltaSection(
     const offFit = rateOf(cCycles, cCounts);
     const onFit = rateOf(on.cycles.slice(skips[1]), fixCounts.slice(skips[1]));
     const verdict = abVerdict(
-      offFit?.slope ?? null,
+      offFit,
       onFit?.slope ?? null,
       null,
       undefined,
@@ -515,15 +517,43 @@ function heapTotals(snap: IHeapSnapshot): {
   };
 }
 
-function rateOf(cycles: number[], ys: Array<number | null>) {
+function rateOf(cycles: number[], ys: Array<number | null>): SlopeFit | null {
   const pts = cycles
     .map((c, i) => ({x: c - cycles[0], y: ys[i]}))
     .filter((p): p is {x: number; y: number} => p.y != null);
   if (pts.length < 2 || new Set(pts.map(p => p.x)).size < 2) return null;
-  return linearFit(
+  return fitSlope(
     pts.map(p => p.x),
     pts.map(p => p.y),
   );
+}
+
+/** The least r² of the OFF arm's fit that a FIX EFFECTIVE or PARTIAL needs. */
+export const OFF_FIT_MIN_R2 = 0.5;
+
+/** The parts of the OFF arm's fit `abVerdict` reads. */
+export type OffFit = Pick<SlopeFit, 'slope' | 'r2' | 'lo' | 'hi' | 'n'>;
+
+/**
+ * Why the OFF arm's fit does not show the leak reproducing, or null when it
+ * does: a positive slope whose least-squares fit has r² of at least
+ * `OFF_FIT_MIN_R2` and whose 95% interval lies above 0. A fit of two points
+ * has no interval, so it never shows that.
+ */
+export function offNotReproduced(fit: OffFit): string | null {
+  if (
+    fit.slope > 0 &&
+    fit.r2 >= OFF_FIT_MIN_R2 &&
+    fit.lo != null &&
+    fit.lo > 0
+  ) {
+    return null;
+  }
+  const interval =
+    fit.lo != null && fit.hi != null
+      ? `[${signed(fit.lo)}, ${signed(fit.hi)}]`
+      : `[no interval from ${fit.n} points]`;
+  return `CANNOT JUDGE (the leak did not reproduce in the OFF arm: r² ${fit.r2.toFixed(2)}, slope ${signed(fit.slope)} ${interval})`;
 }
 
 /**
@@ -547,7 +577,7 @@ function offGrowth(
 }
 
 export function abVerdict(
-  off: number | null,
+  offFit: OffFit | null,
   on: number | null,
   offMax: number | null,
   cap?: number,
@@ -555,7 +585,10 @@ export function abVerdict(
   // arm that barely moves cannot show a fix doing anything.
   offGrowth?: {span: number; start: number},
 ): string {
-  if (off == null || on == null) return 'CANNOT JUDGE (an arm did not measure)';
+  if (offFit == null || on == null) {
+    return 'CANNOT JUDGE (an arm did not measure)';
+  }
+  const off = offFit.slope;
   if (cap != null && offMax != null && offMax < cap) {
     return `CANNOT JUDGE (the OFF arm peaked at ${formatNumber(offMax)}, below the cap ${formatNumber(cap)} the fix enforces)`;
   }
@@ -575,14 +608,19 @@ export function abVerdict(
       ? 'REGRESSION? (grows only with the fix ON)'
       : 'CANNOT JUDGE (no growth in either arm)';
   }
+  // A fix is credited only with growth the OFF arm showed.
+  const credited = (v: string) => offNotReproduced(offFit) ?? v;
   // An ON arm that does not grow (or shrinks) kept none of the growth; a
   // negative ratio would print an impossible "−160%".
-  if (on <= NOISE) return '**FIX EFFECTIVE** (−100%; the ON arm does not grow)';
+  if (on <= NOISE) {
+    return credited('**FIX EFFECTIVE** (−100%; the ON arm does not grow)');
+  }
   const kept = on / off;
-  if (kept <= 0.2)
-    return `**FIX EFFECTIVE** (−${((1 - kept) * 100).toFixed(0)}%)`;
+  if (kept <= 0.2) {
+    return credited(`**FIX EFFECTIVE** (−${((1 - kept) * 100).toFixed(0)}%)`);
+  }
   if (kept >= 0.8) return 'NO EFFECT';
-  return `PARTIAL (−${((1 - kept) * 100).toFixed(0)}%)`;
+  return credited(`PARTIAL (−${((1 - kept) * 100).toFixed(0)}%)`);
 }
 
 /**
@@ -725,7 +763,9 @@ export function warmupNote(steady: string, all: string): string {
 /**
  * The third arm of an OFF → ON → OFF round, read against the verdict. A
  * fix's effect comes back when the fix is turned off again; drift (isolate
- * age, account state) does not.
+ * age, account state) does not. Only a FIX EFFECTIVE or PARTIAL gets a
+ * note, and `abVerdict` gives those only when the OFF arm reproduced the
+ * leak, so no reversal is read against an OFF arm that did not.
  */
 export function abaNote(
   verdict: string,
@@ -1190,7 +1230,7 @@ export async function abCompare({
           ? (onFit.slope / offFit.slope).toFixed(2)
           : '—';
       const verdict = abVerdict(
-        offFit?.slope ?? null,
+        offFit,
         onFit?.slope ?? null,
         offSteadyMax,
         caps.get(name),
@@ -1199,7 +1239,7 @@ export async function abCompare({
       const allVerdict =
         skip > 0
           ? abVerdict(
-              offAll?.slope ?? null,
+              offAll,
               onAll?.slope ?? null,
               offMax,
               caps.get(name),
@@ -1363,7 +1403,7 @@ export async function abCompare({
       );
     }
     lines.push(
-      '_FIX EFFECTIVE = the ON rate is at most 20% of the OFF rate; NO EFFECT = at least 80%. A verdict is about the RATE: a first-mount step shows up in the series but not in the rate. Confirm an effective fix on a second round before filing it — one A/B is one sample._',
+      `_FIX EFFECTIVE = the ON rate is at most 20% of the OFF rate; NO EFFECT = at least 80%. FIX EFFECTIVE and PARTIAL also need the OFF arm to show the leak: a positive rate whose fit has r² ≥ ${OFF_FIT_MIN_R2} and whose 95% interval lies above 0, else CANNOT JUDGE. A verdict is about the RATE: a first-mount step shows up in the series but not in the rate. Confirm an effective fix on a second round before filing it — one A/B is one sample._`,
     );
     return toolResult(lines.join('\n'));
   } catch (err) {
@@ -1374,7 +1414,7 @@ export async function abCompare({
 export function registerAbCompare(server: McpServer): void {
   server.tool(
     'memlab_ab_compare',
-    "Judge an A/B round (`hunt_runner --ab`) in one call: run the same probes on the OFF arm and the ON arm, fit each arm against its own cycles, and print one table with per-cycle rates, the ON/OFF ratio and a verdict per metric — FIX EFFECTIVE / PARTIAL / NO EFFECT / CANNOT JUDGE. Each arm's heap total is a row too, production-only beside raw, so a dev-only resize in one arm is not read as that arm growing more; so is the native memory JS pins (`memlab_native_pin_cost`), which no heap total includes, and the runner's `measureUserAgentSpecificMemory` when it recorded one. Each arm's first interval is left out of its fit by default (`skip_intervals`) when the round shows the page load before an arm still settling (a post-GC step, a new isolate) or an arm has 4+ rungs, and the header names what was left out; that warm-up is not a per-cycle rate. " +
+    "Judge an A/B round (`hunt_runner --ab`) in one call: run the same probes on the OFF arm and the ON arm, fit each arm against its own cycles, and print one table with per-cycle rates, the ON/OFF ratio and a verdict per metric — FIX EFFECTIVE / PARTIAL / NO EFFECT / CANNOT JUDGE. FIX EFFECTIVE and PARTIAL need the OFF arm to show the leak: a positive rate whose least-squares fit has r² ≥ 0.5 and whose 95% interval lies above 0; an OFF arm that does not reads CANNOT JUDGE (the leak did not reproduce in the OFF arm), with its r², rate and interval. Each arm's heap total is a row too, production-only beside raw, so a dev-only resize in one arm is not read as that arm growing more; so is the native memory JS pins (`memlab_native_pin_cost`), which no heap total includes, and the runner's `measureUserAgentSpecificMemory` when it recorded one. Each arm's first interval is left out of its fit by default (`skip_intervals`) when the round shows the page load before an arm still settling (a post-GC step, a new isolate) or an arm has 4+ rungs, and the header names what was left out; that warm-up is not a per-cycle rate. " +
       "Reads the arms from run.json `ab`; or pass `control_run_dir` and `fix_run_dir` to compare two single-arm rounds, which also checks that they ran the same build, browser, combos and target cycles, that no arm restarted or changed code mid-ladder, and (with `gate`) that the gate read back OFF in control and ON in the fix, then adds the control round's top growing classes with their rate in each round, an overall verdict and a compact table for a test plan. Probes are `memlab_eval` code assigning a number to `result` (as in `memlab_ladder_probe`); `census` adds built-in `memlab_census` populations. Give a metric a `cap` when the fix bounds a population at a size: a round whose OFF arm never reached the cap cannot show the fix working, and is reported CANNOT JUDGE rather than NO EFFECT.",
     AB_COMPARE_SCHEMA,
     async args => abCompare(args),
