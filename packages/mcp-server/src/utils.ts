@@ -30,6 +30,7 @@ import {
   tickAnalysis,
 } from './analysis-budget.js';
 import {memoryPressureNotice} from './memory-pressure.js';
+import {isModuleRegistryGlobal} from './module-registry.js';
 import {activeSnapshotUsedInScope, snapshotsReadInScope} from './read-scope.js';
 import {compactMarkdownTable} from './terse-output.js';
 import {estimatedFullLength, isSnapshotCut} from './string-identity.js';
@@ -342,16 +343,18 @@ const SCAFFOLDING_GLOBAL_RE = /^__|^\$|debug|Debug|harness|Harness|^_?test/;
  * a diff as "the production retainer chain" it would have been wrong, and no
  * tool objected.
  *
+ * A path through a module-registry global (`isModuleRegistryGlobal`: `__d`,
+ * Haste's and Metro's module define, and the like) gets no note. It IS the
+ * module registry, and `__d` also matches the `^__` scaffolding heuristic, so
+ * without the exemption every `__d -> modulesMap -> …` trace on a capture
+ * that names `Window [JSGlobalObject]` was called debug or test scaffolding.
+ *
  * KNOWN LIMITATION, and do not "fix" it by broadening the match. This only
  * fires on captures that name the global `Window [JSGlobalObject]`. Other
  * captures name it `Window / <url>` with no JSGlobalObject node at all
  * (measured: 0 such nodes in an 892k-node internal-app snapshot), and there the
- * check is blind. Matching those too would be worse than blind: their app code
- * hangs off `Window.__d`, Haste's module define, which is both a direct global
- * property AND a match for the `^__` scaffolding heuristic below — so it would
- * flag the legitimate module registry as test scaffolding on essentially every
- * www trace. A quiet miss is the right failure for a warning whose job is to
- * tell you to distrust a trace.
+ * check is blind. A quiet miss is the right failure for a warning whose job is
+ * to tell you to distrust a trace.
  */
 export function classifyRetainerRoot(
   items: ReadonlyArray<{
@@ -375,6 +378,7 @@ export function classifyRetainerRoot(
       return null;
     }
     const name = hop.edgeName;
+    if (isModuleRegistryGlobal(name)) return null;
     const scaffoldy = SCAFFOLDING_GLOBAL_RE.test(name);
     return (
       `⚠ Rooted on a DIRECT property of the page global (\`${name}\`), not on the ` +

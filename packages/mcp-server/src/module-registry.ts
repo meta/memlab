@@ -30,6 +30,30 @@ export interface ModuleRecord {
   defaultExport: IHeapNode | null;
 }
 
+/**
+ * Page globals through which a bundle's module system holds every module:
+ * Haste's and Metro's define and require (`__d`, `__r`, `require`). A
+ * retainer path that starts at one of them starts at the module registry,
+ * where application state hangs, not at a global a harness attached.
+ * `MEMLAB_MODULE_REGISTRY_GLOBALS=name1,name2` adds a bundler's own names.
+ */
+const MODULE_REGISTRY_GLOBALS: ReadonlySet<string> = new Set([
+  '__d',
+  '__r',
+  'require',
+]);
+
+export function isModuleRegistryGlobal(name: string): boolean {
+  // An unset or comma-ended list splits into '' entries.
+  if (name === '') return false;
+  if (MODULE_REGISTRY_GLOBALS.has(name)) return true;
+  const extra = process.env.MEMLAB_MODULE_REGISTRY_GLOBALS ?? '';
+  return extra
+    .split(',')
+    .map(n => n.trim())
+    .includes(name);
+}
+
 const cache = new WeakMap<IHeapSnapshot, Map<string, ModuleRecord>>();
 
 function isValue(node: IHeapNode): boolean {
