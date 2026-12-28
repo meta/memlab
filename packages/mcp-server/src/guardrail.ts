@@ -793,6 +793,7 @@ export function installAnalysisGuardrail(server: McpServer): void {
         toolArgs.splice(lastIdx, 0, toolAnnotations(name, params));
       }
       const handlerIdx = toolArgs.length - 1;
+      const takesSegment = shape != null && 'segment' in shape;
       const guarded = (...hArgs: unknown[]): Promise<unknown> =>
         runWithOwnBudget(async () => {
           const dev = runDevRoots(hArgs[0]);
@@ -806,8 +807,8 @@ export function installAnalysisGuardrail(server: McpServer): void {
         // otherwise. Read an optional per-call timeout_ms off the params.
         const params = hArgs[0];
         noteRoundRead(params);
-        const spans = spannedIsolates(params);
-        const spanFields = spanningRecordFields(spans);
+        const spans = spannedIsolates(params, takesSegment);
+        const spanFields = spanningRecordFields(spans, params);
         const override =
           params && typeof params === 'object' && 'timeout_ms' in params
             ? (params as {timeout_ms?: unknown}).timeout_ms

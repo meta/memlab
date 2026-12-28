@@ -13,6 +13,7 @@ import type {IHeapNode, IHeapSnapshot} from '@memlab/core';
 import fs from 'fs';
 import path from 'path';
 import {z} from 'zod';
+import {scaffoldOn} from '../harness-profile.js';
 import {getSnapshotByHandle} from '../heap-state.js';
 import {boundedFill} from '../bounded-buffers.js';
 import {excludableFamilies, excludedFamilies} from '../excluded-families.js';
@@ -128,6 +129,8 @@ interface SettlePair {
  * caller, it is the finding: that round cannot tell a leak from a backlog and
  * must be recorded as UNSETTLED.
  */
+const NO_SETTLE_RUNG = 'No settle rung';
+
 function resolveSettlePair(runDir: string): SettlePair | string {
   const snapsDir = path.join(runDir, 'snapshots');
   const dir = fs.existsSync(snapsDir) ? snapsDir : runDir;
@@ -145,7 +148,7 @@ function resolveSettlePair(runDir: string): SettlePair | string {
   );
   if (settled == null) {
     return (
-      `No settle rung (${SETTLE_RUNG_BASENAME}) in ${dir}.\n\n` +
+      `${NO_SETTLE_RUNG} (${SETTLE_RUNG_BASENAME}) in ${dir}.\n\n` +
       'That round was driven without one, so NOTHING in it distinguishes retention ' +
       'from in-flight backlog — two measured sweeps each published a large "leak" ' +
       'that idle then drained by ~99%. Record the round as UNSETTLED rather than as ' +
@@ -906,7 +909,13 @@ export function registerSettleCheck(server: McpServer): void {
           }
           const pair = resolveSettlePair(run_dir);
           if (typeof pair === 'string') {
-            return errorResult(new Error(pair));
+            // With the `process_refusals` scaffold off, a missing settle rung
+            // is answered as UNSETTLED, not refused; the claim check still
+            // rejects a leak claimed without one. Bad input stays an error.
+            return pair.startsWith(NO_SETTLE_RUNG) &&
+              !scaffoldOn('process_refusals')
+              ? toolResult(`**UNSETTLED** — ${pair}`)
+              : errorResult(new Error(pair));
           }
           busyHist = await withSnapshotAt(
             pair.busyPath,

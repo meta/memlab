@@ -36,6 +36,7 @@
 import fs from 'fs';
 import path from 'path';
 import {z} from 'zod';
+import {scaffoldOn} from './harness-profile.js';
 import {snapshotExists} from './snapshot-index.js';
 
 /** How the per-rung cycle axis was obtained, for disclosure in the report. */
@@ -960,9 +961,13 @@ export function resolveLadderInputs(input: {
 } {
   // segment-each.ts runs the tool once per segment before it gets here; a
   // call it did not split (no run_dir) reads the ladder as given.
+  const asked = input.segment === 'each' ? undefined : input.segment;
   const args = {
     ...input,
-    segment: input.segment === 'each' ? undefined : input.segment,
+    // A split ladder is refused unless a segment is named, or read whole when
+    // the `process_refusals` scaffold is off (`harness-profile.ts`).
+    segment:
+      asked ?? (scaffoldOn('process_refusals') ? undefined : ('all' as const)),
   };
   if (args.run_dir != null && args.run_dir !== '') {
     const manifest = loadRunManifest(args.run_dir);

@@ -15,14 +15,20 @@
  * opens with a CAVEATED line, and its `tool_call` record carries the count.
  */
 
+import {scaffoldOn} from './harness-profile.js';
 import {loadRunManifest, ladderSegments} from './run-manifest.js';
 import {resolveRoundDir} from './round-index.js';
 
-/** Isolates a call's `segment: "all"` spans on a split round, else 0. */
-export function spannedIsolates(params: unknown): number {
+/**
+ * Isolates a call's `segment: "all"` spans on a split round, else 0. Only a
+ * tool that takes `segment` reads a ladder by segment, so only its call can
+ * default to `all`.
+ */
+export function spannedIsolates(params: unknown, takesSegment = true): number {
   if (params == null || typeof params !== 'object') return 0;
   const p = params as {segment?: unknown; run_dir?: unknown; round?: unknown};
-  if (p.segment !== 'all') return 0;
+  const segment = takesSegment ? effectiveSegment(p.segment) : p.segment;
+  if (segment !== 'all') return 0;
   // The same round references the guardrail resolves: `run_dir`, else `round`.
   const ref = [p.run_dir, p.round].find(
     r => typeof r === 'string' && r !== '',
@@ -38,6 +44,16 @@ export function spannedIsolates(params: unknown): number {
 }
 
 /** The line a spanning answer opens with. */
+/**
+ * The segment a ladder call reads: the one asked for, else `all` when the
+ * `process_refusals` scaffold is off (`harness-profile.ts`), so a split ladder
+ * is read whole under a CAVEATED line instead of refused.
+ */
+export function effectiveSegment(segment: unknown): unknown {
+  if (segment != null) return segment;
+  return scaffoldOn('process_refusals') ? undefined : 'all';
+}
+
 export function spanningCaveatLine(isolates: number): string {
   return (
     `**CAVEATED — \`segment: "all"\` spans ${isolates} V8 isolates.** The page reloaded mid-run ` +
@@ -49,8 +65,18 @@ export function spanningCaveatLine(isolates: number): string {
 /** The `tool_call` record fields of a spanning call; empty otherwise. */
 export function spanningRecordFields(
   isolates: number,
+  params?: unknown,
 ): Record<string, unknown> {
-  return isolates > 0 ? {caveat: 'CAVEATED', spans_isolates: isolates} : {};
+  if (isolates <= 0) return {};
+  const asked = (params as {segment?: unknown} | null)?.segment;
+  return {
+    caveat: 'CAVEATED',
+    spans_isolates: isolates,
+    // The refusal a profile turned into this caveat, for measuring it.
+    ...(params != null && asked == null
+      ? {refusal_waived: 'split_ladder'}
+      : {}),
+  };
 }
 
 type TextResult = {
