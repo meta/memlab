@@ -71,6 +71,11 @@ globalThis.__fixtureWidgetIndex = new FixtureWidgetIndex(
 // A class that is reachable but has no instances.
 class FixtureUnusedWidget {}
 globalThis.__fixtureUnusedWidget = FixtureUnusedWidget;
+// A function-style class with no instances, and two handlers named alike.
+function FixtureFnUnused() {}
+globalThis.__fixtureFnUnused = FixtureFnUnused;
+globalThis.__fixtureHandlers = [0, 1].map(() => function fixtureHandler() {});
+globalThis.__fixtureLoneHandler = function fixtureLoneHandler() {};
 // Two views of one subtree (a holder and its payload) with more equal-size
 // arrays than any fixed look-back window between them in size-then-scan order:
 // collapse mode must still fold the payload into its holder.
@@ -678,9 +683,15 @@ await shapeCheck(
   'eval iterByClass: instances only, never the class name string',
   async () => {
     const {text} = await call('memlab_eval', {
-      code: "result = [helpers.iterByClass('FixtureWidget').map(n => n.type), helpers.iterByClass('FixtureUnusedWidget').length]",
+      code: "result = [helpers.iterByClass('FixtureWidget').map(n => n.type), helpers.iterByClass('FixtureUnusedWidget').length, helpers.iterByClass('FixtureFnUnused').length, helpers.iterByClass('fixtureHandler').length, helpers.iterByClass('FixtureFnUnused', {type: 'closure'}).length, helpers.iterByClass('fixtureLoneHandler').length]",
     });
-    const [types, unused] = JSON.parse(text.match(/^\[[\s\S]*?^\]$/m)[0]);
+    const [types, unused, fnUnused, handlers, ctor, lone] = JSON.parse(
+      text.match(/^\[[\s\S]*?^\]$/m)[0],
+    );
+    assert(fnUnused === 0, `FixtureFnUnused: ${fnUnused}`);
+    assert(handlers === 2, `fixtureHandler: ${handlers}`);
+    assert(ctor === 1, `FixtureFnUnused as a closure: ${ctor}`);
+    assert(lone === 1, `fixtureLoneHandler: ${lone}`);
     assert(
       types.length === 3 && types.every(t => t === 'object'),
       `FixtureWidget: ${JSON.stringify(types)}`,

@@ -1598,12 +1598,24 @@ export function classInstances(
   className: string,
 ): IHeapNode[] {
   const filtered = nodes.filter(n => !isClassScaffolding(n, className));
-  if (filtered.length > 0) return filtered;
-  // The filter emptied the class. That is right when only certain
+  // The filter can empty the class. That is right when only certain
   // scaffolding was dropped (a class with no live instances counts 0); if
   // anything else was dropped, the heuristic is wrong for this shape, so
-  // hand that back rather than report "not present".
-  return nodes.filter(n => !isCertainScaffolding(n, className));
+  // that is handed back rather than "not present".
+  const found =
+    filtered.length > 0
+      ? filtered
+      : nodes.filter(n => !isCertainScaffolding(n, className));
+  // A lone closure under a constructor-cased name is the class's definition,
+  // not an instance: V8 makes `prototype` lazily, so a function-style class
+  // that was never instantiated has none for the filter to see, and counted
+  // 1 where it has 0. A lowercase name (`onTick`) is a handler, kept even
+  // alone, and two or more closures named alike are a population.
+  return found.length === 1 &&
+    found[0].type === 'closure' &&
+    /^[A-Z]/.test(className)
+    ? []
+    : found;
 }
 
 /**
@@ -5584,7 +5596,11 @@ export async function runEval({
       const all = classNodes(name);
       const typed = want == null ? all : all.filter(n => n.type === want);
       if (opts?.instancesOnly === false) return typed;
-      return classInstances(typed, name);
+      const instances = classInstances(typed, name);
+      // Asked for closures, a lone one named like the class is the answer.
+      return want === 'closure' && instances.length === 0
+        ? typed.filter(n => !isCertainScaffolding(n, name))
+        : instances;
     };
     const byTypename = (name: string): number[] =>
       buildClassTypeIndex().byTypename.get(name) ?? [];
