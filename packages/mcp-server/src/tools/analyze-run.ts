@@ -26,6 +26,8 @@ import {
   clearAllSnapshots,
   evictLeastRecentlyUsed,
   getSessionHandle,
+  holdHandle,
+  isHandleInUse,
   listSnapshots,
   removeSnapshot,
   restoreCurrentHandle,
@@ -247,18 +249,29 @@ function makeRoomForRungs(rungPaths: string[]): SnapshotMetadata[] {
 const RUN_RUNG = /^run_(first|last)(#\d+)?$/;
 
 /**
- * Unload the deep dive's own `run_first`/`run_last`, so a new pair never
- * shares those handles, or the heap, with an earlier call's pair, and a pair
- * whose second rung failed to load is not left half there.
+ * Unload deep-dive rungs: `handles`, else every `run_first`/`run_last` pair an
+ * earlier call left, so a new pair does not share the heap with it and a pair
+ * whose second rung failed to load is not left half there. A rung another
+ * running call still reads stays; that call drops it.
  */
-export function dropRunRungs(): SnapshotMetadata[] {
-  const old = listSnapshots().filter(m => RUN_RUNG.test(m.handle));
+export function dropRunRungs(handles?: readonly string[]): SnapshotMetadata[] {
+  const old = listSnapshots().filter(
+    m =>
+      (handles != null
+        ? handles.includes(m.handle)
+        : RUN_RUNG.test(m.handle)) && !isHandleInUse(m.handle),
+  );
   for (const m of old) removeSnapshot(m.handle);
   return old;
 }
 
-/** Load a snapshot file and register it under `alias`, keeping the others. */
-async function loadRung(filePath: string, alias: string): Promise<void> {
+/**
+ * Load a snapshot file and register it under `alias`, keeping the others.
+ * Returns the handle it got: `alias` once a capture has been read under that
+ * name is `alias#2`, and so on, so a second round's rung is never named like
+ * the first round's.
+ */
+async function loadRung(filePath: string, alias: string): Promise<string> {
   const snapshot = await getFullHeapFromFile(filePath);
   let nodeCount = 0;
   let totalSize = 0;
@@ -270,7 +283,7 @@ async function loadRung(filePath: string, alias: string): Promise<void> {
   snapshot.edges.forEach(() => {
     edgeCount++;
   });
-  setSnapshot(
+  return setSnapshot(
     snapshot,
     filePath,
     {
@@ -281,7 +294,7 @@ async function loadRung(filePath: string, alias: string): Promise<void> {
       env: 'browser',
     },
     {alias, replace: false},
-  );
+  ).handle;
 }
 
 /**
@@ -581,7 +594,16 @@ export function registerAnalyzeRun(server: McpServer): void {
         // ---- Step 2+: two rungs resident ----
         let unloaded: Array<{handle: string; filePath: string}> = [];
         let loaded = false;
+        const rungHandles: string[] = [];
+        // Held from the moment each rung is loaded, so a concurrent call
+        // cannot unload the first while this one loads the second.
+        const holds: Array<() => void> = [];
         const previousActive = getSessionHandle();
+        const releaseRungs = () => {
+          for (const release of holds) release();
+          dropRunRungs(rungHandles);
+          restoreCurrentHandle(previousActive);
+        };
         if (skip_deep_dive) {
           unanalyzed.push(
             'owner attribution, detached-DOM population diff and artifact classification (skip_deep_dive was set)',
@@ -592,8 +614,14 @@ export function registerAnalyzeRun(server: McpServer): void {
             ...makeRoomForRungs([first.path, last.path]),
           ];
           try {
-            await loadRung(first.path, 'run_first');
-            await loadRung(last.path, 'run_last');
+            for (const [rung, alias] of [
+              [first, 'run_first'],
+              [last, 'run_last'],
+            ] as const) {
+              const handle = await loadRung(rung.path, alias);
+              rungHandles.push(handle);
+              holds.push(holdHandle(handle));
+            }
             loaded = true;
           } catch (err) {
             out.push(
@@ -607,14 +635,15 @@ export function registerAnalyzeRun(server: McpServer): void {
 
           restoreCurrentHandle(previousActive);
           if (loaded) {
-            const steps = await runWithBorrowedHandle('run_last', async () => [
+            const [firstHandle, lastHandle] = rungHandles;
+            const steps = await runWithBorrowedHandle(lastHandle, async () => [
               '## 2. Who owns the growth',
               '',
               await runTool(
                 'memlab_explain_delta',
                 {
-                  baseline_handle: 'run_first',
-                  target_handle: 'run_last',
+                  baseline_handle: firstHandle,
+                  target_handle: lastHandle,
                   limit: 12,
                   min_delta_bytes: 65536,
                   include_artifacts: false,
@@ -628,8 +657,8 @@ export function registerAnalyzeRun(server: McpServer): void {
               await runTool(
                 'memlab_population_diff',
                 {
-                  baseline_handle: 'run_first',
-                  target_handle: 'run_last',
+                  baseline_handle: firstHandle,
+                  target_handle: lastHandle,
                   population: 'detached',
                   group_by: 'owner',
                   limit: 15,
@@ -662,14 +691,10 @@ export function registerAnalyzeRun(server: McpServer): void {
                 unanalyzed,
               ),
               '',
-            ]).finally(() => {
-              dropRunRungs();
-              restoreCurrentHandle(previousActive);
-            });
+            ]).finally(releaseRungs);
             out.push(...steps);
           } else {
-            dropRunRungs();
-            restoreCurrentHandle(previousActive);
+            releaseRungs();
           }
         }
 

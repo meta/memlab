@@ -158,7 +158,7 @@ function activeHandle(): string | null {
     loaded.get(borrow.handle)?.snapshot !== borrow.snapshot
   ) {
     throw new Error(
-      `Snapshot "${borrow.handle}", which this call was reading, was unloaded while the call ran (memlab_unload_snapshot). Run the call again.`,
+      `Snapshot "${borrow.handle}", which this call was reading, was unloaded while the call ran (memlab_snapshots unload, or memory pressure). Run the call again.`,
     );
   }
   return borrow.handle;
@@ -331,6 +331,28 @@ export function pinHandle(handle: string | null): void {
 /** True while a borrow or a saved session handle depends on `handle`. */
 export function isPinned(handle: string): boolean {
   return pinned.has(handle);
+}
+
+/** True while a running call borrows `handle` or something pins it. */
+export function isHandleInUse(handle: string): boolean {
+  return borrowCounts.has(handle) || pinned.has(handle);
+}
+
+/**
+ * Keep `handle` for a call that loaded it and will read it later: it counts
+ * as borrowed and pinned until `release`, so another call's cleanup, an
+ * eviction for room or an unload of everything leaves it in place.
+ */
+export function holdHandle(handle: string): () => void {
+  pinHandle(handle);
+  borrowCounts.set(handle, (borrowCounts.get(handle) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    endBorrow(handle);
+    unpinHandle(handle);
+  };
 }
 
 export function unpinHandle(handle: string | null): void {

@@ -2123,6 +2123,43 @@ await shapeCheck(
   },
 );
 
+await shapeCheck(
+  "analyze_run: a second round's deep dive runs, after another round and alongside it",
+  async () => {
+    // Every round names its rungs alike; each round here is its own copy.
+    const round = name => {
+      const dir = path.join(tmp, name);
+      fs.mkdirSync(dir, {recursive: true});
+      const rungs = [nodeSnapshot, nodeSnapshotLater].map((src, i) => {
+        const file = path.join(dir, `rung_0${i}.heapsnapshot`);
+        fs.copyFileSync(src, file);
+        return {index: i, path: file, cycles: i * 10};
+      });
+      fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify({rungs}));
+      return dir;
+    };
+    const ran = text =>
+      /## 2\. Who owns the growth/.test(text) &&
+      !/unloaded while the call ran|Both snapshots must be resident/.test(text);
+    const first = await call('memlab_analyze_run', {
+      run_json: round('round-a'),
+    });
+    assert(ran(first.text), first.text.slice(0, 1500));
+    const second = await call('memlab_analyze_run', {
+      run_json: round('round-b'),
+    });
+    assert(ran(second.text), second.text.slice(0, 1500));
+    const both = await Promise.all(
+      ['round-c', 'round-d'].map(name =>
+        call('memlab_analyze_run', {run_json: round(name)}),
+      ),
+    );
+    for (const {text} of both) assert(ran(text), text.slice(0, 1500));
+    const resident = (await call('memlab_snapshots', {})).text;
+    assert(!/run_(first|last)/.test(resident), resident);
+  },
+);
+
 child.kill();
 fs.rmSync(tmp, {recursive: true, force: true});
 
