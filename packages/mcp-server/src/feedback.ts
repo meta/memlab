@@ -161,6 +161,21 @@ export function withFeedbackPointer(
   };
 }
 
+/**
+ * Names a file that takes each submission instead of the session records. The
+ * leak-hunt arena sets it for its sessions and posts one digest of them all,
+ * so a batch of benchmark sessions does not file one submission each.
+ */
+export const FEEDBACK_FILE_ENV = 'MEMLAB_FEEDBACK_FILE';
+
+/** `MEMLAB_FEEDBACK_FILE`, when set. */
+export function feedbackFile(
+  env: Record<string, string | undefined> = process.env,
+): string | null {
+  const named = env[FEEDBACK_FILE_ENV];
+  return named != null && named !== '' ? named : null;
+}
+
 /** Names the directory of host-local feedback copies (tests, other homes). */
 export const FEEDBACK_LOCAL_DIR_ENV = 'MEMLAB_FEEDBACK_LOCAL_DIR';
 

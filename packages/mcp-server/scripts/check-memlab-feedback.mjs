@@ -198,6 +198,36 @@ test('a second submission adds a record, never replaces the first', async () => 
   assert.equal(feedback.feedbackSubmissions(), 2);
 });
 
+test('MEMLAB_FEEDBACK_FILE takes the submission instead of the records', async () => {
+  const held = path.join(tmp(), 'nested', 'feedback.jsonl');
+  process.env.MEMLAB_FEEDBACK_FILE = held;
+  try {
+    const r = await call('memlab_feedback', {
+      text: '- `memlab_eval` choked on "secret chat text".\n- two',
+      areas: ['correctness'],
+    });
+    assert.equal(r.isError, false, r.text);
+    assert.match(r.text, /2 suggestion\(s\)/);
+    assert.match(r.text, /not sent on its own/);
+    await call('memlab_feedback', {text: '- three'});
+  } finally {
+    delete process.env.MEMLAB_FEEDBACK_FILE;
+  }
+  assert.deepEqual(records(), []);
+  const lines = fs
+    .readFileSync(held, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map(l => JSON.parse(l));
+  assert.equal(lines.length, 2);
+  assert.doesNotMatch(lines[0].text, /secret chat text/);
+  assert.deepEqual(lines[0].areas, ['correctness']);
+  assert.equal(lines[0].suggestions, 2);
+  assert.equal(lines[1].text, '- three');
+  assert.equal(fs.statSync(held).mode & 0o777, 0o600);
+  assert.equal(feedback.feedbackSubmissions(), 2);
+});
+
 test('round_dir attaches the round, as other kinds name it', async () => {
   const dir = path.join(tmp(), 'r77');
   fs.mkdirSync(path.join(dir, 'snapshots'), {recursive: true});

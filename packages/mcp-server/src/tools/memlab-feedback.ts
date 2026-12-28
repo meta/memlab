@@ -16,8 +16,10 @@ import {
   countSuggestions,
   detectRuntime,
   FEEDBACK_AREAS,
+  FEEDBACK_FILE_ENV,
   FEEDBACK_PROMPT,
   MAX_FEEDBACK_CHARS,
+  feedbackFile,
   noteFeedbackSubmitted,
   unknownAreas,
   writeFeedbackLocalCopy,
@@ -142,6 +144,32 @@ export function registerMemlabFeedback(server: McpServer): void {
           round = roundOf(dir);
         }
         const note = scrubNote(text, MAX_FEEDBACK_CHARS);
+        const held = feedbackFile();
+        if (held != null) {
+          const suggestions = countSuggestions(note.text);
+          try {
+            fs.mkdirSync(path.dirname(held), {recursive: true, mode: 0o700});
+            fs.appendFileSync(
+              held,
+              JSON.stringify({
+                at: new Date().toISOString(),
+                text: note.text,
+                ...(areas.length > 0 ? {areas} : {}),
+                suggestions,
+              }) + '\n',
+              {mode: 0o600},
+            );
+          } catch (err) {
+            return errorResult(
+              `The feedback could not be written to \`${FEEDBACK_FILE_ENV}\` (${err instanceof Error ? err.message : String(err)}); call memlab_feedback again.`,
+            );
+          }
+          noteFeedbackSubmitted();
+          return toolResult(
+            `Kept your feedback for the digest of this batch of sessions: ${suggestions} suggestion(s). Whatever launched this session posts one feedback for the whole batch, so this one is not sent on its own.`,
+            null,
+          );
+        }
         if (recordFiles().length === 0) {
           noteFeedbackSubmitted();
           const lines = [
