@@ -1325,7 +1325,7 @@ function siblingWorkstreamIndexes(
  */
 export function findingIndexEmptyBanner(indexPath: string): string {
   return (
-    `> ⚠️ **The findings index at \`${indexPath}\` is EMPTY, so every \`NEW\` below means "not in an empty list" and carries no information.** ` +
+    `> ⚠️ **The findings index at \`${indexPath}\` has no findings for this app (only the built-in artifact families), so every \`NEW\` below means "not in an empty list" and carries no information.** ` +
     'Seed it with `memlab_finding_index({action: "import"})` before trusting any verdict here. ' +
     'An unseeded index is how a round spends itself re-deriving a finding that was already filed and already fixed.'
   );
@@ -2816,15 +2816,21 @@ export function registerFindingIndex(server: McpServer): void {
             // to a real one, and it has already sent a round off to re-derive a
             // documented, already-fixed finding. Say so at the point of use.
             const indexSize = Object.keys(index.findings).length;
-            const siblings = !hasAppHistory(index)
+            const unseeded = !hasAppHistory(index);
+            // Built-in artifact families are in every index; they say nothing
+            // about this app, so they are counted apart from its findings.
+            const builtins = Object.values(index.findings).filter(
+              f => f.first_seen_round === 'builtin',
+            ).length;
+            const siblings = unseeded
               ? siblingWorkstreamIndexes(indexPath)
               : [];
-            const unreliable = !hasAppHistory(index)
+            const unreliable = unseeded
               ? [
                   '',
-                  `> ⚠️ **The index at \`${indexPath}\` is EMPTY, so this verdict carries no information.** ` +
-                    'Every candidate reads as NEW. Seed the workstream history with ' +
-                    '`action: "import"` before treating a NEW here as evidence of anything.',
+                  `> ⚠️ **The index at \`${indexPath}\` has no findings for this app** (only the ${formatNumber(builtins)} built-in artifact families, and none matches), **so it cannot say whether this is new.** ` +
+                    'Seed the workstream history with ' +
+                    '`action: "import"` before reading anything from a `check`; until then, record `not_known_artifact` as unavailable.',
                   ...(siblings.length > 0
                     ? [
                         '>',
@@ -2895,23 +2901,29 @@ export function registerFindingIndex(server: McpServer): void {
               matches: [
                 {
                   fingerprint,
-                  verdict: 'NEW',
+                  verdict: unseeded ? 'UNAVAILABLE' : 'NEW',
                   classes: growing_classes.map(c => recordLabel(c, 'object')),
-                  index_empty: !hasAppHistory(index),
+                  index_empty: unseeded,
                   possibly_same: near.map(({f}) => f.fingerprint),
                 },
               ],
             });
+            const what =
+              identity.kind != null ? `${identity.kind} key` : 'retainer path';
             return result(
               [
-                `## NEW finding — fingerprint \`${fingerprint}\``,
+                unseeded
+                  ? `## UNAVAILABLE — no app history to check against (fingerprint \`${fingerprint}\`)`
+                  : `## NEW finding — fingerprint \`${fingerprint}\``,
                 '',
                 `Signature: \`${signature}\``,
                 ...unreliable,
                 '',
-                `No previous round in this index (${formatNumber(indexSize)} finding(s)) recorded this ` +
-                  `${identity.kind != null ? `${identity.kind} key` : 'retainer path'} with this class set. Confirm it, then \`action: "record"\` so the next ` +
-                  'round recognizes it.',
+                unseeded
+                  ? `Nothing to compare this ${what} with. Once it is confirmed, \`action: "record"\` it so the next round can recognize it.`
+                  : `No previous round in this index (${formatNumber(indexSize - builtins)} app finding(s), plus ${formatNumber(builtins)} built-in artifact families) recorded this ` +
+                    `${what} with this class set. Confirm it, then \`action: "record"\` so the next ` +
+                    'round recognizes it.',
                 '',
                 indexPathLine,
                 ...nearLines,

@@ -82,6 +82,27 @@ const fingerprintIn = text => text.match(/`([0-9a-f]{12})`/)[1];
 const stored = () =>
   Object.values(JSON.parse(fs.readFileSync(indexFile)).findings);
 
+test('check on an index with no app findings is UNAVAILABLE, not NEW', async () => {
+  const {text} = await call({action: 'check', retainer_path: PATH_A});
+  assert.match(text, /^## UNAVAILABLE — no app history/m, text);
+  assert.doesNotMatch(text, /NEW finding|is EMPTY|\(\d+ finding\(s\)\)/);
+  assert.match(
+    text,
+    /no findings for this app\*\* \(only the \d+ built-in artifact families/,
+  );
+  await call({action: 'record', retainer_path: PATH_A, round: 'r1'});
+  const other = await call({
+    action: 'check',
+    retainer_path: 'Window -> other (property) -> Thing',
+  });
+  assert.match(other.text, /^## NEW finding/m, other.text);
+  assert.match(
+    other.text,
+    /\(1 app finding\(s\), plus \d+ built-in artifact families\)/,
+  );
+  assert.doesNotMatch(other.text, /no findings for this app/);
+});
+
 test('record fixed with commits only: the A/B warning, not the no-gate one', async () => {
   const {text} = await call({
     action: 'record',
