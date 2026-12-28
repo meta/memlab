@@ -1,0 +1,86 @@
+{
+  "about": "The harness scaffold registry (design doc tab 15, R3 and 15.5 E). Each scaffold group the server can turn off (src/harness-profile.ts) is a hypothesis: it was added for a model, it is measured on the leak-hunt arena, and its expiry date forces a re-measure. `state` is the lifecycle step: mandatory, default, available (off by default, on request) or retired. Checked by scripts/check-scaffold-registry.mjs. Scaffolds registered before records named a model (2026-12-26) have `added_for` \"unrecorded\".",
+  "scaffolds": [
+    {
+      "id": "specialists",
+      "layer": "guidance",
+      "state": "default",
+      "summary": "About 180 specialist tools on by default beside the heap engine; off, the lean toolset and memlab_tools({enable}).",
+      "added_for": "unrecorded",
+      "diffs": [],
+      "owner": "memory_lab",
+      "expires": "2027-03-31",
+      "code": [
+        "src/toolsets.ts"
+      ],
+      "measured": []
+    },
+    {
+      "id": "pointers",
+      "layer": "guidance",
+      "state": "default",
+      "summary": "Next-call pointers, suggested next steps and specialist routes appended to answers.",
+      "added_for": "unrecorded",
+      "diffs": [],
+      "owner": "memory_lab",
+      "expires": "2027-03-31",
+      "code": [
+        "src/terse-output.ts",
+        "src/utils.ts",
+        "src/steering.ts"
+      ],
+      "measured": []
+    },
+    {
+      "id": "digests",
+      "layer": "guidance",
+      "state": "default",
+      "summary": "A standing note shown once per session and replaced by a pointer line after that.",
+      "added_for": "unrecorded",
+      "diffs": [],
+      "owner": "memory_lab",
+      "expires": "2027-03-31",
+      "code": [
+        "src/guardrail.ts"
+      ],
+      "measured": []
+    },
+    {
+      "id": "job_polling",
+      "layer": "guidance",
+      "state": "default",
+      "summary": "A ladder call predicted over 90 s becomes a background job the caller polls with memlab_job_status.",
+      "added_for": "unrecorded",
+      "diffs": [],
+      "owner": "memory_lab",
+      "expires": "2027-03-31",
+      "code": [
+        "src/auto-job.ts",
+        "src/guardrail.ts"
+      ],
+      "measured": []
+    },
+    {
+      "id": "process_refusals",
+      "layer": "guidance",
+      "state": "default",
+      "summary": "A split ladder without a segment, and a settle check without a settle rung, are refused inside the tool rather than checked on the claim.",
+      "added_for": "unrecorded",
+      "diffs": [
+        "D118962209"
+      ],
+      "owner": "memory_lab",
+      "expires": "2027-03-31",
+      "code": [
+        "src/run-manifest.ts",
+        "src/spanning-caveat.ts",
+        "src/tools/settle-check.ts"
+      ],
+      "refusals": [
+        "split_ladder",
+        "no_settle_rung"
+      ],
+      "measured": []
+    }
+  ]
+}
