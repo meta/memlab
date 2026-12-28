@@ -71,6 +71,7 @@ export type RecordKind =
   | 'optimization'
   | 'retainer_trace'
   | 'finding_note'
+  | 'finding_claim'
   | 'memlab_feedback'
   | 'tool_call';
 

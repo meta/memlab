@@ -33,6 +33,7 @@ import {z} from 'zod';
 import {GATE_RULE, type GateResult} from '../leak-gate.js';
 import {splitClassKey} from './sequence-analysis.js';
 import {lastDeltaCell, shapeCell} from '../ladder-shape.js';
+import {noteRecord, recordLabel} from '../session-record.js';
 import {structuredResult} from '../structured.js';
 import {
   clampLabel,
@@ -179,6 +180,93 @@ export function validateFinding(finding: unknown): string[] {
     }
   }
   return problems;
+}
+
+/** The evidence a ladder-backed leak gate gave one claim, as recorded. */
+export interface ClaimGate {
+  pass: boolean;
+  ambiguous?: boolean;
+  rows: ReadonlyArray<
+    Pick<VerdictRow, 'kind' | 'series' | 'settle' | 'shape' | 'gate'>
+  >;
+}
+
+const CLAIMS = Object.keys(MUST_MEASURE);
+
+function claimLabel(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() !== ''
+    ? recordLabel(value.trim().slice(0, 256), 'object')
+    : null;
+}
+
+/**
+ * The `finding_claim` record of one `memlab_validate_finding` call: the
+ * claim, each declared check's status, and what the leak gate measured on
+ * the ladder, so a verifier outside the session can check the claim against
+ * the round's own records (design doc tab 15, 15.5 B). Statuses, counts and
+ * check ids only: no evidence or reason text, and the population and
+ * fingerprint go through `recordLabel` like every other class name.
+ */
+export function claimRecordData(
+  finding: unknown,
+  problems: readonly string[] | null,
+  gate: ClaimGate | null,
+  params: {key?: string; population?: string; segment?: number},
+): Record<string, unknown> {
+  const f = (finding ?? {}) as Record<string, unknown>;
+  const claim =
+    typeof f.claim === 'string' && CLAIMS.includes(f.claim) ? f.claim : null;
+  const checks =
+    f.checks != null && typeof f.checks === 'object'
+      ? (f.checks as Record<string, unknown>)
+      : {};
+  const statuses: Record<string, string> = {};
+  for (const id of [...Object.keys(FINDING_CHECKS), 'fix_verdict']) {
+    const status = (checks[id] as {status?: unknown} | undefined)?.status;
+    if (typeof status === 'string' && STATUSES.includes(status)) {
+      statuses[id] = status;
+    }
+  }
+  const fixResult = (checks.fix_verdict as {result?: unknown} | undefined)
+    ?.result;
+  const row = gate?.rows.length === 1 ? gate.rows[0] : null;
+  return {
+    claim,
+    population:
+      claimLabel(params.population) ??
+      claimLabel(params.key) ??
+      claimLabel(f.population) ??
+      claimLabel(f.key) ??
+      claimLabel(f.class),
+    fingerprint: claimLabel(f.fingerprint),
+    checks: statuses,
+    ...(typeof fixResult === 'string'
+      ? {fix_confirmed: /FIX CONFIRMED/i.test(fixResult)}
+      : {}),
+    declared:
+      problems == null ? null : problems.length === 0 ? 'VALID' : 'INVALID',
+    problems: problems?.length ?? 0,
+    gate:
+      gate == null
+        ? null
+        : {
+            verdict: gate.pass ? 'PASS' : gate.ambiguous ? 'AMBIGUOUS' : 'FAIL',
+            populations: gate.rows.length,
+            ...(row != null
+              ? {
+                  kind: row.kind,
+                  classification: row.gate.classification,
+                  failed: row.gate.reasons.map(r => r.id),
+                  shape: row.shape.shape,
+                  last_interval_delta: row.shape.lastDelta,
+                  settle_kept: row.shape.settleKept,
+                  rungs: row.series.length,
+                  settle: row.settle != null,
+                }
+              : {}),
+            segment: params.segment ?? null,
+          },
+  };
 }
 
 const KINDS = [
@@ -560,7 +648,8 @@ export function registerValidateFinding(server: McpServer): void {
           '; ',
         )}; a "fixed" claim also declares \`fix_verdict\`, whose result must say FIX CONFIRMED. ` +
       'A "leak" or "fixed" claim needs reproduced, at_rest, retainer_path and per_cycle_rate MEASURED, and production_like measured or not applicable with a reason. An empty query result is unavailable, not a negative. ' +
-      'That part returns VALID or INVALID with each problem; it checks what the write-up declares, not whether the measurements are right. Pass either part or both.',
+      'That part returns VALID or INVALID with each problem; it checks what the write-up declares, not whether the measurements are right. Pass either part or both. ' +
+      "Each call records a `finding_claim` (the claim, each check's status and what the gate measured; no evidence or reason text), which the runs app checks against the round's own records.",
     {
       finding: z
         .record(z.string(), z.unknown())
@@ -595,9 +684,10 @@ export function registerValidateFinding(server: McpServer): void {
           out.push(...gate.lines);
         }
         let problems: string[] | null = null;
+        const value: unknown = declared
+          ? (finding ?? JSON.parse(fs.readFileSync(path as string, 'utf8')))
+          : null;
         if (declared) {
-          const value: unknown =
-            finding ?? JSON.parse(fs.readFileSync(path as string, 'utf8'));
           problems = validateFinding(value);
           const title =
             typeof (value as {title?: unknown})?.title === 'string'
@@ -620,6 +710,11 @@ export function registerValidateFinding(server: McpServer): void {
                 ]),
           );
         }
+        noteRecord(
+          'memlab_validate_finding',
+          'finding_claim',
+          claimRecordData(value, problems, gate, params),
+        );
         if (gate == null) return toolResult(out.join('\n'));
         return structuredResult(out.join('\n'), {
           verdict: gate.pass ? 'PASS' : gate.ambiguous ? 'AMBIGUOUS' : 'FAIL',
