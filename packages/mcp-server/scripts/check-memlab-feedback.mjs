@@ -241,15 +241,30 @@ test('long feedback is cut to 32,000 characters and says so', async () => {
   assert.ok(rec.data.text.length <= feedback.MAX_FEEDBACK_CHARS);
 });
 
-test('with recording off nothing is written and the reply says so', async () => {
+test('with recording off nothing is sent: the text is saved here and the reply says where to share it', async () => {
   delete process.env.MEMLAB_RECORD_FILE;
   resetRecordFilesForTests();
-  const pointer = await call('memlab_leak_report');
-  assert.doesNotMatch(pointer.text, /memlab_feedback/);
-  const r = await call('memlab_feedback', {text: '- x'});
-  assert.equal(r.isError, false);
-  assert.match(r.text, /Recording is off/);
-  assert.doesNotMatch(r.text, /unhashed/);
+  const dir = tmp();
+  process.env[feedback.FEEDBACK_LOCAL_DIR_ENV] = dir;
+  try {
+    const pointer = await call('memlab_leak_report');
+    assert.doesNotMatch(pointer.text, /memlab_feedback/);
+    const text = '- `memlab_eval` timed out on "a quoted value".';
+    const r = await call('memlab_feedback', {text});
+    assert.equal(r.isError, false, r.text);
+    assert.match(r.text, /Recording is off/);
+    assert.match(r.text, /nothing was sent/);
+    assert.ok(r.text.includes('https://github.com/meta/memlab/issues'), r.text);
+    const local = /saved on this host \(owner-only\): (\S+)$/m.exec(
+      r.text,
+    )?.[1];
+    assert.ok(local != null, r.text);
+    assert.equal(path.dirname(local), dir);
+    assert.equal(fs.readFileSync(local, 'utf8').includes(text), true);
+    assert.equal(fs.readdirSync(process.env.MEMLAB_RECORDS_DIR).length, 0);
+  } finally {
+    delete process.env[feedback.FEEDBACK_LOCAL_DIR_ENV];
+  }
 });
 
 test('the unhashed text stays on this host, owner-only, and no record names it', async () => {

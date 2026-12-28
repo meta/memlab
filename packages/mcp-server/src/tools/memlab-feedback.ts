@@ -36,6 +36,9 @@ import {
 } from '../session-record.js';
 import {errorResult, toolResult} from '../utils.js';
 
+/** Where feedback goes when this host records no sessions. */
+export const FEEDBACK_ISSUES_URL = 'https://github.com/meta/memlab/issues';
+
 /** Input characters read; the record keeps `MAX_FEEDBACK_CHARS` of them. */
 const MAX_INPUT_CHARS = 200_000;
 
@@ -62,7 +65,7 @@ function roundDirOf(dir: string): string {
 export function registerMemlabFeedback(server: McpServer): void {
   server.tool(
     'memlab_feedback',
-    `Before you finish a session that used memlab: send your suggestions for improving memlab (the MCP server, its skills/plugin, the leak-hunt harness). They are recorded with the session's records and reach the leak-hunt runs app; each call is one more submission, never a replacement. \`memlab_feedback({prompt: true})\` returns what to cover and records nothing. The text is scrubbed before it leaves the host: URLs, email addresses, quoted strings and long ids become short hashes, so name tools, classes and counts, never page content. The unhashed text is kept only on this host, owner-only, at the path the answer names (\`~/.memlab-mcp/feedback-local/\`), for triage there. What to cover: "${FEEDBACK_PROMPT}"`,
+    `Before you finish a session that used memlab: send your suggestions for improving memlab (the MCP server, its skills/plugin, the leak-hunt harness). Where this host records sessions, they are recorded with the session's records; each call is one more submission, never a replacement. Where it records none, nothing is sent: the text is saved on this host and the answer names the file and where to open an issue with it. \`memlab_feedback({prompt: true})\` returns what to cover and records nothing. A recorded text is scrubbed before it leaves the host: URLs, email addresses, quoted strings and long ids become short hashes, so name tools, classes and counts, never page content. The unhashed text is kept only on this host, owner-only, at the path the answer names (\`~/.memlab-mcp/feedback-local/\`). What to cover: "${FEEDBACK_PROMPT}"`,
     {
       prompt: z
         .boolean()
@@ -138,14 +141,26 @@ export function registerMemlabFeedback(server: McpServer): void {
           }
           round = roundOf(dir);
         }
+        const note = scrubNote(text, MAX_FEEDBACK_CHARS);
         if (recordFiles().length === 0) {
           noteFeedbackSubmitted();
-          return toolResult(
-            'Recording is off on this host (no records file and no uploader), so the feedback was not recorded. Nothing was sent.',
-            null,
-          );
+          const lines = [
+            'Recording is off on this host (no records file and no uploader), so the feedback was not recorded and nothing was sent.',
+          ];
+          try {
+            const local = writeFeedbackLocalCopy(text, note.text);
+            lines.push(
+              `It is saved on this host (owner-only): ${local}`,
+              `To share it with the memlab maintainers, open an issue at ${FEEDBACK_ISSUES_URL} with it, after checking it holds no app content or user data.`,
+            );
+          } catch (err) {
+            lines.push(
+              `It could not be saved on this host: ${err instanceof Error ? err.message : String(err)}.`,
+              `To share it with the memlab maintainers, open an issue at ${FEEDBACK_ISSUES_URL}.`,
+            );
+          }
+          return toolResult(lines.join('\n'), null);
         }
-        const note = scrubNote(text, MAX_FEEDBACK_CHARS);
         const suggestions = countSuggestions(note.text);
         const written = noteRecord(
           'memlab_feedback',
@@ -173,7 +188,7 @@ export function registerMemlabFeedback(server: McpServer): void {
             (round != null
               ? `, with round \`${round.label ?? round.key}\``
               : ", as this session's") +
-            '. It is uploaded with the records and appears in the runs app.',
+            '. It goes with the session records.',
         ];
         if (suggestions === 0) {
           lines.push(

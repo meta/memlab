@@ -179,8 +179,11 @@ assistant to load it.
 Before a session that used memlab ends, the assistant is asked to send its
 suggestions for improving memlab with `memlab_feedback`
 (`memlab_feedback({prompt: true})` shows what to cover). Where the server
-records sessions, they are kept with its session records; elsewhere nothing
-is sent.
+records sessions, they are kept with its session records. Elsewhere nothing
+is sent: the suggestions are saved on your machine, under
+`~/.memlab-mcp/feedback-local/`, and the answer names the file. To share
+them, open an issue at [github.com/meta/memlab/issues](https://github.com/meta/memlab/issues)
+after checking they hold no app content or user data.
 
 ## Learn More
 
