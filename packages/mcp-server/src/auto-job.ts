@@ -10,6 +10,7 @@
 
 import fs from 'fs';
 import {z} from 'zod';
+import {scaffoldOn} from './harness-profile.js';
 import {findResidentByPath} from './heap-state.js';
 import {loadRunManifest} from './run-manifest.js';
 import {resolveRungSelectors, type RungSelector} from './rung-select.js';
@@ -80,6 +81,22 @@ export function backgroundParam() {
     .optional()
     .describe(
       'Default: run as a background job when the rungs left to parse predict more than 90 s, and return a job id at once (collect with `memlab_job_status({job_id, wait_s: 90})`). `false` always runs in the foreground; `true` always starts a job.',
+    );
+}
+
+/**
+ * `wait_s` on the tools that can become background jobs: the caller's own
+ * bound on how long the call may block, so a job that finishes in time is
+ * answered inline instead of by a second, polling call.
+ */
+export function waitParam(maxSeconds: number) {
+  return z
+    .number()
+    .min(0)
+    .max(maxSeconds)
+    .optional()
+    .describe(
+      `Seconds you are willing to wait (up to ${maxSeconds}) when this call runs as a background job: a job that finishes within them is answered here with its full result, else you get its job id. Unset, a job returns its id at once.`,
     );
 }
 
@@ -223,6 +240,11 @@ export function shouldAutoJob(
   if (p.background === false || p.async === false) return null;
   // A tool with its own `async` starts its own job.
   if (p.async === true) return null;
+  // The `job_polling` scaffold off (`harness-profile.ts`): a job only when the
+  // caller asks for one or sets how long it will wait.
+  if (p.background !== true && p.wait_s == null && !scaffoldOn('job_polling')) {
+    return null;
+  }
   const cached = scanCached.get(name);
   const est = estimateRungReads(
     rungFilesOf(p),

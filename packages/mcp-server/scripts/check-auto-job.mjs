@@ -293,3 +293,21 @@ test("a job's error, timeout and duration count in session_usage", async () => {
   assert.equal(ab.count, 1);
   assert.ok(ab.lastMs >= 190, `${ab.lastMs} ms`);
 });
+
+test('with job polling off, a call becomes a job only when it asks for one or sets wait_s', () => {
+  process.env.MEMLAB_SCAFFOLDS_OFF = 'job_polling';
+  try {
+    assert.equal(shouldAutoJob('memlab_ladder_probe', {paths: [a, b]}), null);
+    assert.notEqual(
+      shouldAutoJob('memlab_ladder_probe', {paths: [a, b], wait_s: 30}),
+      null,
+    );
+    assert.notEqual(
+      shouldAutoJob('memlab_ladder_probe', {paths: [a, b], background: true}),
+      null,
+    );
+  } finally {
+    delete process.env.MEMLAB_SCAFFOLDS_OFF;
+  }
+  assert.notEqual(shouldAutoJob('memlab_ladder_probe', {paths: [a, b]}), null);
+});

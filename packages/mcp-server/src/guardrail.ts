@@ -28,8 +28,15 @@ import {
   backgroundByDefault,
   backgroundParam,
   shouldAutoJob,
+  waitParam,
 } from './auto-job.js';
-import {jobKey, runningJobFor, startJob} from './tools/jobs.js';
+import {
+  jobKey,
+  MAX_STATUS_WAIT_MS,
+  runningJobFor,
+  startJob,
+  waitForJob,
+} from './tools/jobs.js';
 import {
   noteAnswered,
   noteCallStarted,
@@ -771,6 +778,9 @@ export function installAnalysisGuardrail(server: McpServer): void {
       ) {
         shape.background = backgroundParam();
       }
+      if (shape != null && AUTO_JOB_TOOLS.has(name) && !('wait_s' in shape)) {
+        shape.wait_s = waitParam(MAX_STATUS_WAIT_MS / 1000);
+      }
       recordToolHandler(name, inner, shape);
       if (shape != null) params = Object.keys(shape);
       // tool(name, [description,] shape, handler) → insert the annotations
@@ -927,6 +937,17 @@ export function installAnalysisGuardrail(server: McpServer): void {
             );
             if (typeof job !== 'string') {
               promoted = true;
+              const waitS = (params as {wait_s?: unknown}).wait_s;
+              if (typeof waitS === 'number' && waitS > 0) {
+                await waitForJob(
+                  job,
+                  Math.min(waitS * 1000, MAX_STATUS_WAIT_MS),
+                );
+                if (job.status !== 'running') {
+                  job.retrieved = true;
+                  return job.result;
+                }
+              }
               return toolResult(
                 autoJobReply(
                   name,
