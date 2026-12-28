@@ -858,7 +858,7 @@ export function toolsetsOf(name: string): string[] {
   return GROUPS.filter(g => g.tools.some(([n]) => n === name)).map(g => g.key);
 }
 
-const TOOLSET_KEYS = ['core', 'analysis', ...GROUPS.map(g => g.key)];
+const TOOLSET_KEYS = ['core', 'analysis', 'lean', ...GROUPS.map(g => g.key)];
 
 /**
  * Render a registered tool's input schema from the zod shape captured at

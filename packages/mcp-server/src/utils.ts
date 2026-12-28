@@ -32,6 +32,7 @@ import {
 import {memoryPressureNotice} from './memory-pressure.js';
 import {isModuleRegistryGlobal} from './module-registry.js';
 import {activeSnapshotUsedInScope, snapshotsReadInScope} from './read-scope.js';
+import {scaffoldOn} from './harness-profile.js';
 import {compactMarkdownTable} from './terse-output.js';
 import {estimatedFullLength, isSnapshotCut} from './string-identity.js';
 export {ScanTimeoutError, makeScanBudget};
@@ -2564,6 +2565,7 @@ const perToolTrailersEmitted = new Map<string, number>();
 export function suggestionsSuppressed(toolKey?: string): boolean {
   const cfg = getSessionConfig();
   if (cfg.suppressSuggestions || cfg.terse) return true;
+  if (!scaffoldOn('pointers')) return true;
   if (suggestionTrailersEmitted >= SUGGESTION_TRAILER_BUDGET) return true;
   if (toolKey != null) {
     const emitted = perToolTrailersEmitted.get(toolKey) ?? 0;

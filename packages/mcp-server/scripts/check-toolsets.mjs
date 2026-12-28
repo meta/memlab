@@ -177,3 +177,53 @@ test('a hidden tool in no group is still listed in the compact index', async () 
   assert.match(lines, /^- not yet categorized \(enable by name\): brand_new$/m);
   assert.match(lines, /timers/);
 });
+
+test('the lean harness profile exposes the engine and the claim check, and enables the rest on request', async () => {
+  await session({MEMLAB_HARNESS_PROFILE: 'lean'}, async ({list, call}) => {
+    const names = (await list()).sort();
+    assert.deepEqual(names, [
+      'memlab_capture',
+      'memlab_eval',
+      'memlab_eval_across',
+      'memlab_feedback',
+      'memlab_finding_index',
+      'memlab_finding_note',
+      'memlab_job_status',
+      'memlab_live_eval',
+      'memlab_load_snapshot',
+      'memlab_retainer_trace',
+      'memlab_server_status',
+      'memlab_snapshot_header',
+      'memlab_snapshots',
+      'memlab_start_job',
+      'memlab_tools',
+      'memlab_validate_finding',
+    ]);
+    await call('memlab_tools', {enable: 'memlab_verdict_table'});
+    assert.ok((await list()).includes('memlab_verdict_table'));
+  });
+});
+
+test('a named toolset, or the specialists scaffold turned back on, wins over the lean profile', async () => {
+  await session(
+    {MEMLAB_HARNESS_PROFILE: 'lean', MEMLAB_TOOLSET: 'analysis'},
+    async ({list}) => {
+      assert.ok((await list()).includes('memlab_verdict_table'));
+    },
+  );
+  await session(
+    {MEMLAB_HARNESS_PROFILE: 'lean', MEMLAB_SCAFFOLDS_ON: 'specialists'},
+    async ({list}) => {
+      assert.ok((await list()).length > 150);
+    },
+  );
+});
+
+test('lean answers carry the meter and full answers do not', async () => {
+  await session({MEMLAB_HARNESS_PROFILE: 'lean'}, async ({call}) => {
+    assert.match(await call('memlab_server_status'), /_meter: [\d.]+ s/);
+  });
+  await session({MEMLAB_HARNESS_PROFILE: 'full'}, async ({call}) => {
+    assert.doesNotMatch(await call('memlab_server_status'), /_meter:/);
+  });
+});

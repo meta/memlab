@@ -72,7 +72,13 @@ import {
   ScanTimeoutError,
 } from './analysis-budget.js';
 import {errorResult, toolResult} from './utils.js';
-import {markdownToJson, rowsFormatParam, terseText} from './terse-output.js';
+import {meterOn, scaffoldOn} from './harness-profile.js';
+import {
+  markdownToJson,
+  rowsFormatParam,
+  stripNextSteps,
+  terseText,
+} from './terse-output.js';
 import {getRegisteredTool, recordToolHandler} from './tool-registry.js';
 import {ROUND_PARAM, translateAliases} from './param-aliases.js';
 import {noteRunJsonRead} from './run-manifest.js';
@@ -601,6 +607,52 @@ export function serverMemoryLine(evicted: Evicted): string {
 }
 
 /**
+ * Apply each text part of a result through `edit`; other parts are kept.
+ */
+function mapText(result: unknown, edit: (text: string) => string): unknown {
+  const content = (result as {content?: Array<{type: string; text?: string}>})
+    ?.content;
+  if (!Array.isArray(content)) return result;
+  return {
+    ...(result as object),
+    content: content.map(c =>
+      c.type === 'text' && typeof c.text === 'string'
+        ? {...c, text: edit(c.text)}
+        : c,
+    ),
+  };
+}
+
+/**
+ * The per-call meter (`harness-profile.ts` `meterOn`): what the call took and,
+ * unless the rung line already said it, the server's memory and resident
+ * snapshots, so a model that manages its own budget sees what each call cost.
+ */
+export function withMeter<T>(
+  result: T,
+  ms: number,
+  memoryShown: boolean,
+  evicted: Evicted,
+): T {
+  const content = (result as {content?: Array<{type: string; text?: string}>})
+    ?.content;
+  if (!Array.isArray(content) || content.length === 0) return result;
+  const last = content[content.length - 1];
+  if (last.type !== 'text' || typeof last.text !== 'string') return result;
+  const memory = memoryShown ? '' : serverMemoryLine(evicted);
+  const line = [`meter: ${(ms / 1000).toFixed(1)} s`, memory]
+    .filter(Boolean)
+    .join(' · ');
+  return {
+    ...result,
+    content: [
+      ...content.slice(0, -1),
+      {...last, text: `${last.text}\n\n_${line}_`},
+    ],
+  };
+}
+
+/**
  * `re-parsed N evicted rung(s) (Xs)`, or '' when the call re-parsed none: a
  * caller that sees it can batch per-rung work into one call, or raise the
  * cache (`MEMLAB_SESSION_RUNGS`).
@@ -784,25 +836,41 @@ export function installAnalysisGuardrail(server: McpServer): void {
             evicted: Evicted,
             reparsed?: {count: number; ms: number},
             shownNow = true,
-          ): unknown =>
-            withSpanningCaveat(
-              wantsJson(name, params)
-                ? jsonOutput(name, params, result)
-                : withFeedbackPointer(
-                    name,
-                    withRungLine(
-                      shownNow
-                        ? trimStandingNotes(terseOutput(name, result))
-                        : terseOutput(name, result),
-                      rungs.parsed,
-                      rungs.cached,
-                      evicted,
-                      reparsed,
-                    ),
-                    () => recordFiles().length > 0,
-                  ),
+          ): unknown => {
+            if (wantsJson(name, params)) {
+              return withSpanningCaveat(
+                jsonOutput(name, params, result),
+                spans,
+              );
+            }
+            // Scaffold groups (`harness-profile.ts`): next-call pointers and
+            // the digest of repeated notes can each be turned off.
+            let shaped = terseOutput(name, result);
+            if (!scaffoldOn('pointers'))
+              shaped = mapText(shaped, stripNextSteps);
+            if (shownNow && scaffoldOn('digests')) {
+              shaped = trimStandingNotes(shaped);
+            }
+            shaped = withRungLine(
+              shaped,
+              rungs.parsed,
+              rungs.cached,
+              evicted,
+              reparsed,
+            );
+            if (meterOn()) {
+              shaped = withMeter(
+                shaped,
+                Date.now() - started,
+                rungs.parsed + rungs.cached > 0,
+                evicted,
+              );
+            }
+            return withSpanningCaveat(
+              withFeedbackPointer(name, shaped, () => recordFiles().length > 0),
               spans,
             );
+          };
           const est = shouldAutoJob(name, params);
           const key = est != null ? jobKey(name, params) : null;
           const running = key != null ? runningJobFor(key) : null;

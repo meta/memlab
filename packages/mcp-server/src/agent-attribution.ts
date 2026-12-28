@@ -21,6 +21,7 @@ import os from 'os';
 import path from 'path';
 
 import {detectRuntime} from './feedback.js';
+import {harnessProfile, scaffoldsOff} from './harness-profile.js';
 
 export type ModelSource = 'env' | 'transcript' | 'anthropic_model' | 'unknown';
 
@@ -30,6 +31,8 @@ export interface RecordAgent {
   model_source: ModelSource;
   effort: string | null;
   profile: string;
+  /** Scaffold groups off in this process (`harness-profile.ts`), when any. */
+  scaffolds_off?: string[];
 }
 
 type Env = Record<string, string | undefined>;
@@ -37,8 +40,7 @@ type Env = Record<string, string | undefined>;
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:@/[\]-]{0,79}$/;
 const EFFORT_ID = /^[a-z]{1,16}$/;
 const SESSION_ID = /^[0-9A-Za-z][0-9A-Za-z-]{7,63}$/;
-const PROFILE_ID = /^[a-z][a-z0-9-]{0,31}$/;
-export const DEFAULT_HARNESS_PROFILE = 'full';
+export {DEFAULT_HARNESS_PROFILE} from './harness-profile.js';
 const TRANSCRIPT_TAIL_BYTES = 1 << 20;
 /** How long a detected agent is reused before the transcript is read again. */
 const AGENT_TTL_MS = 60_000;
@@ -150,21 +152,14 @@ export function detectAgent(env: Env = process.env): RecordAgent {
   const effort = (env.MEMLAB_AGENT_EFFORT || env.CLAUDE_EFFORT || '')
     .trim()
     .toLowerCase();
-  const rawProfile = env.MEMLAB_HARNESS_PROFILE;
-  let profile = DEFAULT_HARNESS_PROFILE;
-  if (rawProfile != null) {
-    const id = rawProfile
-      .trim()
-      .toLowerCase()
-      .replace(/[\s_]+/g, '-');
-    profile = PROFILE_ID.test(id) ? id : 'other';
-  }
+  const off = scaffoldsOff(env);
   return {
     runtime: detectRuntime(env),
     model,
     model_source: source,
     effort: EFFORT_ID.test(effort) ? effort : null,
-    profile,
+    profile: harnessProfile(env),
+    ...(off.length > 0 ? {scaffolds_off: off} : {}),
   };
 }
 

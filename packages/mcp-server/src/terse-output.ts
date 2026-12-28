@@ -185,6 +185,44 @@ function dropBlock(b: Block): boolean {
   return text.length >= PROSE_MAX && !b.lines.some(isStructural);
 }
 
+/** A list item that points at the next call: `- **Next:** …`. */
+const NEXT_STEP_ITEM = /^\s*[-*]\s+(\*\*)?Next:/i;
+
+/**
+ * Drop the parts of a result that tell the caller what to call next ("Next:",
+ * "Suggested next steps", "Applicable tools not run", "How to fix") and keep
+ * everything else as written: the `pointers` scaffold turned off
+ * (`harness-profile.ts`). Unlike `terseText`, explanation stays.
+ */
+export function stripNextSteps(text: string): string {
+  if (text.trimStart().startsWith('{') || text.trimStart().startsWith('['))
+    return text;
+  const kept: string[] = [];
+  let skipBelow = 0;
+  for (const b of blocks(text)) {
+    const level = headingLevel(b.lines[0]);
+    if (skipBelow > 0) {
+      if (level > 0 && level <= skipBelow) skipBelow = 0;
+      else continue;
+    }
+    if (
+      level > 0 &&
+      /^#{2,6}\s+(Suggested next steps|Next steps?)\b/i.test(b.lines[0].trim())
+    ) {
+      skipBelow = level;
+      continue;
+    }
+    if (b.fenced || isJsonBlock(b)) {
+      kept.push(b.lines.join('\n'));
+      continue;
+    }
+    if (NEXT_STEPS_BLOCK.test(b.lines.join('\n').trim())) continue;
+    const lines = b.lines.filter(l => !NEXT_STEP_ITEM.test(l));
+    if (lines.length > 0) kept.push(lines.join('\n'));
+  }
+  return kept.join('\n\n');
+}
+
 /**
  * Trim one tool result to its decision lines. Returns the input unchanged when
  * trimming would leave nothing but headings, so a tool whose whole answer is

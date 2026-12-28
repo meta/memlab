@@ -19,6 +19,7 @@
  * every tool is exposed as before.
  */
 
+import {scaffoldOn} from './harness-profile.js';
 import {runsCode} from './tool-annotations.js';
 
 interface SdkTool {
@@ -108,10 +109,30 @@ export const ANALYSIS_TOOLS = new Set([
   'memlab_feedback',
 ]);
 
+/**
+ * The `lean` harness profile's tools (`harness-profile.ts`): the heap engine
+ * as a scriptable library, live capture, the retainer trace, the claim check
+ * and lookups, with the session essentials. Every specialist tool stays
+ * registered and one `memlab_tools({enable})` call away.
+ */
+export const LEAN_TOOLS = new Set([
+  'memlab_eval',
+  'memlab_eval_across',
+  'memlab_retainer_trace',
+  'memlab_capture',
+  'memlab_live_eval',
+  'memlab_validate_finding',
+  'memlab_finding_index',
+  'memlab_finding_note',
+  'memlab_start_job',
+  'memlab_feedback',
+]);
+
 /** Named profiles: a toolset key that stands for a fixed tool list. */
 const PROFILES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['core', CORE_TOOLS],
   ['analysis', ANALYSIS_TOOLS],
+  ['lean', LEAN_TOOLS],
 ]);
 
 /** The tools a profile key exposes (besides the always-on ones), or null. */
@@ -138,6 +159,8 @@ function parseSelection(raw: string | undefined): Set<string> | null {
  * The selection from `MEMLAB_TOOLSET` (one profile, e.g. `analysis`) and
  * `MEMLAB_TOOLSETS` (a comma list), which select the same way: given both,
  * both apply, so `all` in either exposes every tool. Null = every tool.
+ * Neither set and the `specialists` scaffold off (the `lean` harness
+ * profile): the `lean` toolset.
  */
 export function toolsetSelection(
   env: Record<string, string | undefined>,
@@ -148,6 +171,9 @@ export function toolsetSelection(
       .map(s => s.trim().toLowerCase())
       .filter(Boolean),
   );
+  if (keys.length === 0 && !scaffoldOn('specialists', env)) {
+    return new Set(['lean']);
+  }
   if (keys.length === 0 || keys.includes('all')) return null;
   return parseSelection(keys.join(','));
 }
