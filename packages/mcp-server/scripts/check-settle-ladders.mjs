@@ -224,6 +224,25 @@ test('settle_check keeps its heap line in a terse session', async () => {
   assert.ok(terseText(text).split('\n').includes(heap), terseText(text));
 });
 
+test('settle_check names a class under min_growth that settle kept, and gives no all-clear', async () => {
+  const handler = handlerOf(registerSettleCheck);
+  const text = textOf(
+    await handler({
+      run_dir: dir,
+      limit: 25,
+      min_growth: 100,
+      trace_held: false,
+      trace_sample: 40,
+    }),
+  );
+  assert.doesNotMatch(text, /Everything that grew came back/);
+  assert.match(
+    text,
+    /\*\*Under the 100 floor but mostly held\*\* \(\d+; baseline → busy → settled\): [^\n]*Detached HTMLSpanElement \(object\) 0 → 30 → 30/,
+    text,
+  );
+});
+
 test('pending promises ladder reads the settle rung', async () => {
   const handler = handlerOf(registerPendingPromises);
   const text = textOf(

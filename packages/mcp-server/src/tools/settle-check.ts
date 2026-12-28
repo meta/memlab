@@ -29,6 +29,8 @@ import {
   clipTableColumn,
 } from '../utils.js';
 import {normalizeClassName, splitClassKey} from './sequence-analysis.js';
+import {isEngineClass} from '../artifact-classes.js';
+import {isAggregateClass} from '../leak-gate.js';
 import {
   ladderSegments,
   loadRunManifest,
@@ -326,6 +328,30 @@ const HELD_RATE_FLOOR = 1;
  * sweep, almost all classes that grew by a handful and kept it; this names the
  * few that grew with the interaction and stayed.
  */
+/** Share of a row's growth still there at settle. */
+function keptShare(r: {base: number; busy: number; idle: number}): number {
+  return r.busy > r.base ? (r.idle - r.base) / (r.busy - r.base) : 0;
+}
+
+/** The classes under the growth floor that kept most of their growth. */
+function underFloorLines(
+  rows: ReadonlyArray<{key: string; base: number; busy: number; idle: number}>,
+  minGrowth: number,
+): string[] {
+  if (rows.length === 0) return [];
+  const top = [...rows]
+    .sort((a, b) => b.idle - b.base - (a.idle - a.base))
+    .slice(0, 8)
+    .map(r => {
+      const {type, name} = splitClassKey(r.key);
+      return `${name} (${type}) ${formatNumber(r.base)} → ${formatNumber(r.busy)} → ${formatNumber(r.idle)}`;
+    });
+  return [
+    '',
+    `**Under the ${formatNumber(minGrowth)} floor but mostly held** (${rows.length}; baseline → busy → settled): ${top.join(' · ')}${rows.length > top.length ? ` · … ${rows.length - top.length} more` : ''}. Pass a lower \`min_growth\` to judge them.`,
+  ];
+}
+
 function heldPerCycleLine(
   held: Array<{key: string; base: number; busy: number; idle: number}>,
   cycles: number,
@@ -343,7 +369,18 @@ function heldPerCycleLine(
   if (material.length === 0) {
     return [
       '',
-      `**Held per cycle:** none of the ${held.length} survivors kept ${HELD_RATE_FLOOR} or more per cycle over ${formatNumber(cycles)} cycles — the survivors are standing populations that moved by a handful, not growth that stayed.`,
+      `**Held per cycle:** none of the ${held.length} survivors kept ${HELD_RATE_FLOOR} or more per cycle over ${formatNumber(cycles)} cycles` +
+        (ranked.length > 0
+          ? ` (most: ${ranked
+              .slice(0, 3)
+              .map(
+                r =>
+                  `${splitClassKey(r.key).name} +${r.rate.toFixed(2)}, ${Math.min(100, Math.round(r.share * 100))}% held`,
+              )
+              .join(
+                '; ',
+              )}). A slow rate that is mostly held is still a leak; one that moved by a handful out of a large standing population is not.`
+          : '.'),
     ];
   }
   const top = material
@@ -550,11 +587,32 @@ export function registerSettleCheck(server: McpServer): void {
             bound?: string;
           }> = [];
 
+          // Classes under `min_growth` that kept most of what they grew: a
+          // slow leak is small per round, and leaving it out silently is how
+          // a round with one read "everything that grew came back".
+          const underFloor: Array<{
+            key: string;
+            base: number;
+            busy: number;
+            idle: number;
+          }> = [];
           for (const [key, busyStats] of busyHist) {
             const base = baseHist?.get(key)?.count ?? 0;
             const idle = settledHist.get(key)?.count ?? 0;
             const grew = busyStats.count - base;
-            if (grew < min_growth) continue;
+            if (grew < min_growth) {
+              const {type, name} = splitClassKey(key);
+              if (
+                baseHist != null &&
+                grew > 0 &&
+                idle - base >= 0.5 * grew &&
+                !isEngineClass(name, type) &&
+                !isAggregateClass(type, name)
+              ) {
+                underFloor.push({key, base, busy: busyStats.count, idle});
+              }
+              continue;
+            }
             const verdict = classify(base, busyStats.count, idle);
             // A survivor of a capped buffer below its cap is the buffer
             // filling: it stops at the cap, so a per-cycle rate is wrong.
@@ -602,7 +660,13 @@ export function registerSettleCheck(server: McpServer): void {
               '',
               source,
               '',
+              settleHeapLine(
+                totalSelfSize(busyHist),
+                totalSelfSize(settledHist),
+              ),
+              '',
               `No class grew by at least ${formatNumber(min_growth)} between ${hasBaseline ? baselineLabel : '(no baseline)'} and ${busy_handle ?? 'the busy rung'}. Lower min_growth, or check that the rungs are in the right order (busy, then settled).`,
+              ...underFloorLines(underFloor, min_growth),
             ];
           }
 
@@ -611,6 +675,9 @@ export function registerSettleCheck(server: McpServer): void {
             r => r.verdict === 'held' || r.verdict === 'still-growing',
           );
           const drained = rows.filter(r => r.verdict === 'drained');
+          const mostlyDrained = rows.filter(
+            r => r.verdict === 'mostly-drained',
+          );
           const bounded = rows.filter(r => r.verdict === 'bounded');
 
           const busyTotal = totalSelfSize(busyHist);
@@ -626,7 +693,20 @@ export function registerSettleCheck(server: McpServer): void {
             !hasBaseline
               ? `**No baseline given, so this ranks reclamation, not leaks.** ${drained.length} class(es) came back almost entirely (in-flight work) and ${held.length} stayed — but "stayed" here includes every large standing population that was never part of the burst, because without a pre-activity rung there is no growth to measure the reclamation against. Supply one to turn this into a leak verdict: pass \`baseline_handle\`, or use a \`run_dir\` whose round has more than one driven rung (the first is taken as the baseline).`
               : held.length === 0
-                ? '**Everything that grew came back.** No class survived idle + GC, so the growth in this round was in-flight work, not retention. There is nothing here to fix.'
+                ? mostlyDrained.length === 0 && underFloor.length === 0
+                  ? '**Everything that grew came back.** No class survived idle + GC, so the growth in this round was in-flight work, not retention. There is nothing here to fix.'
+                  : `**No class that grew by ${formatNumber(min_growth)} or more survived idle + GC**, but not everything came back: ` +
+                    [
+                      mostlyDrained.length > 0
+                        ? `${mostlyDrained.length} class(es) kept part of their growth (up to ${Math.round(100 * Math.max(...mostlyDrained.map(keptShare)))}%)`
+                        : null,
+                      underFloor.length > 0
+                        ? `${underFloor.length} class(es) under the ${formatNumber(min_growth)} floor kept most of theirs (listed below)`
+                        : null,
+                    ]
+                      .filter(part => part != null)
+                      .join(', and ') +
+                    '. A slow leak is small per round; judge these before calling the round clean.'
                 : `**${held.length} class(es) survived idle + GC** and ${drained.length} drained. Only the survivors are leak candidates — the drained ones were backlog and should not be reported as findings.`,
             ...(hasBaseline && cycles != null && held.length > 0
               ? heldPerCycleLine(held, cycles)
@@ -644,6 +724,7 @@ export function registerSettleCheck(server: McpServer): void {
                     )}. A capped browser buffer stops growing at its cap.`,
                 ]
               : []),
+            ...underFloorLines(underFloor, min_growth),
             '',
           ];
 
@@ -670,9 +751,13 @@ export function registerSettleCheck(server: McpServer): void {
                   formatNumber(r.idle),
                   formatNumber(r.reclaimed),
                 ];
-            const note = hasBaseline
-              ? VERDICT_NOTE[r.verdict]
-              : VERDICT_NOTE_NO_BASELINE[r.verdict];
+            const note =
+              (r.verdict === 'held' || r.verdict === 'still-growing') &&
+              (isEngineClass(name, type) || isAggregateClass(type, name))
+                ? 'engine or aggregate row — look at the app classes it holds, not at this row'
+                : hasBaseline
+                  ? VERDICT_NOTE[r.verdict]
+                  : VERDICT_NOTE_NO_BASELINE[r.verdict];
             return [
               ...cells,
               `${r.verdict} — ${note}${r.bound != null ? ` (${r.bound})` : ''}`,
