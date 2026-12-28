@@ -39,6 +39,7 @@ export const FEEDBACK_AREAS = [
   'eval_creativity',
   'more_budget',
   'heap_growth',
+  'harness_fitness',
   'other',
 ] as const;
 
