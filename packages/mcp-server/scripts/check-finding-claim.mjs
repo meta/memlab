@@ -164,3 +164,24 @@ test('a fixed claim says whether its fix verdict was confirmed; unknown values a
   assert.ok(!String(data.population).includes('example.com'));
   assert.equal(claimRecordData({claim: 'maybe'}, [], null, {}).claim, null);
 });
+
+const {checksOf, validateFinding} = await import(pathToFileURL(built).href);
+
+test('checks given as a list of named entries read as the object form', () => {
+  const list = Object.entries(LEAK.checks).map(([id, c]) => ({id, ...c}));
+  assert.deepEqual(validateFinding({...LEAK, checks: list}), []);
+  assert.deepEqual(
+    Object.keys(
+      checksOf([{check: 'at_rest'}, {name: 'reproduced'}, 'x', null]),
+    ),
+    ['at_rest', 'reproduced'],
+  );
+  assert.deepEqual(
+    claimRecordData({...LEAK, checks: list}, [], null, {}).checks,
+    claimRecordData(LEAK, [], null, {}).checks,
+  );
+  assert.match(
+    validateFinding({claim: 'leak', checks: []})[0],
+    /keyed by check id, or a list of entries with an `id`/,
+  );
+});

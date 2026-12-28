@@ -91,6 +91,27 @@ const MUST_MEASURE: Record<string, string[]> = {
   not_a_leak: [],
 };
 
+/**
+ * `checks` as an object keyed by check id, also when it was given as a list
+ * of entries that each name their check (`id`, `check` or `name`): agents
+ * write both, and a list read as an object made every check "missing".
+ */
+export function checksOf(raw: unknown): Record<string, unknown> {
+  if (Array.isArray(raw)) {
+    const out: Record<string, unknown> = {};
+    for (const entry of raw) {
+      if (entry == null || typeof entry !== 'object') continue;
+      const e = entry as Record<string, unknown>;
+      const id = [e.id, e.check, e.name].find(v => typeof v === 'string');
+      if (typeof id === 'string') out[id] = e;
+    }
+    return out;
+  }
+  return raw != null && typeof raw === 'object'
+    ? (raw as Record<string, unknown>)
+    : {};
+}
+
 export function validateFinding(finding: unknown): string[] {
   const problems: string[] = [];
   const f = (finding ?? {}) as {
@@ -105,10 +126,7 @@ export function validateFinding(finding: unknown): string[] {
       `\`claim\` must be one of ${Object.keys(MUST_MEASURE).join(', ')} (got ${JSON.stringify(f.claim ?? null)}).`,
     );
   }
-  const checks =
-    f.checks != null && typeof f.checks === 'object'
-      ? (f.checks as Record<string, unknown>)
-      : {};
+  const checks = checksOf(f.checks);
   const required = [
     ...Object.keys(FINDING_CHECKS),
     ...(claim === 'fixed' ? ['fix_verdict'] : []),
@@ -123,7 +141,9 @@ export function validateFinding(finding: unknown): string[] {
         }
       | undefined;
     if (c == null || typeof c !== 'object') {
-      problems.push(`\`checks.${id}\` is missing.`);
+      problems.push(
+        `\`checks.${id}\` is missing (\`checks\` is an object keyed by check id, or a list of entries with an \`id\`).`,
+      );
       continue;
     }
     const status = typeof c.status === 'string' ? c.status : '';
@@ -216,10 +236,7 @@ export function claimRecordData(
   const f = (finding ?? {}) as Record<string, unknown>;
   const claim =
     typeof f.claim === 'string' && CLAIMS.includes(f.claim) ? f.claim : null;
-  const checks =
-    f.checks != null && typeof f.checks === 'object'
-      ? (f.checks as Record<string, unknown>)
-      : {};
+  const checks = checksOf(f.checks);
   const statuses: Record<string, string> = {};
   for (const id of [...Object.keys(FINDING_CHECKS), 'fix_verdict']) {
     const status = (checks[id] as {status?: unknown} | undefined)?.status;
