@@ -48,19 +48,24 @@ class StringLoader {
 
     const _startSig = options.startSignature;
     const _endSig = options.endSignature;
-    const _errHandler = this.processErrorIfNotNull;
     const inclusive = !!options.inclusive;
     // keeps a UTF-8 character split between two chunks in one piece
     const _decoder = new TextDecoder();
 
     let _resolve: (result: string) => void;
+    let _reject: (err: Error) => void;
     let _result = '';
     let _begin = false;
     let _end = false;
     let _pos = 0;
 
     const readCallback = function (err: NodeFSError, bytes: number) {
-      _errHandler(err);
+      if (err) {
+        info.error(err.message);
+        fs.close(_fd, () => {});
+        _reject(err);
+        return;
+      }
 
       const str = _decoder.decode(_buffer.slice(0, bytes), {
         stream: bytes === _buffer.length,
@@ -111,7 +116,7 @@ class StringLoader {
           _result += _endSig;
         }
         _resolve(_result);
-        fs.close(_fd, _errHandler);
+        fs.close(_fd, () => {});
       } else {
         _pos += bytes;
         fs.read(_fd, _buffer, 0, _buffer.length, _pos, readCallback);
@@ -120,8 +125,9 @@ class StringLoader {
 
     fs.read(_fd, _buffer, 0, _buffer.length, _pos, readCallback);
 
-    return new Promise(r => {
-      _resolve = r;
+    return new Promise((resolve, reject) => {
+      _resolve = resolve;
+      _reject = reject;
     });
   }
 
@@ -134,7 +140,6 @@ class StringLoader {
   ): Promise<string> {
     const _buffer = Buffer.alloc(1024 * 4 * 1024); // 4MB
     const _fd = fs.openSync(file, 'r');
-    const _errHandler = this.processErrorIfNotNull;
 
     fieldsToIgnore = fieldsToIgnore.map(field => `"${field}":`);
     const _fieldToIgnoreMaxLength = fieldsToIgnore.reduce(
@@ -146,12 +151,18 @@ class StringLoader {
     const _decoder = new TextDecoder();
 
     let _resolve: (result: string) => void;
+    let _reject: (err: Error) => void;
     let _result = '';
     let _curFieldToIgnore: string | null = null;
     let _pos = 0;
 
     const readCallback = function (err: NodeFSError, bytes: number) {
-      _errHandler(err);
+      if (err) {
+        info.error(err.message);
+        fs.close(_fd, () => {});
+        _reject(err);
+        return;
+      }
 
       let str = _decoder.decode(_buffer.slice(0, bytes), {
         stream: bytes === _buffer.length,
@@ -212,7 +223,7 @@ class StringLoader {
 
       if (bytes < _buffer.length) {
         _resolve(_result);
-        fs.close(_fd, _errHandler);
+        fs.close(_fd, () => {});
       } else {
         _pos += bytes;
         fs.read(_fd, _buffer, 0, _buffer.length, _pos, readCallback);
@@ -222,8 +233,9 @@ class StringLoader {
     // continue reading the next chunk of data
     fs.read(_fd, _buffer, 0, _buffer.length, _pos, readCallback);
 
-    return new Promise(r => {
-      _resolve = r;
+    return new Promise((resolve, reject) => {
+      _resolve = resolve;
+      _reject = reject;
     });
   }
 
@@ -236,7 +248,6 @@ class StringLoader {
   ): Promise<Uint32Array> {
     const _buffer = Buffer.alloc(16 * 1024 * 1024); // 16MB
     const _fd = fs.openSync(file, 'r');
-    const _errHandler = this.processErrorIfNotNull;
     const _startSig = `"${field}":`;
     const _resultBufSize = 32 * 1024 * 1024;
     const _resultBufs = [new Uint32Array(_resultBufSize)];
@@ -275,9 +286,15 @@ class StringLoader {
     let _begin = false;
     let _end = false;
     let _resolve: (result: Uint32Array) => void;
+    let _reject: (err: Error) => void;
 
     const readCallback = function (err: NodeFSError, bytes: number): void {
-      _errHandler(err);
+      if (err) {
+        info.error(err.message);
+        fs.close(_fd, () => {});
+        _reject(err);
+        return;
+      }
 
       const buf =
         bytes === _buffer.byteLength ? _buffer : _buffer.slice(0, bytes);
@@ -334,7 +351,7 @@ class StringLoader {
       if (_end || bytes < _buffer.length) {
         // consolicate the buffers
         _resolve(consolicateBuffer());
-        fs.close(_fd, _errHandler);
+        fs.close(_fd, () => {});
       } else {
         _pos += bytes;
         fs.read(_fd, _buffer, 0, _buffer.length, _pos, readCallback);
@@ -344,8 +361,9 @@ class StringLoader {
     // continue reading the next chunk of data
     fs.read(_fd, _buffer, 0, _buffer.length, _pos, readCallback);
 
-    return new Promise(r => {
-      _resolve = r;
+    return new Promise((resolve, reject) => {
+      _resolve = resolve;
+      _reject = reject;
     });
   }
 }
