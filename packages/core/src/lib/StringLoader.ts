@@ -11,7 +11,6 @@
 
 'use strict';
 
-import info from './Console';
 import fs from 'fs';
 
 const nums = Object.create(null);
@@ -25,43 +24,52 @@ type ReadFileOptions = {
   inclusive?: boolean;
 };
 
-type NodeFSError = NodeJS.ErrnoException | null;
-
 const EMPTY_UINT32_ARRAY = new Uint32Array(0);
 
-class StringLoader {
-  processErrorIfNotNull(err: NodeFSError): void {
-    if (!err) {
-      return;
+// Reads `file` into `buffer` one chunk at a time and passes the number of
+// bytes read to `onChunk`, until `onChunk` returns true or the file ends.
+// A read error (for example EISDIR when `file` is a directory) rejects the
+// returned promise.
+async function readChunks(
+  file: string,
+  buffer: Buffer,
+  onChunk: (bytes: number) => boolean,
+): Promise<void> {
+  const handle = await fs.promises.open(file, 'r');
+  try {
+    let pos = 0;
+    // eslint-disable-next-line no-constant-condition
+    while (true) {
+      const {bytesRead} = await handle.read(buffer, 0, buffer.length, pos);
+      if (onChunk(bytesRead) || bytesRead < buffer.length) {
+        return;
+      }
+      pos += bytesRead;
     }
-    info.error(err.message);
-    throw err;
+  } finally {
+    await handle.close();
   }
+}
 
+class StringLoader {
   // This API reads specified file one chunk at a time,
   // identifies and returns the content that:
   // 1) starts with options.startSignature
   // 2) ends with options.endSignature
-  readFile(file: string, options: ReadFileOptions = {}): Promise<string> {
+  async readFile(file: string, options: ReadFileOptions = {}): Promise<string> {
     const _buffer = Buffer.alloc(1024 * 1024); // 1MB
-    const _fd = fs.openSync(file, 'r');
 
     const _startSig = options.startSignature;
     const _endSig = options.endSignature;
-    const _errHandler = this.processErrorIfNotNull;
     const inclusive = !!options.inclusive;
     // keeps a UTF-8 character split between two chunks in one piece
     const _decoder = new TextDecoder();
 
-    let _resolve: (result: string) => void;
     let _result = '';
     let _begin = false;
     let _end = false;
-    let _pos = 0;
 
-    const readCallback = function (err: NodeFSError, bytes: number) {
-      _errHandler(err);
-
+    await readChunks(file, _buffer, bytes => {
       const str = _decoder.decode(_buffer.slice(0, bytes), {
         stream: bytes === _buffer.length,
       });
@@ -100,41 +108,29 @@ class StringLoader {
         }
       }
 
-      if (_end || bytes < _buffer.length) {
-        if (!_begin) {
-          _result = '';
-        }
-        if (inclusive && _startSig) {
-          _result = _startSig + _result;
-        }
-        if (inclusive && _endSig && _end) {
-          _result += _endSig;
-        }
-        _resolve(_result);
-        fs.close(_fd, _errHandler);
-      } else {
-        _pos += bytes;
-        fs.read(_fd, _buffer, 0, _buffer.length, _pos, readCallback);
-      }
-    };
-
-    fs.read(_fd, _buffer, 0, _buffer.length, _pos, readCallback);
-
-    return new Promise(r => {
-      _resolve = r;
+      return _end;
     });
+
+    if (!_begin) {
+      _result = '';
+    }
+    if (inclusive && _startSig) {
+      _result = _startSig + _result;
+    }
+    if (inclusive && _endSig && _end) {
+      _result += _endSig;
+    }
+    return _result;
   }
 
   // This API reads the file one chunk at a time,
   // excludes a JSON field that looks like "${fieldsToIgnore}: []"
   // and returns the rest of the file content.
-  readFileAndExcludeTypedArray(
+  async readFileAndExcludeTypedArray(
     file: string,
     fieldsToIgnore: string[],
   ): Promise<string> {
     const _buffer = Buffer.alloc(1024 * 4 * 1024); // 4MB
-    const _fd = fs.openSync(file, 'r');
-    const _errHandler = this.processErrorIfNotNull;
 
     fieldsToIgnore = fieldsToIgnore.map(field => `"${field}":`);
     const _fieldToIgnoreMaxLength = fieldsToIgnore.reduce(
@@ -145,14 +141,10 @@ class StringLoader {
     // keeps a UTF-8 character split between two chunks in one piece
     const _decoder = new TextDecoder();
 
-    let _resolve: (result: string) => void;
     let _result = '';
     let _curFieldToIgnore: string | null = null;
-    let _pos = 0;
 
-    const readCallback = function (err: NodeFSError, bytes: number) {
-      _errHandler(err);
-
+    await readChunks(file, _buffer, bytes => {
       let str = _decoder.decode(_buffer.slice(0, bytes), {
         stream: bytes === _buffer.length,
       });
@@ -210,33 +202,20 @@ class StringLoader {
         }
       }
 
-      if (bytes < _buffer.length) {
-        _resolve(_result);
-        fs.close(_fd, _errHandler);
-      } else {
-        _pos += bytes;
-        fs.read(_fd, _buffer, 0, _buffer.length, _pos, readCallback);
-      }
-    };
-
-    // continue reading the next chunk of data
-    fs.read(_fd, _buffer, 0, _buffer.length, _pos, readCallback);
-
-    return new Promise(r => {
-      _resolve = r;
+      return false;
     });
+
+    return _result;
   }
 
   // This API reads the file one chunk at a time,
   // only extracts a JSON field that looks like ${fieldsToIgnore}: [],
   // converts/returns that field into a typed array.
-  readFileAndExtractTypedArray(
+  async readFileAndExtractTypedArray(
     file: string,
     field: string,
   ): Promise<Uint32Array> {
     const _buffer = Buffer.alloc(16 * 1024 * 1024); // 16MB
-    const _fd = fs.openSync(file, 'r');
-    const _errHandler = this.processErrorIfNotNull;
     const _startSig = `"${field}":`;
     const _resultBufSize = 32 * 1024 * 1024;
     const _resultBufs = [new Uint32Array(_resultBufSize)];
@@ -271,14 +250,10 @@ class StringLoader {
     };
 
     let _strBuf = '';
-    let _pos = 0;
     let _begin = false;
     let _end = false;
-    let _resolve: (result: Uint32Array) => void;
 
-    const readCallback = function (err: NodeFSError, bytes: number): void {
-      _errHandler(err);
-
+    await readChunks(file, _buffer, bytes => {
       const buf =
         bytes === _buffer.byteLength ? _buffer : _buffer.slice(0, bytes);
       const str = buf.toString('utf8');
@@ -331,22 +306,10 @@ class StringLoader {
         }
       }
 
-      if (_end || bytes < _buffer.length) {
-        // consolicate the buffers
-        _resolve(consolicateBuffer());
-        fs.close(_fd, _errHandler);
-      } else {
-        _pos += bytes;
-        fs.read(_fd, _buffer, 0, _buffer.length, _pos, readCallback);
-      }
-    };
-
-    // continue reading the next chunk of data
-    fs.read(_fd, _buffer, 0, _buffer.length, _pos, readCallback);
-
-    return new Promise(r => {
-      _resolve = r;
+      return _end;
     });
+
+    return consolicateBuffer();
   }
 }
 
