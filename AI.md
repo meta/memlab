@@ -234,15 +234,18 @@ action: async (page) => {
 **Alternative**: If cookies are not available, you can perform login in the `setup()` callback. The `setup()` callback executes after the initial page load (from `url()`) and before the baseline snapshot, so it may navigate, for example through a login redirect. However, using `cookies()` is preferred when possible.
 
 **5. Use `leakFilter` for custom detection:**
+
+A `leakFilter` **replaces** the built-in detector; it does not add to it. Once a scenario defines one, detached DOM elements and unmounted React Fiber nodes are reported only if the filter returns `true` for them. Check `node.is_detached` to keep them:
+
 ```javascript
-// ✅ GOOD: Filter oversized objects
+// ✅ GOOD: Report oversized objects, and keep the built-in detached checks
 module.exports = {
   url: () => 'https://example.com',
   action: async (page) => { /* ... */ },
   back: async (page) => { /* ... */ },
   leakFilter: (node, snapshot, leakedNodeIds) => {
-    // Report objects larger than 1MB as leaks
-    return node.retainedSize > 1024 * 1024;
+    // is_detached: a detached DOM element or an unmounted React Fiber node
+    return node.is_detached || node.retainedSize > 1024 * 1024;
   },
 };
 ```
@@ -578,6 +581,9 @@ memlab heap --snapshot path/to/heap.heapsnapshot
 # Get retainer trace for a specific node
 memlab trace --node-id 12345
 
+# Remove user data from a snapshot before sharing it (--audit-only reports what would be redacted, writing nothing)
+memlab anonymize --snapshot path/to/heap.heapsnapshot --output path/to/shared.heapsnapshot
+
 # Other utilities
 memlab version        # Show installed versions
 memlab list           # List all test scenarios
@@ -668,11 +674,12 @@ When generating code for MemLab v2.x.x, ensure you're using Puppeteer v24-compat
 MemLab's default leak detector considers objects as leaks if they:
 1. Were allocated during `action()` (present in STP but not SBP)
 2. Remain after `back()` (present in SFP)
-3. Are either:
-   - Detached DOM elements, OR
+3. Are one of:
+   - Detached DOM elements
    - Unmounted React Fiber nodes
+   - Retained stack trace frames, or finished `XMLHttpRequest` objects
 
-**Important**: Objects that are intentionally cached/retained are NOT considered leaks by default. Use `leakFilter` to detect other types of leaks.
+**Important**: Objects that are intentionally cached/retained are NOT considered leaks by default. To detect other kinds of leaks, define a `leakFilter`. It replaces the checks in step 3, so include `node.is_detached` in it to keep reporting detached DOM elements and unmounted React Fiber nodes.
 
 ## Memory Assertions in Node.js
 
@@ -719,7 +726,19 @@ For a step-by-step investigation method (triage, investigation paths by symptom,
 
 ### Setup
 
-Add the server to the MCP client's configuration:
+The server needs Node.js 18 or later. In Claude Code and Codex, the [memlab plugin](./plugins/memlab) installs the server together with the Agent Skills:
+
+```bash
+# Claude Code
+claude plugin marketplace add meta/memlab
+claude plugin install memlab@memlab
+
+# Codex CLI
+codex plugin marketplace add meta/memlab
+codex plugin add memlab@memlab
+```
+
+To add only the server, put it in the MCP client's configuration:
 
 ```json
 {
@@ -758,7 +777,19 @@ npx -p @memlab/mcp-server memlab-cli list            # every tool with a one-lin
 npx -p @memlab/mcp-server memlab-cli call \
   memlab_load_snapshot '{"file_path":"/tmp/app.heapsnapshot"}' \
   memlab_quick_diagnosis '{}'                        # several calls in one server session
+npx -p @memlab/mcp-server memlab-cli script steps.jsonl  # one {"tool":..,"args":{..}} per line, one session
 ```
+
+Loading a large snapshot takes minutes, and each `memlab-cli call` starts a new server. To keep snapshots loaded across separate commands, run one resident server and point later commands at its socket:
+
+```bash
+npx -p @memlab/mcp-server memlab-cli serve --socket /tmp/memlab.sock &
+npx -p @memlab/mcp-server memlab-cli call --socket /tmp/memlab.sock \
+  memlab_load_snapshot '{"file_path":"/tmp/app.heapsnapshot"}'
+npx -p @memlab/mcp-server memlab-cli stop --socket /tmp/memlab.sock
+```
+
+Add `--read-only` after `call` or `script` to refuse every tool that is not read-only, and `--json` for one machine-readable result per call.
 
 ### Finding the right tool
 
@@ -789,6 +820,8 @@ Don't work from a fixed tool list; the set grows with each release. Call `memlab
 ### Safety
 
 Most tools only read the snapshot. `memlab_eval`, `memlab_for_each` and a few others run JavaScript that the assistant writes, with the full privileges of the server process. Heap snapshot contents can carry a prompt injection, so never auto-approve those tools or allowlist `mcp__memlab__*` as a wildcard. Start the server with `MEMLAB_DISABLE_CODE_TOOLS=1` to remove them. The README lists [every tool that executes JavaScript](./packages/mcp-server/README.md#tools-that-execute-javascript).
+
+No tool modifies the snapshot it analyzes, but a few act outside it: `memlab_capture` connects to Chrome and writes snapshots, `memlab_anonymize_snapshot` writes a new file, and `memlab_prune_run` can compress or **delete** a run's snapshot files. Every tool declares MCP annotations (`readOnlyHint`, `destructiveHint`), so a client that honors them can auto-approve the read-only tools and keep asking for the rest. The README lists [the tools with side effects](./packages/mcp-server/README.md#tools-with-side-effects-outside-the-heap).
 
 ## Documentation References
 
@@ -837,13 +870,16 @@ module.exports = {
   url: () => 'https://example.com',
   action: async (page) => { /* ... */ },
   back: async (page) => { /* ... */ },
-  leakFilter: (node) => node.retainedSize > 1024 * 1024, // > 1MB
+  // > 1MB; is_detached keeps the built-in detached DOM / React Fiber checks
+  leakFilter: (node) => node.is_detached || node.retainedSize > 1024 * 1024,
 };
 ```
 
 ### Detecting Event Listener Leaks
 ```javascript
-// Use leakFilter to report objects held directly by a DOM event listener
+// Use leakFilter to report objects held directly by a DOM event listener.
+// This filter reports only those objects: the built-in detached checks no
+// longer run, so add `node.is_detached ||` to keep them as well.
 module.exports = {
   url: () => 'https://example.com',
   action: async (page) => { /* ... */ },
@@ -869,7 +905,7 @@ When helping users with MemLab:
 - ✅ Ensure `back()` truly reverts the state created by `action()`
 - ✅ Use proper Puppeteer patterns (await, selectors, disposal)
 - ✅ Recommend unminified code for better debugging
-- ✅ Use `leakFilter` for custom leak detection beyond detached DOM/Fiber
+- ✅ Use `leakFilter` for custom leak detection. It replaces the built-in detector, so return `true` for `node.is_detached` too when detached DOM/Fiber should still be reported
 - ✅ Use `node.retainedSize` (property, not method) for size checks in `leakFilter`
 - ✅ Use `node.referrers` and `node.references` (arrays of `IHeapEdge`) to traverse the heap graph
 - ✅ **Keep CLI commands simple**: Use basic `memlab run --scenario` by default. Only suggest `--debug` and `--headful` when users are debugging, troubleshooting, or need visual/step-by-step execution.
