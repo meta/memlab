@@ -394,11 +394,14 @@ export default class NormalizedTrace {
     traceToPathMap: Map<NormalizedTraceElement[], LeakTracePathItem>,
     trace: NormalizedTraceElement[],
     cluster: TraceCluster,
+    pathToSnapshotMap: Map<LeakTracePathItem, IHeapSnapshot>,
   ): void {
     // if this is a control path, update control cluster
     const curPath = traceToPathMap.get(trace) as LeakTracePathItem;
+    const snapshot = pathToSnapshotMap.get(curPath);
     if ((cluster.count as number) === 0) {
       cluster.path = curPath;
+      cluster.snapshot = snapshot;
       // add representative object id if there is one
       const lastNode = trace[trace.length - 1];
       if ('id' in lastNode) {
@@ -406,14 +409,16 @@ export default class NormalizedTrace {
       }
     }
     cluster.count = (cluster.count as number) + 1;
-    NormalizedTrace.addLeakedNodeToCluster(cluster, curPath);
+    // node ids are only meaningful in the snapshot they come from
+    if (cluster.snapshot === snapshot) {
+      NormalizedTrace.addLeakedNodeToCluster(cluster, curPath);
+    }
   }
 
-  private static initEmptyCluster(snapshot: IHeapSnapshot): TraceCluster {
+  private static initEmptyCluster(): TraceCluster {
     return {
       path: {} as LeakTracePathItem,
       count: 0,
-      snapshot,
       retainedSize: 0,
       leakedNodeIds: new NumericSet(),
     };
@@ -482,15 +487,19 @@ export default class NormalizedTrace {
       option,
     );
 
-    // pick one of the control and treatment heap snapshots
-    const controlSnapshot = controlSnapshots[0];
-    const treatmentSnapshot = treatmentSnapshots[0];
+    // each run has its own heap snapshot
+    const pathToSnapshotMap = new Map<LeakTracePathItem, IHeapSnapshot>();
+    leakPathsFromControlRuns.forEach((paths, i) =>
+      paths.forEach(p => pathToSnapshotMap.set(p, controlSnapshots[i])),
+    );
+    leakPathsFromTreatmentRuns.forEach((paths, i) =>
+      paths.forEach(p => pathToSnapshotMap.set(p, treatmentSnapshots[i])),
+    );
 
     // construct TraceCluster from clustering result
     allClusters.forEach((traces: LeakTrace[]) => {
-      const controlCluster = NormalizedTrace.initEmptyCluster(controlSnapshot);
-      const treatmentCluster =
-        NormalizedTrace.initEmptyCluster(treatmentSnapshot);
+      const controlCluster = NormalizedTrace.initEmptyCluster();
+      const treatmentCluster = NormalizedTrace.initEmptyCluster();
       // a set containing each the treatment group that
       // has at least one trace in this cluster
       const treatmentSetWithClusterTrace = new Set();
@@ -501,6 +510,7 @@ export default class NormalizedTrace {
             controlTraceToPathMap,
             normalizedTrace,
             controlCluster,
+            pathToSnapshotMap,
           );
         } else {
           for (let i = 0; i < treatmentTraceToPathMaps.length; ++i) {
@@ -513,6 +523,7 @@ export default class NormalizedTrace {
             treatmentTraceToPathMap,
             normalizedTrace,
             treatmentCluster,
+            pathToSnapshotMap,
           );
         }
       }
@@ -522,7 +533,7 @@ export default class NormalizedTrace {
       if (controlClusterSize > 0) {
         this.calculateClusterRetainedSize(
           controlCluster,
-          controlSnapshot,
+          controlCluster.snapshot as IHeapSnapshot,
           aggregateDominatorMetrics,
         );
       }
@@ -530,7 +541,7 @@ export default class NormalizedTrace {
       if (treatmentClusterSize > 0) {
         this.calculateClusterRetainedSize(
           treatmentCluster,
-          treatmentSnapshot,
+          treatmentCluster.snapshot as IHeapSnapshot,
           aggregateDominatorMetrics,
         );
       }
