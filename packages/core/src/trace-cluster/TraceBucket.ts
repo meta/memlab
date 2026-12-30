@@ -565,6 +565,15 @@ export default class NormalizedTrace {
         });
       }
     });
+    result.treatmentOnlyClusters = NormalizedTrace.filterClusters(
+      result.treatmentOnlyClusters,
+    );
+    result.treatmentLikelyClusters = NormalizedTrace.filterClusters(
+      result.treatmentLikelyClusters,
+    );
+    result.controlLikelyOrOnlyClusters = NormalizedTrace.filterClusters(
+      result.controlLikelyOrOnlyClusters,
+    );
     result.treatmentOnlyClusters.sort(
       (c1, c2) => (c2.retainedSize ?? 0) - (c1.retainedSize ?? 0),
     );
