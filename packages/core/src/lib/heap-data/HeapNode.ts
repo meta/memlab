@@ -136,6 +136,9 @@ export default class HeapNode implements IHeapNode {
 
   get trace_node_id(): number {
     const heapSnapshot = this.heapSnapshot;
+    if (heapSnapshot._nodeTraceNodeIdOffset < 0) {
+      return 0;
+    }
     const nodeValues = heapSnapshot.snapshot.nodes;
     const nodeFieldsCount = heapSnapshot._nodeFieldsCount;
     return nodeValues[

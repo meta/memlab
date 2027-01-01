@@ -193,3 +193,29 @@ test(
   },
   5 * 60 * 1000,
 );
+
+test('trace_node_id is 0 when the snapshot has no trace_node_id field', () => {
+  const raw = buildSnapshot([
+    {type: 'synthetic', name: ''},
+    {type: 'native', name: 'Text', detachedness: NodeDetachState.Detached},
+    {type: 'object', name: 'Object'},
+  ]);
+  const meta = raw.snapshot.meta;
+  const traceIdOffset = meta.node_fields.indexOf('trace_node_id');
+  meta.node_fields = meta.node_fields.filter(
+    field => field !== 'trace_node_id',
+  );
+  raw.nodes = raw.nodes.filter(
+    (_value, idx) => idx % NODE_FIELDS.length !== traceIdOffset,
+  );
+  raw.edges = raw.edges.map((value, idx) =>
+    idx % EDGE_FIELDS.length === 2
+      ? (value / NODE_FIELDS.length) * (NODE_FIELDS.length - 1)
+      : value,
+  );
+  const heap = new HeapSnapshot(raw);
+
+  for (let idx = 0; idx < 3; ++idx) {
+    expect(heap.nodes.get(idx)?.trace_node_id).toBe(0);
+  }
+});
