@@ -332,14 +332,13 @@ export default class HeapSnapshot implements IHeapSnapshot {
     this._edgeToNodeOffset = edgeFields.indexOf('to_node');
 
     const edgeTypes = meta.edge_types[this._edgeTypeOffset] as HeapEdgeTypes;
-    edgeFields.push('invisible');
     this._edgeTypes = edgeTypes;
-    this._edgeElementType = edgeFields.indexOf('element');
-    this._edgeHiddenType = edgeFields.indexOf('hidden');
-    this._edgeInternalType = edgeFields.indexOf('internal');
-    this._edgeShortcutType = edgeFields.indexOf('shortcut');
-    this._edgeWeakType = edgeFields.indexOf('weak');
-    this._edgeInvisibleType = edgeFields.indexOf('invisible');
+    this._edgeElementType = edgeTypes.indexOf('element');
+    this._edgeHiddenType = edgeTypes.indexOf('hidden');
+    this._edgeInternalType = edgeTypes.indexOf('internal');
+    this._edgeShortcutType = edgeTypes.indexOf('shortcut');
+    this._edgeWeakType = edgeTypes.indexOf('weak');
+    this._edgeInvisibleType = edgeTypes.indexOf('invisible');
 
     const locationFields = meta.location_fields || [];
     this._locationObjectIndexOffset = locationFields.indexOf('object_index');

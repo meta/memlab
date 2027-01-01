@@ -228,9 +228,9 @@ function writeTraceTreeField(
 /**
  * The `snapshot` header as the FILE should carry it, not as the parse left it.
  *
- * `HeapSnapshot._buildMetaData` appends a synthetic `'invisible'` entry to
- * `meta.edge_fields` **in place**, so a parsed snapshot's raw meta no longer
- * describes its own data. Writing that back produces a file whose reader
+ * Before 2027-01, `HeapSnapshot._buildMetaData` appended a synthetic
+ * `'invisible'` entry to `meta.edge_fields` **in place**, so a snapshot parsed
+ * by an older `@memlab/core` has raw meta that no longer describes its own data. Writing that back produces a file whose reader
  * strides the edge array by 4 instead of 3 and misaligns every edge — it fails
  * as `Invalid toNodeIndex`, far from the cause, and only for snapshots that
  * went through the parser.

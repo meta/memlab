@@ -399,10 +399,11 @@ type SnapshotLayout = {
 /**
  * Record width implied by the DATA, not by the declared field list.
  *
- * `HeapSnapshot._buildMetaData` appends `'invisible'` to `meta.edge_fields` in
- * place while parsing, so a parsed snapshot claims one more edge field than its
- * edge array actually carries. Striding by the declared count reads every edge
- * misaligned — and silently, since the numbers still look like numbers.
+ * Before 2027-01, `HeapSnapshot._buildMetaData` appended `'invisible'` to
+ * `meta.edge_fields` in place while parsing, so a snapshot parsed by an older
+ * `@memlab/core` claims one more edge field than its edge array actually
+ * carries. Striding by the declared count reads every edge misaligned — and
+ * silently, since the numbers still look like numbers.
  */
 function fittedFieldCount(
   values: ArrayLike<number>,
