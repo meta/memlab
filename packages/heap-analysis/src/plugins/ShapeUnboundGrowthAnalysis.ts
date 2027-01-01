@@ -188,6 +188,13 @@ export default class ShapeUnboundGrowthAnalysis extends BaseAnalysis {
         const examples = shapes[key].examples;
         examples.push(population[key].examples[0]);
       }
+      // a shape seen in an earlier snapshot and missing from this one
+      // dropped to 0 objects
+      for (const key in shapes) {
+        if (!(key in population)) {
+          shapes[key].decrease = true;
+        }
+      }
     }
 
     const result = [];
