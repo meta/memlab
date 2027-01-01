@@ -110,14 +110,10 @@ function filterOutDominators(nodeList: IHeapNode[]): IHeapNode[] {
   const childrenSizeInList = new Map();
 
   for (const node of nodeList) {
-    const visitedIds = new Set();
-    let curNode: Nullable<IHeapNode> = node;
+    const visitedIds = new Set([node.id]);
+    let curNode: Nullable<IHeapNode> = node.dominatorNode;
 
-    inner: while (!visitedIds.has(curNode.id)) {
-      curNode = node.dominatorNode;
-      if (!curNode || curNode.id === node.id) {
-        break inner;
-      }
+    while (curNode && !visitedIds.has(curNode.id)) {
       // record the size of the children node in the candidate list
       // and associate the children size with its dominator in the candidate list
       if (candidateIdSet.has(curNode.id)) {
@@ -129,9 +125,10 @@ function filterOutDominators(nodeList: IHeapNode[]): IHeapNode[] {
           curNode.retainedSize,
           childrenSize,
         ]);
-        break inner;
+        break;
       }
       visitedIds.add(curNode.id);
+      curNode = curNode.dominatorNode;
     }
   }
 
@@ -830,6 +827,7 @@ export default {
   aggregateDominatorMetrics,
   calculateRetainedSizes,
   defaultAnalysisArgs,
+  filterOutDominators,
   filterOutLargestObjects,
   getCollectionFanout,
   getDominatorNodes,
