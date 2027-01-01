@@ -35,11 +35,14 @@ export default class HeapLocation implements IHeapLocation {
     const heapSnapshot = this.heapSnapshot;
     const locations = heapSnapshot.snapshot.locations;
     const locationFieldsCount = heapSnapshot._locationFieldsCount;
-    const objectIndex =
+    const nodeFieldOffset =
       locations[
         this.idx * locationFieldsCount + heapSnapshot._locationObjectIndexOffset
       ];
-    return heapSnapshot.nodes.get(objectIndex);
+    const nodeIndex = nodeFieldOffset / heapSnapshot._nodeFieldsCount;
+    return Number.isInteger(nodeIndex)
+      ? heapSnapshot.nodes.get(nodeIndex)
+      : null;
   }
 
   get script_id(): number {

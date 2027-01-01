@@ -13,6 +13,7 @@ import type {RawHeapSnapshot} from '../../lib/Types';
 import config from '../../lib/Config';
 import HeapSnapshot from '../../lib/heap-data/HeapSnapshot';
 import {NodeDetachState} from '../../lib/heap-data/HeapUtils';
+import {takeNodeMinimalHeap} from '../../lib/NodeHeap';
 
 beforeEach(() => {
   config.isTest = true;
@@ -60,6 +61,7 @@ type TestNode = {
   name: string;
   detachedness?: number;
   edges?: Array<{type: string; name: string; to: number}>;
+  location?: {scriptId: number; line: number; column: number};
 };
 
 function buildSnapshot(nodeList: TestNode[]): RawHeapSnapshot {
@@ -70,7 +72,12 @@ function buildSnapshot(nodeList: TestNode[]): RawHeapSnapshot {
   };
   const nodes: number[] = [];
   const edges: number[] = [];
+  const locations: number[] = [];
   nodeList.forEach((node, idx) => {
+    if (node.location) {
+      const {scriptId, line, column} = node.location;
+      locations.push(idx * NODE_FIELDS.length, scriptId, line, column);
+    }
     const nodeEdges = node.edges ?? [];
     nodes.push(
       NODE_TYPES.indexOf(node.type),
@@ -103,7 +110,7 @@ function buildSnapshot(nodeList: TestNode[]): RawHeapSnapshot {
     },
     nodes,
     edges,
-    locations: [],
+    locations,
     strings,
   } as unknown as RawHeapSnapshot;
 }
@@ -142,3 +149,47 @@ test('parsing leaves the snapshot meta as the file declared it', () => {
   expect(heap._edgeWeakType).toBe(EDGE_TYPES.indexOf('weak'));
   expect(heap._edgeHiddenType).toBe(EDGE_TYPES.indexOf('hidden'));
 });
+
+test('a location belongs to the node at its object_index field offset', () => {
+  const raw = buildSnapshot([
+    {type: 'synthetic', name: ''},
+    {type: 'object', name: 'Object'},
+    {
+      type: 'closure',
+      name: 'render',
+      location: {scriptId: 7, line: 41, column: 3},
+    },
+  ]);
+  const heap = new HeapSnapshot(raw);
+  const closure = heap.nodes.get(2);
+
+  expect(closure?.location?.script_id).toBe(7);
+  expect(closure?.location?.line).toBe(41);
+  expect(closure?.location?.column).toBe(3);
+  expect(closure?.location?.node?.id).toBe(closure?.id);
+  expect(heap.nodes.get(0)?.location).toBe(null);
+  expect(heap.nodes.get(1)?.location).toBe(null);
+});
+
+test(
+  'closures in a Node.js heap snapshot get their own source location',
+  async () => {
+    const heap = await takeNodeMinimalHeap();
+    let closures = 0;
+    let closuresWithLocation = 0;
+    heap.nodes.forEach(node => {
+      if (node.type !== 'closure') {
+        return;
+      }
+      ++closures;
+      const location = node.location;
+      if (location != null) {
+        ++closuresWithLocation;
+        expect(location.node?.id).toBe(node.id);
+      }
+    });
+    expect(closures).toBeGreaterThan(0);
+    expect(closuresWithLocation / closures).toBeGreaterThan(0.5);
+  },
+  5 * 60 * 1000,
+);

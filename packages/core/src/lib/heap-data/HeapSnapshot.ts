@@ -273,11 +273,15 @@ export default class HeapSnapshot implements IHeapSnapshot {
     const locationFieldsCount = this._locationFieldsCount;
     let locationIdx = 0;
     while (locationIdx < this._locationCount) {
+      // V8 writes `object_index` as the offset of the node's first field in
+      // the `nodes` array, like an edge's `to_node`.
       const nodeIndex =
         locations[
           locationIdx * locationFieldsCount + this._locationObjectIndexOffset
-        ];
-      this._nodeIdx2LocationIdx[nodeIndex] = locationIdx;
+        ] / this._nodeFieldsCount;
+      if (Number.isInteger(nodeIndex) && nodeIndex < this._nodeCount) {
+        this._nodeIdx2LocationIdx[nodeIndex] = locationIdx;
+      }
       ++locationIdx;
     }
   }
