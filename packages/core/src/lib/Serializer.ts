@@ -451,13 +451,20 @@ function JSONifyNode(
   }
   let info: ISerializedInfo;
   const options = reduceOptionDepths(inputOptions);
+  options.jsonifyLevel = (inputOptions.jsonifyLevel ?? 0) + 1;
   // defense against infinite recursion
   if (options.processedNodeId.has(node.id)) {
     info = JSONifyNodeShallow(node);
     return info;
   }
   options.processedNodeId.add(node.id);
-  const reachedDepthLimit = reachedMaxDepth(options);
+  // `forceJSONifyDepth` alone does not bound the nesting: the first child of a
+  // node sees its parent's depth, because `reduceOptionDepths` lowers the
+  // depth the parent passes on to its next child instead
+  const reachedDepthLimit =
+    reachedMaxDepth(options) ||
+    (options.forceJSONifyDepth != null &&
+      options.jsonifyLevel > config.maxLevelsOfTraceToJSONify);
   if (utils.isDetachedDOMNode(node) && !reachedDepthLimit) {
     info = JSONifyDetachedHTMLElement(node, args, {
       ...options,

@@ -2465,6 +2465,8 @@ export type JSONifyOptions = {
   fiberNodeReturnTrace: Record<number, string>;
   processedNodeId: Set<number>;
   forceJSONifyDepth?: number;
+  /** nesting level of the node being serialized below the trace node (1) */
+  jsonifyLevel?: number;
   serializationHelper?: ISerializationHelper;
 };
 
