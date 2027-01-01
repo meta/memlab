@@ -850,7 +850,13 @@ function summarizeTabsOrder(
 
 function summarizeNodeName(node: IHeapNode, options: SummarizeOptions): string {
   const name = getNodeTypeShortName(node);
-  let nodeStr = name.split('@')[0].trim();
+  // Fiber nodes and function scopes carry the ` @<id>` suffix twice
+  const idSuffix = ` @${node.id}`;
+  let nodeStr = name;
+  while (nodeStr.endsWith(idSuffix)) {
+    nodeStr = nodeStr.slice(0, -idSuffix.length);
+  }
+  nodeStr = nodeStr.trim();
   if (utils.isDetachedDOMNode(node) || utils.isDOMNodeIncomplete(node)) {
     nodeStr = utils.simplifyTagAttributes(nodeStr);
   }

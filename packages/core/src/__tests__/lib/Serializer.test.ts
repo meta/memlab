@@ -8,7 +8,7 @@
  * @oncall memory_lab
  */
 
-import type {AnyValue, IHeapEdge} from '../../lib/Types';
+import type {AnyValue, IHeapEdge, IHeapNode} from '../../lib/Types';
 
 import fs from 'fs';
 import os from 'os';
@@ -79,3 +79,60 @@ test(
   },
   5 * 60 * 1000,
 );
+
+test(
+  'summarizeNodeName keeps an @ inside a name and drops the node id',
+  async () => {
+    const holder = {
+      serializerAtTestEmail: ['mailto:alice', 'example.com'].join('@'),
+    };
+    (globalThis as AnyValue).__serializerAtTestHolder = holder;
+    try {
+      const heap = await takeNodeMinimalHeap();
+      const names: Record<string, string> = {};
+      heap.nodes.forEach(node => {
+        for (const ref of node.references) {
+          if (ref.name_or_index === 'serializerAtTestEmail') {
+            names.string = serializer.summarizeNodeName(ref.toNode, {});
+            names.holder = serializer.summarizeNodeName(node, {});
+            names.holderId = `${node.id}`;
+            return false;
+          }
+        }
+      });
+      expect(names.string).toContain('mailto:alice@example.com');
+      expect(names.holder).not.toContain(`@${names.holderId}`);
+    } finally {
+      delete (globalThis as AnyValue).__serializerAtTestHolder;
+    }
+  },
+  5 * 60 * 1000,
+);
+
+test('summarizeNodeName keeps the whole name of a V8 scope context', () => {
+  const context = {
+    id: 751305,
+    type: 'object',
+    name: 'system / Context / scope @751303',
+    snapshot: null,
+    references: [],
+    referrers: [],
+    is_detached: false,
+  } as unknown as IHeapNode;
+  expect(serializer.summarizeNodeName(context, {})).toBe(
+    '[system / Context / scope @751303]',
+  );
+});
+
+test('summarizeNodeName drops a node id that the name carries twice', () => {
+  const scope = {
+    id: 1517499,
+    type: 'object',
+    name: 'system / Context',
+    snapshot: null,
+    references: [],
+    referrers: [],
+    is_detached: false,
+  } as unknown as IHeapNode;
+  expect(serializer.summarizeNodeName(scope, {})).toBe('[<function scope>]');
+});
