@@ -27,6 +27,7 @@ import universalOptions from '../../options/lib/UniversalOptions';
 import {
   alignTextInBlock,
   getBlankSpaceString,
+  getTerminalWidth,
   READABLE_CMD_FLAG_WIDTH,
   READABLE_TEXT_WIDTH,
 } from '../../lib/CLIUtils';
@@ -143,7 +144,7 @@ export default class HelperCommand extends BaseCommand {
     if (options.length === 0) {
       return '';
     }
-    const width = Math.min(READABLE_CMD_FLAG_WIDTH, process.stdout.columns);
+    const width = Math.min(READABLE_CMD_FLAG_WIDTH, getTerminalWidth());
     let summary = '';
     let curLine = chalk.bold(`${indent}Options:`);
     for (const option of options) {
@@ -195,7 +196,7 @@ export default class HelperCommand extends BaseCommand {
     const prefix = getBlankSpaceString(headerLength - optionText.header.length);
     const headerString = `${indent}${prefix}${header} `;
     const headerStringWidth = stringWidth(headerString);
-    const maxWidth = Math.min(process.stdout.columns, READABLE_TEXT_WIDTH);
+    const maxWidth = Math.min(getTerminalWidth(), READABLE_TEXT_WIDTH);
     const descString = alignTextInBlock(optionText.desc, {
       leftIndent: headerStringWidth,
       lineLength: maxWidth,

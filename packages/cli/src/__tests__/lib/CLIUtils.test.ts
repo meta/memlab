@@ -99,3 +99,31 @@ test('alignTextInBlock rejects an indent that leaves no room for text', () => {
     alignTextInBlock('x', {leftIndent: -1, lineLength: 20}),
   ).toThrow();
 });
+
+test('alignTextInBlock wraps at 80 columns when stdout is not a terminal', () => {
+  const columns = process.stdout.columns;
+  Object.defineProperty(process.stdout, 'columns', {
+    value: undefined,
+    configurable: true,
+  });
+  try {
+    const lines = alignTextInBlock('word '.repeat(40).trim(), {
+      leftIndent: 2,
+    }).split('\n');
+    expect(lines.length).toBeGreaterThan(1);
+    for (const line of lines) {
+      expect(line.length).toBeLessThanOrEqual(80);
+    }
+  } finally {
+    Object.defineProperty(process.stdout, 'columns', {
+      value: columns,
+      configurable: true,
+    });
+  }
+});
+
+test('alignTextInBlock rejects a line length that is not a number', () => {
+  expect(() =>
+    alignTextInBlock('word '.repeat(40), {leftIndent: 2, lineLength: NaN}),
+  ).toThrow();
+});

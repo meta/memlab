@@ -38,6 +38,14 @@ export type BlockTextOption = {
 export const READABLE_CMD_FLAG_WIDTH = 70;
 export const READABLE_TEXT_WIDTH = 150;
 
+/**
+ * The width of the terminal in columns, or 80 when stdout is not a terminal
+ * (a pipe or a file), where `process.stdout.columns` is undefined.
+ */
+export function getTerminalWidth(): number {
+  return process.stdout.columns || 80;
+}
+
 export function filterAndGetUndefinedArgs(cliArgs: ParsedArgs): AnyRecord {
   const ret = Object.create(null);
   const memlabFBOptionNames = new Set(
@@ -106,9 +114,14 @@ export function alignTextInBlock(
   const indent = options.leftIndent ?? 0;
   const maxLineWidth = Math.min(
     READABLE_TEXT_WIDTH,
-    options.lineLength ?? process.stdout.columns,
+    options.lineLength ?? getTerminalWidth(),
   );
-  if (indent < 0 || maxLineWidth <= 0 || indent >= maxLineWidth) {
+  if (
+    !Number.isFinite(maxLineWidth) ||
+    indent < 0 ||
+    maxLineWidth <= 0 ||
+    indent >= maxLineWidth
+  ) {
     throw utils.haltOrThrow('invalid indent or maximum line width');
   }
   const indentString = getBlankSpaceString(indent);
