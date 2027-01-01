@@ -344,3 +344,28 @@ test('Check getLastNodeId', async () => {
     }),
   ).toBe(-1);
 });
+
+function nodeWithEdges(names: string[]): IHeapNode {
+  const edges = names.map(name => ({type: 'property', name_or_index: name}));
+  return {
+    forEachReference(callback: (edge: IHeapEdge) => unknown) {
+      for (const edge of edges) {
+        const ret = callback(edge as IHeapEdge) as {stop?: boolean} | null;
+        if (ret?.stop) {
+          break;
+        }
+      }
+    },
+  } as unknown as IHeapNode;
+}
+
+test('hasReactEdges finds a React edge after other edges', () => {
+  expect(utils.hasReactEdges(nodeWithEdges(['__reactFiber$abc']))).toBe(true);
+  expect(
+    utils.hasReactEdges(nodeWithEdges(['__proto__', '__reactFiber$abc'])),
+  ).toBe(true);
+  expect(
+    utils.hasReactEdges(nodeWithEdges(['__proto__', '__reactProps$abc'])),
+  ).toBe(true);
+  expect(utils.hasReactEdges(nodeWithEdges(['__proto__', 'map']))).toBe(false);
+});

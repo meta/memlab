@@ -387,8 +387,9 @@ function hasReactEdges(node: IHeapNode): boolean {
   node.forEachReference((edge: IHeapEdge) => {
     if (isReactFiberEdge(edge) || isReactPropsEdge(edge)) {
       ret = true;
+      return {stop: true};
     }
-    return {stop: true};
+    return null;
   });
   return ret;
 }
