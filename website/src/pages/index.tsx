@@ -358,7 +358,7 @@ const steps: StepItem[] = [
       <CodeBlock
         language="typescript"
         code={`function url() {
-  return 'https://www.google.com/maps';
+  return 'https://www.google.com/maps/place/Silicon+Valley,+CA';
 }
 async function action(page) {
   await page.click('text/Hotels');

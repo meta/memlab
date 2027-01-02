@@ -20,7 +20,7 @@ const runOptions: RunOptions = {
   scenario: {
     // initial page load url: Google Maps
     url: () => {
-      return "https://www.google.com/maps/@37.386427,-122.0428214,11z";
+      return "https://www.google.com/maps/place/Silicon+Valley,+CA";
     },
     // type error here if your local puppeeter version is different
     // from the puppeteer used by MemLab
@@ -43,7 +43,7 @@ const runOptions: RunOptions = {
   scenario: {
     // initial page load url: Google Maps
     url: () => {
-      return "https://www.google.com/maps/@37.386427,-122.0428214,11z";
+      return "https://www.google.com/maps/place/Silicon+Valley,+CA";
     },
     // no type error here
     action: async function (page: Page) {

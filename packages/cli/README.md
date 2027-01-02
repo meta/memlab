@@ -22,7 +22,7 @@ it. `page` is a Puppeteer [`Page`](https://pptr.dev/api/puppeteer.page):
 ```javascript
 // test-google-maps.js
 function url() {
-  return 'https://www.google.com/maps/@37.386427,-122.0428214,11z';
+  return 'https://www.google.com/maps/place/Silicon+Valley,+CA';
 }
 
 async function action(page) {

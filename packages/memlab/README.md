@@ -40,7 +40,7 @@ to interact with Google Maps. Let's call it `test-google-maps.js`:
 ```javascript
 // initial page load url: Google Maps
 function url() {
-  return 'https://www.google.com/maps/@37.386427,-122.0428214,11z';
+  return 'https://www.google.com/maps/place/Silicon+Valley,+CA';
 }
 
 // action where we want to detect memory leaks: click the Hotels button
@@ -161,7 +161,7 @@ const memlab = require('memlab');
 
 const scenario = {
   // initial page load url
-  url: () => 'https://www.google.com/maps/@37.386427,-122.0428214,11z',
+  url: () => 'https://www.google.com/maps/place/Silicon+Valley,+CA',
 
   // action where we want to detect memory leaks
   action: async page => await page.click('text/Hotels'),

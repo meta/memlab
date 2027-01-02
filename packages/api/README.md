@@ -26,7 +26,7 @@ const {run} = require('@memlab/api');
 
 (async function () {
   const scenario = {
-    url: () => 'https://www.google.com/maps/@37.386427,-122.0428214,11z',
+    url: () => 'https://www.google.com/maps/place/Silicon+Valley,+CA',
     action: async page => await page.click('text/Hotels'),
     back: async page => await page.click('[aria-label="Close"]'),
   };

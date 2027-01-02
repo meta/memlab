@@ -10,8 +10,7 @@
 
 // initial page load's url
 function url() {
-  // Meta Headquarter
-  return 'https://www.google.com/maps/@37.386427,-122.0428214,11z';
+  return 'https://www.google.com/maps/place/Silicon+Valley,+CA';
 }
 
 // action where we want to detect memory leaks
