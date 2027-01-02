@@ -44,10 +44,10 @@
     "node": ">= 18.0.0"
   },
   "dependencies": {
-    "acorn": "8.15.0",
     "@memlab/core": "^2.0.8",
     "@memlab/heap-analysis": "^2.0.8",
     "@modelcontextprotocol/sdk": "^1.27.1",
+    "acorn": "8.15.0",
     "zod": "^3.25.76"
   },
   "devDependencies": {

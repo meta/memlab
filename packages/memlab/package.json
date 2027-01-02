@@ -1,6 +1,6 @@
 {
   "name": "memlab",
-  "version": "2.0.8",
+  "version": "2.0.9",
   "license": "MIT",
   "description": "memlab is a framework that analyzes memory and finds memory leaks in JavaScript applications.",
   "author": "Liang Gong <lgong@meta.com>",
@@ -34,12 +34,12 @@
     "testing"
   ],
   "dependencies": {
-    "@memlab/api": "^2.0.8",
-    "@memlab/cli": "^2.0.8",
-    "@memlab/core": "^2.0.8",
-    "@memlab/e2e": "^2.0.8",
-    "@memlab/heap-analysis": "^2.0.8",
-    "@memlab/lens": "^2.0.8",
+    "@memlab/api": "^2.0.9",
+    "@memlab/cli": "^2.0.9",
+    "@memlab/core": "^2.0.9",
+    "@memlab/e2e": "^2.0.9",
+    "@memlab/heap-analysis": "^2.0.9",
+    "@memlab/lens": "^2.0.9",
     "ansi": "^0.3.1",
     "babar": "^0.2.0",
     "chalk": "^4.0.0",
