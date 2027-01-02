@@ -1,6 +1,6 @@
 {
   "name": "@memlab/mcp-server",
-  "version": "2.1143.0",
+  "version": "2.1144.0",
   "license": "MIT",
   "description": "MCP server for MemLab heap snapshot analysis — gives AI coding assistants tools to explore JavaScript heap snapshots, find memory leaks, and identify optimization opportunities",
   "author": "Liang Gong <lgong@meta.com>",
@@ -45,8 +45,8 @@
   },
   "dependencies": {
     "acorn": "8.15.0",
-    "@memlab/core": "^2.0.6",
-    "@memlab/heap-analysis": "^2.0.6",
+    "@memlab/core": "^2.0.8",
+    "@memlab/heap-analysis": "^2.0.8",
     "@modelcontextprotocol/sdk": "^1.27.1",
     "zod": "^3.25.76"
   },
